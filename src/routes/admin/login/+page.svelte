@@ -17,13 +17,16 @@
 	<title>Admin Sign In — Sales</title>
 </svelte:head>
 
-<div class="flex min-h-screen flex-col items-center justify-center bg-slate-50 px-4 py-12">
-	<div class="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-8 shadow-sm">
+<div class="flex min-h-dvh flex-col items-center justify-center bg-slate-50 px-4 py-8 pb-[max(2rem,env(safe-area-inset-bottom))] sm:py-12">
+	<div class="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-sm sm:p-8">
 		<div class="mb-6">
-			<a href="/" class="text-sm font-medium text-slate-500 hover:text-slate-900">
+			<a
+				href="/"
+				class="-ml-1 inline-flex min-h-11 items-center px-1 text-sm font-medium text-slate-500 hover:text-slate-900"
+			>
 				&larr; Back to public site
 			</a>
-			<h1 class="mt-4 text-2xl font-bold tracking-tight text-slate-900">Admin Sign In</h1>
+			<h1 class="mt-2 text-xl font-bold tracking-tight text-slate-900 sm:text-2xl">Admin Sign In</h1>
 			<p class="mt-1 text-sm text-slate-600">
 				Sign in with your Supabase account to access the admin dashboard.
 			</p>
@@ -36,10 +39,10 @@
 			>
 				<p class="font-semibold">Supabase environment variables not set</p>
 				<p class="mt-1 text-amber-800">
-					Copy <code class="rounded bg-amber-100 px-1 py-0.5 text-xs">.env.example</code> to
-					<code class="rounded bg-amber-100 px-1 py-0.5 text-xs">.env</code> and set
-					<code class="rounded bg-amber-100 px-1 py-0.5 text-xs">PUBLIC_SUPABASE_URL</code> and
-					<code class="rounded bg-amber-100 px-1 py-0.5 text-xs">PUBLIC_SUPABASE_ANON_KEY</code>.
+					Copy <code class="rounded bg-amber-100 px-1 py-0.5 text-xs break-all">.env.example</code> to
+					<code class="rounded bg-amber-100 px-1 py-0.5 text-xs break-all">.env</code> and set
+					<code class="rounded bg-amber-100 px-1 py-0.5 text-xs break-all">PUBLIC_SUPABASE_URL</code> and
+					<code class="rounded bg-amber-100 px-1 py-0.5 text-xs break-all">PUBLIC_SUPABASE_ANON_KEY</code>.
 				</p>
 			</div>
 		{/if}
@@ -72,11 +75,14 @@
 					id="email"
 					name="email"
 					type="email"
+					inputmode="email"
+					autocapitalize="none"
+					spellcheck="false"
 					required
 					autocomplete="email"
 					value={form?.email ?? ''}
 					placeholder="admin@example.com"
-					class="mt-1.5 block w-full rounded-lg border border-slate-300 px-3.5 py-2.5 text-sm text-slate-900 shadow-xs placeholder:text-slate-400 focus:border-slate-900 focus:ring-2 focus:ring-slate-900/10 focus:outline-none"
+					class="mt-1.5 block min-h-11 w-full rounded-lg border border-slate-300 px-3.5 py-2.5 text-base text-slate-900 shadow-xs placeholder:text-slate-400 focus:border-slate-900 focus:ring-2 focus:ring-slate-900/10 focus:outline-none sm:text-sm"
 				/>
 			</div>
 
@@ -89,14 +95,14 @@
 					required
 					autocomplete="current-password"
 					placeholder="••••••••"
-					class="mt-1.5 block w-full rounded-lg border border-slate-300 px-3.5 py-2.5 text-sm text-slate-900 shadow-xs placeholder:text-slate-400 focus:border-slate-900 focus:ring-2 focus:ring-slate-900/10 focus:outline-none"
+					class="mt-1.5 block min-h-11 w-full rounded-lg border border-slate-300 px-3.5 py-2.5 text-base text-slate-900 shadow-xs placeholder:text-slate-400 focus:border-slate-900 focus:ring-2 focus:ring-slate-900/10 focus:outline-none sm:text-sm"
 				/>
 			</div>
 
 			<button
 				type="submit"
 				disabled={submitting}
-				class="flex w-full items-center justify-center rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white shadow-xs transition-colors hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-60"
+				class="flex min-h-11 w-full items-center justify-center rounded-lg bg-slate-900 px-4 py-3 text-base font-semibold text-white shadow-xs transition-colors hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-60 sm:py-2.5 sm:text-sm"
 			>
 				{submitting ? 'Signing in...' : 'Sign in'}
 			</button>

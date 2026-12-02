@@ -1,7 +1,10 @@
 <script lang="ts">
+	import { isSuperAdmin, ROLE_LABELS } from '#lib/auth/rbac.ts';
 	import type { PageProps } from './$types';
 
 	let { data }: PageProps = $props();
+
+	const superadmin = $derived(isSuperAdmin(data.role));
 </script>
 
 <svelte:head>
@@ -9,30 +12,69 @@
 </svelte:head>
 
 <div class="space-y-6">
-	<div>
-		<h1 class="text-2xl font-bold tracking-tight text-slate-900">Dashboard</h1>
-		<p class="mt-1 text-sm text-slate-600">
-			Welcome back, <span class="font-medium text-slate-900">{data.user.email ?? 'Admin'}</span>.
-		</p>
+	<div class="flex flex-wrap items-center justify-between gap-3 sm:gap-4">
+		<div class="min-w-0">
+			<h1 class="text-xl font-bold tracking-tight text-slate-900 sm:text-2xl">Dashboard</h1>
+			<p class="mt-1 text-sm text-slate-600">
+				Welcome back, <span class="font-medium break-words text-slate-900">{data.user.email ?? 'Admin'}</span>.
+			</p>
+		</div>
+
+		<span
+			class="inline-flex items-center rounded-full px-3 py-1 text-xs font-semibold ring-1 ring-inset {superadmin
+				? 'bg-indigo-50 text-indigo-700 ring-indigo-600/20'
+				: 'bg-emerald-50 text-emerald-700 ring-emerald-600/20'}"
+		>
+			Role: {ROLE_LABELS[data.role]}
+		</span>
 	</div>
 
-	<div class="grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
-		<div class="rounded-xl border border-slate-200 bg-white p-6 shadow-xs">
-			<p class="text-sm font-medium text-slate-500">Total Revenue</p>
-			<p class="mt-2 text-3xl font-bold text-slate-900">$0.00</p>
-			<p class="mt-1 text-xs text-slate-500">Connect your Supabase tables to populate metrics</p>
-		</div>
-
-		<div class="rounded-xl border border-slate-200 bg-white p-6 shadow-xs">
-			<p class="text-sm font-medium text-slate-500">Active Orders</p>
-			<p class="mt-2 text-3xl font-bold text-slate-900">0</p>
-			<p class="mt-1 text-xs text-slate-500">Protected behind Supabase Auth</p>
-		</div>
-
-		<div class="rounded-xl border border-slate-200 bg-white p-6 shadow-xs">
+	<div class="grid gap-4 sm:grid-cols-2 sm:gap-6 lg:grid-cols-3">
+		<div class="rounded-xl border border-slate-200 bg-white p-5 shadow-xs sm:p-6">
 			<p class="text-sm font-medium text-slate-500">Customers</p>
-			<p class="mt-2 text-3xl font-bold text-slate-900">0</p>
-			<p class="mt-1 text-xs text-slate-500">Manage customer &amp; sales records here</p>
+			<p class="mt-2 text-2xl font-bold tabular-nums text-slate-900 sm:text-3xl">
+				{data.customerCount}
+			</p>
+			<p class="mt-1 text-xs text-slate-500">
+				Manage customer accounts, addresses, and payment terms
+			</p>
+			<a
+				href="/admin/customers"
+				class="mt-4 inline-flex min-h-11 w-full items-center justify-center rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-slate-800 sm:min-h-0 sm:w-auto sm:px-3.5 sm:py-2 sm:text-xs"
+			>
+				Manage Customers
+			</a>
 		</div>
+
+		<div class="rounded-xl border border-slate-200 bg-white p-5 shadow-xs sm:p-6">
+			<p class="text-sm font-medium text-slate-500">Active Orders</p>
+			<p class="mt-2 text-2xl font-bold tabular-nums text-slate-900 sm:text-3xl">0</p>
+			<p class="mt-1 text-xs text-slate-500">Accessible to Superadmin and Sales roles</p>
+		</div>
+
+		{#if superadmin}
+			<div class="rounded-xl border border-indigo-200 bg-indigo-50/40 p-5 shadow-xs sm:col-span-2 sm:p-6 lg:col-span-1">
+				<p class="text-sm font-medium text-indigo-900">Access Control</p>
+				<p class="mt-2 text-base font-semibold text-slate-900">Users &amp; Roles</p>
+				<p class="mt-1 text-xs text-slate-600">
+					Assign or revoke <code class="rounded bg-white px-1 py-0.5">superadmin</code> and
+					<code class="rounded bg-white px-1 py-0.5">sales</code> access.
+				</p>
+				<a
+					href="/admin/users"
+					class="mt-4 inline-flex min-h-11 w-full items-center justify-center rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-slate-800 sm:min-h-0 sm:w-auto sm:px-3.5 sm:py-2 sm:text-xs"
+				>
+					Manage Users &amp; Roles
+				</a>
+			</div>
+		{:else}
+			<div class="rounded-xl border border-slate-200 bg-white p-5 shadow-xs sm:col-span-2 sm:p-6 lg:col-span-1">
+				<p class="text-sm font-medium text-slate-500">Role Permissions</p>
+				<p class="mt-2 text-base font-semibold text-slate-900">Sales Workspace</p>
+				<p class="mt-1 text-xs text-slate-500">
+					You have access to sales operations. User role management is restricted to Superadmins.
+				</p>
+			</div>
+		{/if}
 	</div>
 </div>

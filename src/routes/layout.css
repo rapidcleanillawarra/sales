@@ -1,1 +1,18 @@
 @import 'tailwindcss';
+
+@layer base {
+	html {
+		-webkit-tap-highlight-color: transparent;
+		scroll-behavior: smooth;
+	}
+
+	@media (prefers-reduced-motion: reduce) {
+		html {
+			scroll-behavior: auto;
+		}
+	}
+
+	body {
+		overflow-x: clip;
+	}
+}

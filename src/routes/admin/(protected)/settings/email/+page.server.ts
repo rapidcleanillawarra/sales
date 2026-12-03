@@ -125,7 +125,7 @@ export const actions: Actions = {
 		}
 	},
 
-	testEmail: async ({ locals, url, request, fetch }) => {
+	testEmail: async ({ locals, url, request }) => {
 		await requireRole(locals, url, ['superadmin']);
 		const formData = await request.formData();
 
@@ -174,7 +174,7 @@ export const actions: Actions = {
 					html: '<p>This is a test email sent via Microsoft Entra &amp; Microsoft Graph from <strong>Sales Admin</strong>.</p>',
 					text: 'This is a test email sent via Microsoft Entra & Microsoft Graph from Sales Admin.'
 				},
-				{ fetch, supabase: locals.supabase }
+				{ supabase: locals.supabase }
 			);
 
 			const latencyMs = Date.now() - startedAt;

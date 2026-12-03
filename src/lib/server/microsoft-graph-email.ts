@@ -46,6 +46,11 @@ export interface SendEmailInput {
 }
 
 export interface SendEmailOptions {
+	/**
+	 * Defaults to global `fetch` (intended for custom/test injection).
+	 * Do not pass SvelteKit's `event.fetch`, which adds an `Origin` header on
+	 * POST requests that Microsoft Entra rejects with `AADSTS9002326`.
+	 */
 	fetch?: typeof fetch;
 	signal?: AbortSignal;
 	timeoutMs?: number;

@@ -109,6 +109,7 @@ describe('microsoft-graph-email', () => {
 			'https://login.microsoftonline.com/tenant-123/oauth2/v2.0/token'
 		);
 		assert.equal(tokenReq.headers['content-type'], 'application/x-www-form-urlencoded');
+		assert.equal('origin' in tokenReq.headers, false);
 		const params = new URLSearchParams(tokenReq.body);
 		assert.equal(params.get('grant_type'), 'client_credentials');
 		assert.equal(params.get('client_id'), 'client-456');

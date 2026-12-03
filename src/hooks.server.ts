@@ -1,7 +1,7 @@
 import { createServerClient } from '@supabase/ssr';
 import type { Session, User } from '@supabase/supabase-js';
 import { error, redirect } from '@sveltejs/kit';
-import type { Handle } from '@sveltejs/kit/hooks';
+import type { Handle, HandleFetch } from '@sveltejs/kit/hooks';
 import {
 	CUSTOMER_HOME_PATH,
 	canAccessAdmin,
@@ -164,4 +164,11 @@ export const handle: Handle = async ({ event, resolve }) => {
 			return name === 'content-range' || name === 'x-supabase-api-version';
 		}
 	});
+};
+
+export const handleFetch: HandleFetch = async ({ request, fetch }) => {
+	if (request.url.startsWith('https://login.microsoftonline.com/')) {
+		return globalThis.fetch(request);
+	}
+	return fetch(request);
 };

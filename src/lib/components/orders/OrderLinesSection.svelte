@@ -218,194 +218,382 @@
 </script>
 
 <section
-	class="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs sm:p-6"
+	class="rounded-2xl border border-slate-200 bg-white shadow-xs"
 	data-mode={mode}
 >
-	<!-- Header -->
-	<div class="mb-4 flex flex-wrap items-start justify-between gap-3">
-		<div class="flex items-start gap-3">
-			<div
-				class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-blue-50 text-blue-700 ring-1 ring-blue-100"
-				aria-hidden="true"
-			>
-				<svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
-					<path
-						stroke-linecap="round"
-						stroke-linejoin="round"
-						d="M2.25 3h1.386c.51 0 .955.343 1.087.835l.383 1.437M7.5 14.25a3 3 0 00-3 3h15.75m-12.75-3h11.218c1.121-2.3 2.1-4.684 2.924-7.138a60.114 60.114 0 00-16.536-1.84M7.5 14.25L5.106 5.272M6 20.25a.75.75 0 11-1.5 0 .75.75 0 011.5 0zm12.75 0a.75.75 0 11-1.5 0 .75.75 0 011.5 0z"
-					/>
-				</svg>
+	<!-- Green Banner Header -->
+	<div class="relative overflow-hidden rounded-t-2xl bg-gradient-to-r from-green-900 via-green-700 to-green-600 px-5 py-4 text-white sm:px-6">
+		<svg
+			class="pointer-events-none absolute top-0 right-0 h-full w-64 text-lime-400/25"
+			viewBox="0 0 260 80"
+			preserveAspectRatio="none"
+			fill="currentColor"
+			aria-hidden="true"
+		>
+			<path d="M90 80C140 52 175 18 260 0v80H90z" />
+			<path d="M145 80C188 55 215 34 260 22v58H145z" class="text-green-400/25" />
+		</svg>
+
+		<div class="relative flex flex-wrap items-start justify-between gap-3">
+			<div class="flex items-start gap-3.5">
+				<div
+					class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-white/15 text-white ring-1 ring-white/20"
+					aria-hidden="true"
+				>
+					<svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+						<path
+							stroke-linecap="round"
+							stroke-linejoin="round"
+							d="M2.25 3h1.386c.51 0 .955.343 1.087.835l.383 1.437M7.5 14.25a3 3 0 00-3 3h15.75m-12.75-3h11.218c1.121-2.3 2.1-4.684 2.924-7.138a60.114 60.114 0 00-16.536-1.84M7.5 14.25L5.106 5.272M6 20.25a.75.75 0 11-1.5 0 .75.75 0 011.5 0zm12.75 0a.75.75 0 11-1.5 0 .75.75 0 011.5 0z"
+						/>
+					</svg>
+				</div>
+
+				<div>
+					<h2 class="text-lg font-bold tracking-tight text-white">Order Lines</h2>
+					<p class="mt-0.5 text-xs text-green-100">
+						Search for products to add to an order by SKU or Name. To backorder, enter a qty in
+						the "BKO" column.
+					</p>
+				</div>
 			</div>
 
-			<div>
-				<h2 class="text-lg font-bold tracking-tight text-slate-900">Order Lines</h2>
-				<p class="mt-0.5 text-xs text-slate-500">
-					Search for products to add to an order by SKU or Name. To backorder, enter a qty in the
-					"BKO" column.
-				</p>
-			</div>
-		</div>
-
-		<label class="inline-flex cursor-pointer items-center gap-2 pt-1 text-sm font-medium text-slate-700 select-none">
-			<input
-				name="tax_inclusive"
-				type="checkbox"
-				bind:checked={taxInclusive}
-				class="h-4 w-4 rounded border-slate-300 text-blue-700 focus:ring-blue-600"
-			/>
-			<span>Tax Inclusive</span>
-		</label>
-	</div>
-
-	<!-- Search / Quick-add Toolbar -->
-	<div class="mb-4 flex flex-col gap-2.5 sm:flex-row sm:items-center">
-		<div class="relative flex-1">
-			<span
-				class="pointer-events-none absolute inset-y-0 left-3.5 flex items-center text-slate-400"
-				aria-hidden="true"
-			>
-				<svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-					<path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-4.35-4.35m1.85-5.15a7 7 0 11-14 0 7 7 0 0114 0z" />
-				</svg>
-			</span>
-			<input
-				bind:this={searchInputEl}
-				type="text"
-				bind:value={quickAddQuery}
-				onkeydown={handleSearchKeydown}
-				placeholder="Search or add product (SKU or product name)"
-				aria-label="Search or add product by SKU or product name"
-				class="block min-h-10 w-full rounded-xl border border-slate-200 bg-white py-2 pr-3 pl-10 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15 focus:outline-none"
-			/>
-		</div>
-
-		<div class="flex items-center gap-2">
-			<button
-				type="button"
-				onclick={focusSearchInput}
-				title="Focus SKU / barcode input"
-				aria-label="Focus SKU or barcode input"
-				class="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-white text-blue-900 transition-colors hover:bg-slate-50"
-			>
-				<svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
-					<path stroke-linecap="round" d="M4 6v12M7 6v12M11 6v12M14 6v12M17 6v12M20 6v12" />
-				</svg>
-			</button>
-
-			<button
-				type="button"
-				onclick={handleQuickAdd}
-				class="inline-flex min-h-10 flex-1 items-center justify-center gap-1.5 rounded-xl border border-blue-200/80 bg-blue-50 px-4 py-2 text-sm font-semibold text-blue-800 transition-colors hover:bg-blue-100 sm:flex-none"
-			>
-				<svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true">
-					<path stroke-linecap="round" stroke-linejoin="round" d="M12 5v14M5 12h14" />
-				</svg>
-				<span>Add Line</span>
-			</button>
+			<label class="inline-flex cursor-pointer items-center gap-2 rounded-lg bg-white/15 px-3 py-1.5 text-sm font-medium text-white ring-1 ring-white/20 select-none hover:bg-white/20">
+				<input
+					name="tax_inclusive"
+					type="checkbox"
+					bind:checked={taxInclusive}
+					class="h-4 w-4 rounded border-white/50 text-green-600 accent-green-500 focus:ring-white"
+				/>
+				<span>Tax Inclusive</span>
+			</label>
 		</div>
 	</div>
 
-	{#if lineError}
-		<div class="mb-4 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-sm text-red-700" role="alert">
-			{lineError}
+	<div class="p-5 sm:p-6">
+		<!-- Search / Quick-add Toolbar -->
+		<div class="mb-4 flex flex-col gap-2.5 sm:flex-row sm:items-center">
+			<div class="relative flex-1">
+				<span
+					class="pointer-events-none absolute inset-y-0 left-3.5 flex items-center text-slate-400"
+					aria-hidden="true"
+				>
+					<svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+						<path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-4.35-4.35m1.85-5.15a7 7 0 11-14 0 7 7 0 0114 0z" />
+					</svg>
+				</span>
+				<input
+					bind:this={searchInputEl}
+					type="text"
+					bind:value={quickAddQuery}
+					onkeydown={handleSearchKeydown}
+					placeholder="Search or add product (SKU or product name)"
+					aria-label="Search or add product by SKU or product name"
+					class="block min-h-10 w-full rounded-xl border border-green-700/30 bg-white py-2 pr-3 pl-10 text-sm text-slate-900 placeholder:text-slate-400 focus:border-green-700 focus:ring-2 focus:ring-green-600/15 focus:outline-none"
+				/>
+			</div>
+
+			<div class="flex items-center gap-2">
+				<button
+					type="button"
+					onclick={focusSearchInput}
+					title="Focus SKU / barcode input"
+					aria-label="Focus SKU or barcode input"
+					class="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-white text-green-800 transition-colors hover:bg-green-50"
+				>
+					<svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+						<path stroke-linecap="round" d="M4 6v12M7 6v12M11 6v12M14 6v12M17 6v12M20 6v12" />
+					</svg>
+				</button>
+
+				<button
+					type="button"
+					onclick={handleQuickAdd}
+					class="inline-flex min-h-10 flex-1 items-center justify-center gap-1.5 rounded-xl border border-green-200/80 bg-green-50 px-4 py-2 text-sm font-semibold text-green-800 transition-colors hover:bg-green-100 sm:flex-none"
+				>
+					<svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true">
+						<path stroke-linecap="round" stroke-linejoin="round" d="M12 5v14M5 12h14" />
+					</svg>
+					<span>Add Line</span>
+				</button>
+			</div>
 		</div>
-	{/if}
 
-	<!-- Desktop Table -->
-	<div class="hidden overflow-x-auto md:block">
-		<table class="min-w-full border-collapse text-left text-sm">
-			<thead>
-				<tr class="bg-blue-50/70 text-xs font-semibold text-slate-800">
-					<th class="w-10 rounded-l-lg px-3 py-2.5 text-center">#</th>
-					<th class="w-16 px-2 py-2.5 text-center">Image</th>
-					<th class="w-20 px-2 py-2.5 text-center">BKO</th>
-					<th class="min-w-[130px] px-3 py-2.5">SKU</th>
-					<th class="min-w-[230px] px-3 py-2.5">Name</th>
-					<th class="w-32 px-2 py-2.5 text-center">Qty</th>
-					<th class="w-32 px-2 py-2.5 text-center">Price</th>
-					<th class="w-28 px-2 py-2.5 text-center">Disc%</th>
-					<th class="w-28 px-3 py-2.5 text-right">Total</th>
-					<th class="w-12 px-2 py-2.5 text-center" title="Tax Free">TF</th>
-					<th class="w-11 rounded-r-lg px-2 py-2.5"></th>
-				</tr>
-			</thead>
-			<tbody class="divide-y divide-slate-100">
-				{#each lines as line, idx (line.clientKey)}
-					{@const metrics = calculateLineMetrics(line)}
-					{@const markedForRemoval =
-						line.id !== null &&
-						line.qty.trim() === '0' &&
-						(line.bko.trim() === '' || line.bko.trim() === '0')}
-					<tr class="align-middle {markedForRemoval ? 'bg-red-50/40' : 'hover:bg-slate-50/60'}">
-						<td class="px-3 py-3 text-center font-semibold tabular-nums text-slate-700">
-							{idx + 1}
-						</td>
+		{#if lineError}
+			<div class="mb-4 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-sm text-red-700" role="alert">
+				{lineError}
+			</div>
+		{/if}
 
-						<td class="px-2 py-3 text-center">
-							<div
-								class="mx-auto flex h-10 w-10 items-center justify-center rounded-lg border border-slate-200 bg-slate-50 text-slate-400"
-								aria-hidden="true"
-							>
-								<svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6">
-									<path
-										stroke-linecap="round"
-										stroke-linejoin="round"
-										d="M21 7.5l-9-5.25L3 7.5m18 0l-9 5.25m9-5.25v9l-9 5.25M3 7.5l9 5.25M3 7.5v9l9 5.25m0-9v9"
+		<!-- Desktop Table -->
+		<div class="hidden overflow-x-auto md:block">
+			<table class="min-w-full border-collapse text-left text-sm">
+				<thead>
+					<tr class="bg-green-50/80 text-xs font-semibold text-green-950">
+						<th class="w-10 rounded-l-lg px-3 py-2.5 text-center">#</th>
+						<th class="w-16 px-2 py-2.5 text-center">Image</th>
+						<th class="w-20 px-2 py-2.5 text-center">BKO</th>
+						<th class="min-w-[130px] px-3 py-2.5">SKU</th>
+						<th class="min-w-[230px] px-3 py-2.5">Name</th>
+						<th class="w-32 px-2 py-2.5 text-center">Qty</th>
+						<th class="w-32 px-2 py-2.5 text-center">Price</th>
+						<th class="w-28 px-2 py-2.5 text-center">Disc%</th>
+						<th class="w-28 px-3 py-2.5 text-right">Total</th>
+						<th class="w-12 px-2 py-2.5 text-center" title="Tax Free">TF</th>
+						<th class="w-11 rounded-r-lg px-2 py-2.5"></th>
+					</tr>
+				</thead>
+				<tbody class="divide-y divide-slate-100">
+					{#each lines as line, idx (line.clientKey)}
+						{@const metrics = calculateLineMetrics(line)}
+						{@const markedForRemoval =
+							line.id !== null &&
+							line.qty.trim() === '0' &&
+							(line.bko.trim() === '' || line.bko.trim() === '0')}
+						<tr class="align-middle {markedForRemoval ? 'bg-red-50/40' : 'hover:bg-slate-50/60'}">
+							<td class="px-3 py-3 text-center font-semibold tabular-nums text-slate-700">
+								{idx + 1}
+							</td>
+
+							<td class="px-2 py-3 text-center">
+								<div
+									class="mx-auto flex h-10 w-10 items-center justify-center rounded-lg border border-slate-200 bg-slate-50 text-slate-400"
+									aria-hidden="true"
+								>
+									<svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6">
+										<path
+											stroke-linecap="round"
+											stroke-linejoin="round"
+											d="M21 7.5l-9-5.25L3 7.5m18 0l-9 5.25m9-5.25v9l-9 5.25M3 7.5l9 5.25M3 7.5v9l9 5.25m0-9v9"
+										/>
+									</svg>
+								</div>
+							</td>
+
+							<td class="px-2 py-3 text-center">
+								<input
+									type="number"
+									min="0"
+									step="1"
+									bind:value={line.bko}
+									aria-label="Backorder quantity"
+									class="mx-auto block w-16 rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-center text-sm tabular-nums text-slate-900 focus:border-green-700 focus:ring-2 focus:ring-green-600/15 focus:outline-none"
+								/>
+							</td>
+
+							<td class="px-3 py-3">
+								<input
+									type="text"
+									maxlength={ORDER_FIELD_LIMITS.sku}
+									bind:value={line.sku}
+									aria-label="SKU"
+									placeholder="SKU"
+									class="block w-full rounded-lg border border-transparent bg-transparent px-2 py-1 text-sm font-medium text-slate-700 placeholder:text-slate-400 hover:border-slate-200 focus:border-green-700 focus:bg-white focus:outline-none"
+								/>
+							</td>
+
+							<td class="px-3 py-3">
+								<div class="space-y-0.5">
+									<input
+										type="text"
+										maxlength={ORDER_FIELD_LIMITS.line_name}
+										bind:value={line.name}
+										aria-label="Product name"
+										placeholder="Product name"
+										class="block w-full rounded-md border border-transparent bg-transparent px-2 py-0.5 text-sm font-semibold text-slate-900 placeholder:font-normal placeholder:text-slate-400 hover:border-slate-200 focus:border-green-700 focus:bg-white focus:outline-none"
 									/>
+									<input
+										type="text"
+										maxlength={ORDER_FIELD_LIMITS.line_note}
+										bind:value={line.line_note}
+										aria-label="Product subtitle or size"
+										placeholder="Size / pack description (optional)"
+										class="block w-full rounded-md border border-transparent bg-transparent px-2 py-0.5 text-xs text-slate-500 placeholder:text-slate-300 hover:border-slate-200 focus:border-green-700 focus:bg-white focus:outline-none"
+									/>
+								</div>
+							</td>
+
+							<td class="px-2 py-3 text-center">
+								<div class="inline-flex items-center rounded-lg border border-slate-200 bg-white shadow-2xs">
+									<button
+										type="button"
+										onclick={() => stepQty(line.clientKey, -1)}
+										aria-label="Decrease quantity"
+										class="inline-flex h-8 w-8 items-center justify-center rounded-l-lg text-base font-medium text-green-700 transition-colors hover:bg-green-50"
+									>
+										&minus;
+									</button>
+									<input
+										type="number"
+										min="0"
+										step="1"
+										bind:value={line.qty}
+										aria-label="Quantity"
+										class="h-8 w-10 border-x border-slate-200 bg-white text-center text-sm font-semibold tabular-nums text-slate-900 focus:outline-none [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
+									/>
+									<button
+										type="button"
+										onclick={() => stepQty(line.clientKey, 1)}
+										aria-label="Increase quantity"
+										class="inline-flex h-8 w-8 items-center justify-center rounded-r-lg text-base font-medium text-green-700 transition-colors hover:bg-green-50"
+									>
+										+
+									</button>
+								</div>
+								{#if markedForRemoval}
+									<span class="mt-0.5 block text-[10px] font-medium text-red-600">Remove on save</span>
+								{/if}
+							</td>
+
+							<td class="px-2 py-3">
+								<div class="flex items-center rounded-lg border border-slate-200 bg-white px-2.5 focus-within:border-green-700 focus-within:ring-2 focus-within:ring-green-600/15">
+									<span class="text-sm text-slate-500">$</span>
+									<input
+										type="number"
+										min="0"
+										step="0.01"
+										bind:value={line.unit_price}
+										aria-label="Unit price"
+										class="block min-w-0 flex-1 bg-transparent py-1.5 pl-1 text-right text-sm tabular-nums text-slate-900 focus:outline-none"
+									/>
+								</div>
+							</td>
+
+							<td class="px-2 py-3">
+								<div class="flex items-center rounded-lg border border-slate-200 bg-white px-2.5 focus-within:border-green-700 focus-within:ring-2 focus-within:ring-green-600/15">
+									<input
+										type="number"
+										min="0"
+										max="100"
+										step="0.01"
+										bind:value={line.discount_percent}
+										aria-label="Discount percentage"
+										class="block min-w-0 flex-1 bg-transparent py-1.5 text-right text-sm tabular-nums text-slate-900 focus:outline-none"
+									/>
+									<span class="pl-1 text-sm text-slate-500">%</span>
+								</div>
+							</td>
+
+							<td class="px-3 py-3 text-right font-bold tabular-nums text-slate-900">
+								{formatCurrency(metrics.lineTotal, 2)}
+							</td>
+
+							<td class="px-2 py-3 text-center">
+								<input
+									type="checkbox"
+									bind:checked={line.tax_free}
+									aria-label="Tax Free line"
+									class="h-4 w-4 rounded border-slate-300 text-green-600 accent-green-600 focus:ring-green-600"
+								/>
+							</td>
+
+							<td class="px-2 py-3 text-center">
+								<button
+									type="button"
+									onclick={() => removeLine(line.clientKey)}
+									title="Remove line"
+									aria-label="Remove line"
+									class="inline-flex h-8 w-8 items-center justify-center rounded-lg text-red-500 transition-colors hover:bg-red-50 hover:text-red-700"
+								>
+									<svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+										<path
+											stroke-linecap="round"
+											stroke-linejoin="round"
+											d="M14.74 9l-.346 9m-4.788 0L9.26 9m9.968-3.21c.342.052.682.107 1.022.166m-1.022-.165L18.16 19.673a2.25 2.25 0 01-2.244 2.077H8.084a2.25 2.25 0 01-2.244-2.077L4.772 5.79m14.456 0a48.108 48.108 0 00-3.478-.397m-12 .562c.34-.059.68-.114 1.022-.165m0 0a48.11 48.11 0 013.478-.397m7.5 0v-.916c0-1.18-.91-2.164-2.09-2.201a51.964 51.964 0 00-3.32 0c-1.18.037-2.09 1.022-2.09 2.201v.916m7.5 0a48.667 48.667 0 00-7.5 0"
+										/>
+									</svg>
+								</button>
+							</td>
+						</tr>
+					{/each}
+				</tbody>
+			</table>
+		</div>
+
+		<!-- Mobile Card Editor -->
+		<div class="space-y-3 md:hidden">
+			{#each lines as line, idx (line.clientKey)}
+				{@const metrics = calculateLineMetrics(line)}
+				<div class="space-y-3 rounded-xl border border-slate-200 bg-slate-50/50 p-3.5">
+					<div class="flex items-center justify-between gap-2">
+						<div class="flex items-center gap-2.5">
+							<span class="inline-flex h-6 min-w-6 items-center justify-center rounded-md bg-green-50 px-1.5 text-xs font-bold text-green-800">
+								#{idx + 1}
+							</span>
+							<div class="flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-400">
+								<svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+									<path stroke-linecap="round" stroke-linejoin="round" d="M21 7.5l-9-5.25L3 7.5m18 0l-9 5.25m9-5.25v9l-9 5.25M3 7.5l9 5.25M3 7.5v9l9 5.25m0-9v9" />
 								</svg>
 							</div>
-						</td>
+						</div>
+						<div class="flex items-center gap-2">
+							<span class="text-sm font-bold tabular-nums text-slate-900">
+								{formatCurrency(metrics.lineTotal, 2)}
+							</span>
+							<button
+								type="button"
+								onclick={() => removeLine(line.clientKey)}
+								aria-label="Remove line"
+								class="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-red-200 bg-white text-red-600 hover:bg-red-50"
+							>
+								<svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+									<path stroke-linecap="round" stroke-linejoin="round" d="M14.74 9l-.346 9m-4.788 0L9.26 9m9.968-3.21c.342.052.682.107 1.022.166m-1.022-.165L18.16 19.673a2.25 2.25 0 01-2.244 2.077H8.084a2.25 2.25 0 01-2.244-2.077L4.772 5.79m14.456 0a48.108 48.108 0 00-3.478-.397m-12 .562c.34-.059.68-.114 1.022-.165m0 0a48.11 48.11 0 013.478-.397m7.5 0v-.916c0-1.18-.91-2.164-2.09-2.201a51.964 51.964 0 00-3.32 0c-1.18.037-2.09 1.022-2.09 2.201v.916m7.5 0a48.667 48.667 0 00-7.5 0" />
+								</svg>
+							</button>
+						</div>
+					</div>
 
-						<td class="px-2 py-3 text-center">
+					<div class="grid grid-cols-3 gap-2">
+						<label class="col-span-2 block text-xs font-medium text-slate-600">
+							SKU
+							<input
+								type="text"
+								maxlength={ORDER_FIELD_LIMITS.sku}
+								bind:value={line.sku}
+								class="mt-1 block w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-sm"
+							/>
+						</label>
+						<label class="block text-xs font-medium text-slate-600">
+							BKO
 							<input
 								type="number"
 								min="0"
 								step="1"
 								bind:value={line.bko}
-								aria-label="Backorder quantity"
-								class="mx-auto block w-16 rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-center text-sm tabular-nums text-slate-900 focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15 focus:outline-none"
+								class="mt-1 block w-full rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-center text-sm tabular-nums"
 							/>
-						</td>
+						</label>
+					</div>
 
-						<td class="px-3 py-3">
+					<div class="space-y-1.5">
+						<label class="block text-xs font-medium text-slate-600">
+							Name
 							<input
 								type="text"
-								maxlength={ORDER_FIELD_LIMITS.sku}
-								bind:value={line.sku}
-								aria-label="SKU"
-								placeholder="SKU"
-								class="block w-full rounded-lg border border-transparent bg-transparent px-2 py-1 text-sm font-medium text-slate-700 placeholder:text-slate-400 hover:border-slate-200 focus:border-blue-600 focus:bg-white focus:outline-none"
+								maxlength={ORDER_FIELD_LIMITS.line_name}
+								bind:value={line.name}
+								class="mt-1 block w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-sm font-medium"
 							/>
-						</td>
+						</label>
+						<input
+							type="text"
+							maxlength={ORDER_FIELD_LIMITS.line_note}
+							bind:value={line.line_note}
+							placeholder="Size / pack description (optional)"
+							aria-label="Product subtitle or size"
+							class="block w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs text-slate-600"
+						/>
+					</div>
 
-						<td class="px-3 py-3">
-							<div class="space-y-0.5">
-								<input
-									type="text"
-									maxlength={ORDER_FIELD_LIMITS.line_name}
-									bind:value={line.name}
-									aria-label="Product name"
-									placeholder="Product name"
-									class="block w-full rounded-md border border-transparent bg-transparent px-2 py-0.5 text-sm font-semibold text-slate-900 placeholder:font-normal placeholder:text-slate-400 hover:border-slate-200 focus:border-blue-600 focus:bg-white focus:outline-none"
-								/>
-								<input
-									type="text"
-									maxlength={ORDER_FIELD_LIMITS.line_note}
-									bind:value={line.line_note}
-									aria-label="Product subtitle or size"
-									placeholder="Size / pack description (optional)"
-									class="block w-full rounded-md border border-transparent bg-transparent px-2 py-0.5 text-xs text-slate-500 placeholder:text-slate-300 hover:border-slate-200 focus:border-blue-600 focus:bg-white focus:outline-none"
-								/>
-							</div>
-						</td>
-
-						<td class="px-2 py-3 text-center">
-							<div class="inline-flex items-center rounded-lg border border-slate-200 bg-white shadow-2xs">
+					<div class="grid grid-cols-2 gap-2.5">
+						<div>
+							<span class="block text-xs font-medium text-slate-600">Qty</span>
+							<div class="mt-1 inline-flex w-full items-center rounded-lg border border-slate-200 bg-white">
 								<button
 									type="button"
 									onclick={() => stepQty(line.clientKey, -1)}
 									aria-label="Decrease quantity"
-									class="inline-flex h-8 w-8 items-center justify-center rounded-l-lg text-base font-medium text-blue-700 transition-colors hover:bg-blue-50"
+									class="inline-flex h-9 w-9 items-center justify-center text-base font-medium text-green-700"
 								>
 									&minus;
 								</button>
@@ -415,288 +603,115 @@
 									step="1"
 									bind:value={line.qty}
 									aria-label="Quantity"
-									class="h-8 w-10 border-x border-slate-200 bg-white text-center text-sm font-semibold tabular-nums text-slate-900 focus:outline-none [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
+									class="h-9 min-w-0 flex-1 border-x border-slate-200 text-center text-sm font-semibold tabular-nums"
 								/>
 								<button
 									type="button"
 									onclick={() => stepQty(line.clientKey, 1)}
 									aria-label="Increase quantity"
-									class="inline-flex h-8 w-8 items-center justify-center rounded-r-lg text-base font-medium text-blue-700 transition-colors hover:bg-blue-50"
+									class="inline-flex h-9 w-9 items-center justify-center text-base font-medium text-green-700"
 								>
 									+
 								</button>
 							</div>
-							{#if markedForRemoval}
-								<span class="mt-0.5 block text-[10px] font-medium text-red-600">Remove on save</span>
-							{/if}
-						</td>
-
-						<td class="px-2 py-3">
-							<div class="flex items-center rounded-lg border border-slate-200 bg-white px-2.5 focus-within:border-blue-600 focus-within:ring-2 focus-within:ring-blue-600/15">
-								<span class="text-sm text-slate-500">$</span>
-								<input
-									type="number"
-									min="0"
-									step="0.01"
-									bind:value={line.unit_price}
-									aria-label="Unit price"
-									class="block min-w-0 flex-1 bg-transparent py-1.5 pl-1 text-right text-sm tabular-nums text-slate-900 focus:outline-none"
-								/>
-							</div>
-						</td>
-
-						<td class="px-2 py-3">
-							<div class="flex items-center rounded-lg border border-slate-200 bg-white px-2.5 focus-within:border-blue-600 focus-within:ring-2 focus-within:ring-blue-600/15">
-								<input
-									type="number"
-									min="0"
-									max="100"
-									step="0.01"
-									bind:value={line.discount_percent}
-									aria-label="Discount percentage"
-									class="block min-w-0 flex-1 bg-transparent py-1.5 text-right text-sm tabular-nums text-slate-900 focus:outline-none"
-								/>
-								<span class="pl-1 text-sm text-slate-500">%</span>
-							</div>
-						</td>
-
-						<td class="px-3 py-3 text-right font-bold tabular-nums text-slate-900">
-							{formatCurrency(metrics.lineTotal, 2)}
-						</td>
-
-						<td class="px-2 py-3 text-center">
-							<input
-								type="checkbox"
-								bind:checked={line.tax_free}
-								aria-label="Tax Free line"
-								class="h-4 w-4 rounded border-slate-300 text-blue-700 focus:ring-blue-600"
-							/>
-						</td>
-
-						<td class="px-2 py-3 text-center">
-							<button
-								type="button"
-								onclick={() => removeLine(line.clientKey)}
-								title="Remove line"
-								aria-label="Remove line"
-								class="inline-flex h-8 w-8 items-center justify-center rounded-lg text-red-500 transition-colors hover:bg-red-50 hover:text-red-700"
-							>
-								<svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
-									<path
-										stroke-linecap="round"
-										stroke-linejoin="round"
-										d="M14.74 9l-.346 9m-4.788 0L9.26 9m9.968-3.21c.342.052.682.107 1.022.166m-1.022-.165L18.16 19.673a2.25 2.25 0 01-2.244 2.077H8.084a2.25 2.25 0 01-2.244-2.077L4.772 5.79m14.456 0a48.108 48.108 0 00-3.478-.397m-12 .562c.34-.059.68-.114 1.022-.165m0 0a48.11 48.11 0 013.478-.397m7.5 0v-.916c0-1.18-.91-2.164-2.09-2.201a51.964 51.964 0 00-3.32 0c-1.18.037-2.09 1.022-2.09 2.201v.916m7.5 0a48.667 48.667 0 00-7.5 0"
-									/>
-								</svg>
-							</button>
-						</td>
-					</tr>
-				{/each}
-			</tbody>
-		</table>
-	</div>
-
-	<!-- Mobile Card Editor -->
-	<div class="space-y-3 md:hidden">
-		{#each lines as line, idx (line.clientKey)}
-			{@const metrics = calculateLineMetrics(line)}
-			<div class="space-y-3 rounded-xl border border-slate-200 bg-slate-50/50 p-3.5">
-				<div class="flex items-center justify-between gap-2">
-					<div class="flex items-center gap-2.5">
-						<span class="inline-flex h-6 min-w-6 items-center justify-center rounded-md bg-blue-50 px-1.5 text-xs font-bold text-blue-800">
-							#{idx + 1}
-						</span>
-						<div class="flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-400">
-							<svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
-								<path stroke-linecap="round" stroke-linejoin="round" d="M21 7.5l-9-5.25L3 7.5m18 0l-9 5.25m9-5.25v9l-9 5.25M3 7.5l9 5.25M3 7.5v9l9 5.25m0-9v9" />
-							</svg>
 						</div>
-					</div>
-					<div class="flex items-center gap-2">
-						<span class="text-sm font-bold tabular-nums text-slate-900">
-							{formatCurrency(metrics.lineTotal, 2)}
-						</span>
-						<button
-							type="button"
-							onclick={() => removeLine(line.clientKey)}
-							aria-label="Remove line"
-							class="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-red-200 bg-white text-red-600 hover:bg-red-50"
-						>
-							<svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
-								<path stroke-linecap="round" stroke-linejoin="round" d="M14.74 9l-.346 9m-4.788 0L9.26 9m9.968-3.21c.342.052.682.107 1.022.166m-1.022-.165L18.16 19.673a2.25 2.25 0 01-2.244 2.077H8.084a2.25 2.25 0 01-2.244-2.077L4.772 5.79m14.456 0a48.108 48.108 0 00-3.478-.397m-12 .562c.34-.059.68-.114 1.022-.165m0 0a48.11 48.11 0 013.478-.397m7.5 0v-.916c0-1.18-.91-2.164-2.09-2.201a51.964 51.964 0 00-3.32 0c-1.18.037-2.09 1.022-2.09 2.201v.916m7.5 0a48.667 48.667 0 00-7.5 0" />
-							</svg>
-						</button>
-					</div>
-				</div>
 
-				<div class="grid grid-cols-3 gap-2">
-					<label class="col-span-2 block text-xs font-medium text-slate-600">
-						SKU
-						<input
-							type="text"
-							maxlength={ORDER_FIELD_LIMITS.sku}
-							bind:value={line.sku}
-							class="mt-1 block w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-sm"
-						/>
-					</label>
-					<label class="block text-xs font-medium text-slate-600">
-						BKO
-						<input
-							type="number"
-							min="0"
-							step="1"
-							bind:value={line.bko}
-							class="mt-1 block w-full rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-center text-sm tabular-nums"
-						/>
-					</label>
-				</div>
-
-				<div class="space-y-1.5">
-					<label class="block text-xs font-medium text-slate-600">
-						Name
-						<input
-							type="text"
-							maxlength={ORDER_FIELD_LIMITS.line_name}
-							bind:value={line.name}
-							class="mt-1 block w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-sm font-medium"
-						/>
-					</label>
-					<input
-						type="text"
-						maxlength={ORDER_FIELD_LIMITS.line_note}
-						bind:value={line.line_note}
-						placeholder="Size / pack description (optional)"
-						aria-label="Product subtitle or size"
-						class="block w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs text-slate-600"
-					/>
-				</div>
-
-				<div class="grid grid-cols-2 gap-2.5">
-					<div>
-						<span class="block text-xs font-medium text-slate-600">Qty</span>
-						<div class="mt-1 inline-flex w-full items-center rounded-lg border border-slate-200 bg-white">
-							<button
-								type="button"
-								onclick={() => stepQty(line.clientKey, -1)}
-								aria-label="Decrease quantity"
-								class="inline-flex h-9 w-9 items-center justify-center text-base font-medium text-blue-700"
-							>
-								&minus;
-							</button>
+						<label class="block text-xs font-medium text-slate-600">
+							Price ($)
 							<input
 								type="number"
 								min="0"
-								step="1"
-								bind:value={line.qty}
-								aria-label="Quantity"
-								class="h-9 min-w-0 flex-1 border-x border-slate-200 text-center text-sm font-semibold tabular-nums"
+								step="0.01"
+								bind:value={line.unit_price}
+								class="mt-1 block w-full rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-right text-sm tabular-nums"
 							/>
-							<button
-								type="button"
-								onclick={() => stepQty(line.clientKey, 1)}
-								aria-label="Increase quantity"
-								class="inline-flex h-9 w-9 items-center justify-center text-base font-medium text-blue-700"
-							>
-								+
-							</button>
-						</div>
+						</label>
 					</div>
 
-					<label class="block text-xs font-medium text-slate-600">
-						Price ($)
-						<input
-							type="number"
-							min="0"
-							step="0.01"
-							bind:value={line.unit_price}
-							class="mt-1 block w-full rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-right text-sm tabular-nums"
-						/>
-					</label>
+					<div class="grid grid-cols-2 items-end gap-2.5">
+						<label class="block text-xs font-medium text-slate-600">
+							Disc%
+							<input
+								type="number"
+								min="0"
+								max="100"
+								step="0.01"
+								bind:value={line.discount_percent}
+								class="mt-1 block w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-right text-sm tabular-nums"
+							/>
+						</label>
+						<label class="inline-flex min-h-9 items-center gap-2 text-xs font-medium text-slate-700">
+							<input
+								type="checkbox"
+								bind:checked={line.tax_free}
+								class="h-4 w-4 rounded border-slate-300 text-green-600 accent-green-600"
+							/>
+							<span>Tax Free</span>
+						</label>
+					</div>
 				</div>
-
-				<div class="grid grid-cols-2 items-end gap-2.5">
-					<label class="block text-xs font-medium text-slate-600">
-						Disc%
-						<input
-							type="number"
-							min="0"
-							max="100"
-							step="0.01"
-							bind:value={line.discount_percent}
-							class="mt-1 block w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-right text-sm tabular-nums"
-						/>
-					</label>
-					<label class="inline-flex min-h-9 items-center gap-2 text-xs font-medium text-slate-700">
-						<input
-							type="checkbox"
-							bind:checked={line.tax_free}
-							class="h-4 w-4 rounded border-slate-300 text-blue-700"
-						/>
-						<span>Tax Free</span>
-					</label>
-				</div>
-			</div>
-		{/each}
-	</div>
-
-	<!-- Footer Toolbar & Inline Totals -->
-	<div class="mt-5 flex flex-col gap-4 border-t border-slate-100 pt-4 lg:flex-row lg:items-center lg:justify-between">
-		<div class="flex flex-wrap items-center gap-2.5">
-			<button
-				type="button"
-				onclick={clearAllLines}
-				class="inline-flex min-h-10 items-center gap-1.5 rounded-xl border border-blue-200/70 bg-blue-50 px-3.5 py-2 text-sm font-semibold text-blue-800 transition-colors hover:bg-blue-100"
-			>
-				<svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
-					<path
-						stroke-linecap="round"
-						stroke-linejoin="round"
-						d="M14.74 9l-.346 9m-4.788 0L9.26 9m9.968-3.21c.342.052.682.107 1.022.166m-1.022-.165L18.16 19.673a2.25 2.25 0 01-2.244 2.077H8.084a2.25 2.25 0 01-2.244-2.077L4.772 5.79m14.456 0a48.108 48.108 0 00-3.478-.397m-12 .562c.34-.059.68-.114 1.022-.165m0 0a48.11 48.11 0 013.478-.397m7.5 0v-.916c0-1.18-.91-2.164-2.09-2.201a51.964 51.964 0 00-3.32 0c-1.18.037-2.09 1.022-2.09 2.201v.916m7.5 0a48.667 48.667 0 00-7.5 0"
-					/>
-				</svg>
-				<span>Clear Lines</span>
-			</button>
-
-			<button
-				type="button"
-				onclick={() => {
-					importError = null;
-					importModalOpen = true;
-				}}
-				class="inline-flex min-h-10 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-sm font-semibold text-slate-700 transition-colors hover:bg-slate-50"
-			>
-				<svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
-					<path
-						stroke-linecap="round"
-						stroke-linejoin="round"
-						d="M3 16.5v2.25A2.25 2.25 0 005.25 21h13.5A2.25 2.25 0 0021 18.75V16.5m-13.5-9L12 3m0 0l4.5 4.5M12 3v13.5"
-					/>
-				</svg>
-				<span>Import Lines</span>
-			</button>
+			{/each}
 		</div>
 
-		<div class="flex flex-col gap-3 sm:flex-row sm:items-stretch sm:justify-end">
-			<div class="flex items-center justify-between gap-6 rounded-xl border border-slate-200 bg-white px-4 py-2.5 sm:justify-start">
-				<div>
-					<p class="text-[11px] font-medium text-slate-500">Order Total (ex GST)</p>
-					<p class="text-right text-base font-bold tabular-nums text-slate-900">
-						{formatCurrency(linesExGst, 2)}
-					</p>
-				</div>
-				<div>
-					<p class="text-[11px] font-medium text-slate-500">
-						GST ({Math.round(linesTotals.taxRate)}%)
-					</p>
-					<p class="text-right text-base font-bold tabular-nums text-slate-900">
-						{formatCurrency(linesTotals.taxAmount, 2)}
-					</p>
-				</div>
+		<!-- Footer Toolbar & Inline Totals -->
+		<div class="mt-5 flex flex-col gap-4 border-t border-slate-100 pt-4 lg:flex-row lg:items-center lg:justify-between">
+			<div class="flex flex-wrap items-center gap-2.5">
+				<button
+					type="button"
+					onclick={clearAllLines}
+					class="inline-flex min-h-10 items-center gap-1.5 rounded-xl border border-green-200/80 bg-green-50 px-3.5 py-2 text-sm font-semibold text-green-800 transition-colors hover:bg-green-100"
+				>
+					<svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+						<path
+							stroke-linecap="round"
+							stroke-linejoin="round"
+							d="M14.74 9l-.346 9m-4.788 0L9.26 9m9.968-3.21c.342.052.682.107 1.022.166m-1.022-.165L18.16 19.673a2.25 2.25 0 01-2.244 2.077H8.084a2.25 2.25 0 01-2.244-2.077L4.772 5.79m14.456 0a48.108 48.108 0 00-3.478-.397m-12 .562c.34-.059.68-.114 1.022-.165m0 0a48.11 48.11 0 013.478-.397m7.5 0v-.916c0-1.18-.91-2.164-2.09-2.201a51.964 51.964 0 00-3.32 0c-1.18.037-2.09 1.022-2.09 2.201v.916m7.5 0a48.667 48.667 0 00-7.5 0"
+						/>
+					</svg>
+					<span>Clear Lines</span>
+				</button>
+
+				<button
+					type="button"
+					onclick={() => {
+						importError = null;
+						importModalOpen = true;
+					}}
+					class="inline-flex min-h-10 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-sm font-semibold text-slate-700 transition-colors hover:bg-slate-50"
+				>
+					<svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+						<path
+							stroke-linecap="round"
+							stroke-linejoin="round"
+							d="M3 16.5v2.25A2.25 2.25 0 005.25 21h13.5A2.25 2.25 0 0021 18.75V16.5m-13.5-9L12 3m0 0l4.5 4.5M12 3v13.5"
+						/>
+					</svg>
+					<span>Import Lines</span>
+				</button>
 			</div>
 
-			<div class="flex items-center justify-between gap-5 rounded-xl bg-blue-900 px-5 py-2.5 text-white shadow-xs">
-				<span class="text-xs font-medium text-blue-100">Order Total (inc GST)</span>
-				<span class="text-lg font-bold tabular-nums">{formatCurrency(linesIncGst, 2)}</span>
+			<div class="flex flex-col gap-3 sm:flex-row sm:items-stretch sm:justify-end">
+				<div class="flex items-center justify-between gap-6 rounded-xl border border-slate-200 bg-white px-4 py-2.5 sm:justify-start">
+					<div>
+						<p class="text-[11px] font-medium text-slate-500">Order Total (ex GST)</p>
+						<p class="text-right text-base font-bold tabular-nums text-slate-900">
+							{formatCurrency(linesExGst, 2)}
+						</p>
+					</div>
+					<div>
+						<p class="text-[11px] font-medium text-slate-500">
+							GST ({Math.round(linesTotals.taxRate)}%)
+						</p>
+						<p class="text-right text-base font-bold tabular-nums text-slate-900">
+							{formatCurrency(linesTotals.taxAmount, 2)}
+						</p>
+					</div>
+				</div>
+
+				<div class="flex items-center justify-between gap-5 rounded-xl bg-gradient-to-r from-green-800 to-green-700 px-5 py-2.5 text-white shadow-xs">
+					<span class="text-xs font-medium text-green-100">Order Total (inc GST)</span>
+					<span class="text-lg font-bold tabular-nums">{formatCurrency(linesIncGst, 2)}</span>
+				</div>
 			</div>
 		</div>
 	</div>
@@ -756,7 +771,7 @@
 					rows="6"
 					bind:value={importText}
 					placeholder={"ULTRA-NEU-5L, RapidClean Ultra Neutral Cleaner, 2, 101.31, 0, 5 Litre\nULTRA-SPK-5L, RapidClean Ultra Sparkle, 1, 74.88, 5, 5 Litre"}
-					class="block w-full rounded-xl border border-slate-300 bg-white p-3 font-mono text-xs text-slate-900 focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15 focus:outline-none"
+					class="block w-full rounded-xl border border-slate-300 bg-white p-3 font-mono text-xs text-slate-900 focus:border-green-700 focus:ring-2 focus:ring-green-600/15 focus:outline-none"
 				></textarea>
 			</div>
 
@@ -771,7 +786,7 @@
 				<button
 					type="button"
 					onclick={handleApplyImport}
-					class="min-h-10 rounded-lg bg-blue-900 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-800"
+					class="min-h-10 rounded-lg bg-green-700 px-4 py-2 text-sm font-semibold text-white hover:bg-green-800"
 				>
 					Import Lines
 				</button>

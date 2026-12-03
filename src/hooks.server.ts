@@ -81,6 +81,9 @@ export const handle: Handle = async ({ event, resolve }) => {
 	const isLogoutPath = pathname === '/admin/logout';
 	const isUnauthorizedPath = pathname === '/admin/unauthorized';
 	const isUsersPath = pathname === '/admin/users' || pathname.startsWith('/admin/users/');
+	const isProductsPath =
+		pathname === '/admin/products' || pathname.startsWith('/admin/products/');
+	const isSuperAdminOnlyPath = isUsersPath || isProductsPath;
 
 	if (isAdminPath && !isLogoutPath) {
 		const { session, user, role } = await event.locals.safeGetSession();
@@ -106,7 +109,7 @@ export const handle: Handle = async ({ event, resolve }) => {
 				redirect(303, '/admin/unauthorized');
 			}
 
-			if (isUsersPath && !isSuperAdmin(role)) {
+			if (isSuperAdminOnlyPath && !isSuperAdmin(role)) {
 				error(403, 'Superadmin access required.');
 			}
 		}

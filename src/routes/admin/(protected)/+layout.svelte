@@ -60,6 +60,15 @@
 
 	{#if superadmin}
 		<a
+			href="/admin/products"
+			class="flex items-center rounded-lg px-3 transition-colors {mobile ? 'min-h-11 py-2.5' : 'py-2'} {pathname.startsWith('/admin/products')
+				? 'bg-slate-100 text-slate-900'
+				: 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'}"
+		>
+			Products
+		</a>
+
+		<a
 			href="/admin/users"
 			class="flex items-center rounded-lg px-3 transition-colors {mobile ? 'min-h-11 py-2.5' : 'py-2'} {pathname.startsWith('/admin/users')
 				? 'bg-slate-100 text-slate-900'

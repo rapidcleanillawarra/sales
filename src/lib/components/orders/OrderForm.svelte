@@ -369,6 +369,13 @@
 		onToggleCreateNew={handleToggleCreateNew}
 	/>
 
+	<OrderLinesSection
+		{mode}
+		bind:lines
+		bind:taxInclusive
+		lineError={fieldErrors.lines ?? null}
+	/>
+
 	<AddressDetailsSection
 		{customerId}
 		{creatingNewCustomer}
@@ -408,13 +415,6 @@
 		{fieldErrors}
 		onSelectAddressBook={handleSelectAddressBook}
 		onCopyBillingToShipping={handleCopyBillingToShipping}
-	/>
-
-	<OrderLinesSection
-		{mode}
-		bind:lines
-		bind:taxInclusive
-		lineError={fieldErrors.lines ?? null}
 	/>
 
 	<OrderShippingAndTotalsSection

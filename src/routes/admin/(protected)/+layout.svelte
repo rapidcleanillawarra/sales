@@ -41,6 +41,15 @@
 	</a>
 
 	<a
+		href="/admin/orders"
+		class="flex items-center rounded-lg px-3 transition-colors {mobile ? 'min-h-11 py-2.5' : 'py-2'} {pathname.startsWith('/admin/orders')
+			? 'bg-slate-100 text-slate-900'
+			: 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'}"
+	>
+		Orders
+	</a>
+
+	<a
 		href="/admin/customers"
 		class="flex items-center rounded-lg px-3 transition-colors {mobile ? 'min-h-11 py-2.5' : 'py-2'} {pathname.startsWith('/admin/customers')
 			? 'bg-slate-100 text-slate-900'

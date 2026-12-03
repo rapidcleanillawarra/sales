@@ -48,8 +48,24 @@
 
 		<div class="rounded-xl border border-slate-200 bg-white p-5 shadow-xs sm:p-6">
 			<p class="text-sm font-medium text-slate-500">Active Orders</p>
-			<p class="mt-2 text-2xl font-bold tabular-nums text-slate-900 sm:text-3xl">0</p>
+			<p class="mt-2 text-2xl font-bold tabular-nums text-slate-900 sm:text-3xl">
+				{data.activeOrderCount}
+			</p>
 			<p class="mt-1 text-xs text-slate-500">Accessible to Superadmin and Sales roles</p>
+			<div class="mt-4 flex flex-wrap gap-2">
+				<a
+					href="/admin/orders"
+					class="inline-flex min-h-11 flex-1 items-center justify-center rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-slate-800 sm:min-h-0 sm:flex-none sm:px-3.5 sm:py-2 sm:text-xs"
+				>
+					Manage Orders
+				</a>
+				<a
+					href="/admin/orders/new"
+					class="inline-flex min-h-11 flex-1 items-center justify-center rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 transition-colors hover:bg-slate-50 sm:min-h-0 sm:flex-none sm:px-3.5 sm:py-2 sm:text-xs"
+				>
+					New Order
+				</a>
+			</div>
 		</div>
 
 		{#if superadmin}

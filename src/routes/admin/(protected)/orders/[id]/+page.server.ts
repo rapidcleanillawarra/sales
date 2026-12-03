@@ -1,0 +1,209 @@
+import { error, fail, redirect } from '@sveltejs/kit';
+import {
+	ORDER_LINE_STATUS_OPTIONS,
+	ORDER_STATUS_OPTIONS,
+	ORDER_TYPE_OPTIONS,
+	buildOrderCustomerDisplayName,
+	createEmptyOrderLine,
+	type OrderFormValues,
+	type OrderLineDraft,
+	type OrderLineStatus,
+	type OrderStatus,
+	type OrderType
+} from '#lib/orders/constants.ts';
+import { parseAndValidateOrderForm } from '#lib/orders/validation.ts';
+import { requireAdmin } from '#lib/server/auth.ts';
+import { loadCustomerWithAddresses, updateOrderWithLines } from '#lib/server/orders.ts';
+import type { Actions, PageServerLoad } from './$types';
+
+function parseOrderId(raw: string): number | null {
+	if (!/^\d+$/.test(raw)) return null;
+	const parsed = Number.parseInt(raw, 10);
+	return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
+}
+
+export const load: PageServerLoad = async ({ locals, params, url }) => {
+	await requireAdmin(locals, url);
+	const supabase = locals.supabase!;
+
+	const orderId = parseOrderId(params.id);
+	if (!orderId) {
+		error(404, 'Order not found.');
+	}
+
+	const [orderRes, linesRes] = await Promise.all([
+		supabase.from('orders').select('*').eq('id', orderId).maybeSingle(),
+		supabase
+			.from('order_lines')
+			.select('*')
+			.eq('order_id', orderId)
+			.order('sort_order', { ascending: true })
+			.order('id', { ascending: true })
+	]);
+
+	if (orderRes.error) {
+		error(500, orderRes.error.message);
+	}
+	if (!orderRes.data) {
+		error(404, 'Order not found.');
+	}
+	if (linesRes.error) {
+		error(500, linesRes.error.message);
+	}
+
+	const order = orderRes.data;
+	const initialCustomer = order.customer_id
+		? await loadCustomerWithAddresses(supabase, order.customer_id)
+		: null;
+
+	const lines: OrderLineDraft[] = (linesRes.data ?? []).map((line) => ({
+		clientKey: `db-line-${line.id}`,
+		id: line.id,
+		status: ORDER_LINE_STATUS_OPTIONS.includes(line.status as OrderLineStatus)
+			? (line.status as OrderLineStatus)
+			: 'New',
+		qty: String(line.qty),
+		bko: String(line.bko),
+		sku: line.sku,
+		name: line.name,
+		warehouse: line.warehouse,
+		unit_price: String(Number(line.unit_price ?? 0)),
+		discount_percent: String(Number(line.discount_percent ?? 0)),
+		coupon_discount: Number(line.coupon_discount ?? 0).toFixed(2),
+		tax_free: line.tax_free,
+		line_note: line.line_note ?? ''
+	}));
+
+	const orderType: OrderType = ORDER_TYPE_OPTIONS.includes(order.order_type as OrderType)
+		? (order.order_type as OrderType)
+		: 'Sales Order';
+
+	const orderStatus: OrderStatus = ORDER_STATUS_OPTIONS.includes(order.status as OrderStatus)
+		? (order.status as OrderStatus)
+		: 'New';
+
+	const initialValues: OrderFormValues = {
+		customer_id: order.customer_id,
+		shipping_address_id: order.shipping_address_id,
+		create_new_customer: false,
+		new_customer_username: '',
+		new_customer_password: '',
+		new_customer_internal_note: '',
+		new_customer_user_group: 'List Price',
+		new_customer_is_active: true,
+		sales_channel: order.sales_channel,
+		order_type: orderType,
+		status: orderStatus,
+		doc_template: order.doc_template,
+		billing_first_name: order.billing_first_name ?? '',
+		billing_last_name: order.billing_last_name ?? '',
+		billing_company: order.billing_company ?? '',
+		billing_street_address: order.billing_street_address ?? '',
+		billing_street_address_2: order.billing_street_address_2 ?? '',
+		billing_country: order.billing_country || 'Australia',
+		billing_postal_code: order.billing_postal_code ?? '',
+		billing_suburb_city: order.billing_suburb_city ?? '',
+		billing_state: order.billing_state ?? '',
+		billing_phone: order.billing_phone ?? '',
+		billing_fax: order.billing_fax ?? '',
+		billing_email: order.billing_email ?? '',
+		save_to_account: false,
+		purchase_order_number: order.purchase_order_number ?? '',
+		date_required: order.date_required ?? '',
+		shipping_first_name: order.shipping_first_name ?? '',
+		shipping_last_name: order.shipping_last_name ?? '',
+		shipping_company: order.shipping_company ?? '',
+		shipping_street_address: order.shipping_street_address ?? '',
+		shipping_street_address_2: order.shipping_street_address_2 ?? '',
+		shipping_country: order.shipping_country || 'Australia',
+		shipping_postal_code: order.shipping_postal_code ?? '',
+		shipping_suburb_city: order.shipping_suburb_city ?? '',
+		shipping_state: order.shipping_state ?? '',
+		shipping_phone: order.shipping_phone ?? '',
+		shipping_fax: order.shipping_fax ?? '',
+		save_to_address_book: false,
+		tax_reference: order.tax_reference ?? '',
+		customer_instructions: order.customer_instructions ?? '',
+		internal_notes: order.internal_notes ?? '',
+		tax_inclusive: order.tax_inclusive,
+		tax_rate: Number(order.tax_rate ?? 10).toFixed(3),
+		shipping_weight: Number(order.shipping_weight ?? 0).toFixed(4),
+		shipping_option: order.shipping_option,
+		shipping_discount_amount: Number(order.shipping_discount_amount ?? 0).toFixed(2),
+		shipping_discount_percent: String(Number(order.shipping_discount_percent ?? 0)),
+		shipping_cost: String(Number(order.shipping_cost ?? 0)),
+		tax_free_shipping: order.tax_free_shipping,
+		signature_required: order.signature_required,
+		surcharge_percent: Number(order.surcharge_percent ?? 0).toFixed(2),
+		amount_paid: Number(order.amount_paid ?? 0).toFixed(2),
+		lines: lines.length > 0 ? lines : [createEmptyOrderLine('line-1')]
+	};
+
+	return {
+		orderId: order.id,
+		orderNumber: order.order_number,
+		orderType,
+		status: orderStatus,
+		displayName: buildOrderCustomerDisplayName(order),
+		createdAt: order.created_at,
+		updatedAt: order.updated_at,
+		initialCustomer,
+		initialValues,
+		created: url.searchParams.get('created') === '1'
+	};
+};
+
+export const actions: Actions = {
+	update: async ({ request, locals, params, url }) => {
+		await requireAdmin(locals, url);
+		const supabase = locals.supabase!;
+
+		const orderId = parseOrderId(params.id);
+		if (!orderId) {
+			return fail(404, { error: 'Order not found.' });
+		}
+
+		const formData = await request.formData();
+		const validated = parseAndValidateOrderForm(formData);
+
+		if (!validated.ok) {
+			return fail(400, {
+				error: validated.error,
+				fieldErrors: validated.fieldErrors,
+				values: validated.values
+			});
+		}
+
+		const result = await updateOrderWithLines(supabase, orderId, validated.data);
+
+		if (!result.ok) {
+			return fail(result.status, {
+				error: result.error,
+				fieldErrors: result.fieldErrors ?? {},
+				values: validated.values
+			});
+		}
+
+		return {
+			success: true
+		};
+	},
+
+	delete: async ({ locals, params, url }) => {
+		await requireAdmin(locals, url);
+		const supabase = locals.supabase!;
+
+		const orderId = parseOrderId(params.id);
+		if (!orderId) {
+			return fail(404, { error: 'Order not found.' });
+		}
+
+		const { error: deleteError } = await supabase.from('orders').delete().eq('id', orderId);
+
+		if (deleteError) {
+			return fail(500, { error: deleteError.message });
+		}
+
+		redirect(303, '/admin/orders?deleted=1');
+	}
+};

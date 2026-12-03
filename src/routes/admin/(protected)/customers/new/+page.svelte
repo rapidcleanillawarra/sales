@@ -33,6 +33,6 @@
 		accountManagers={data.accountManagers}
 		fieldErrors={form?.fieldErrors ?? {}}
 		formError={form?.error ?? null}
-		cancelHref="/admin/customers"
+		cancelHref={data.returnTo ?? '/admin/customers'}
 	/>
 </div>

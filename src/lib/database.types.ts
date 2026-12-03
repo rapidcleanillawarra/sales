@@ -100,6 +100,7 @@ export type Database = {
           has_password: boolean
           id: number
           internal_note: string | null
+          is_active: boolean
           last_name: string | null
           middle_name: string | null
           phone: string | null
@@ -131,6 +132,7 @@ export type Database = {
           has_password?: boolean
           id?: never
           internal_note?: string | null
+          is_active?: boolean
           last_name?: string | null
           middle_name?: string | null
           phone?: string | null
@@ -161,6 +163,7 @@ export type Database = {
           has_password?: boolean
           id?: never
           internal_note?: string | null
+          is_active?: boolean
           last_name?: string | null
           middle_name?: string | null
           phone?: string | null
@@ -180,6 +183,271 @@ export type Database = {
           {
             foreignKeyName: "customers_default_shipping_address_id_fkey"
             columns: ["default_shipping_address_id"]
+            isOneToOne: false
+            referencedRelation: "customer_shipping_addresses"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      order_lines: {
+        Row: {
+          bko: number
+          coupon_discount: number
+          created_at: string
+          discount_percent: number
+          id: number
+          line_note: string | null
+          line_total: number
+          name: string
+          order_id: number
+          qty: number
+          sku: string
+          sort_order: number
+          status: string
+          tax_free: boolean
+          unit_price: number
+          updated_at: string
+          warehouse: string
+        }
+        ComputedFields: never
+        Insert: {
+          bko?: number
+          coupon_discount?: number
+          created_at?: string
+          discount_percent?: number
+          id?: never
+          line_note?: string | null
+          line_total?: number
+          name: string
+          order_id: number
+          qty?: number
+          sku: string
+          sort_order?: number
+          status?: string
+          tax_free?: boolean
+          unit_price?: number
+          updated_at?: string
+          warehouse?: string
+        }
+        Update: {
+          bko?: number
+          coupon_discount?: number
+          created_at?: string
+          discount_percent?: number
+          id?: never
+          line_note?: string | null
+          line_total?: number
+          name?: string
+          order_id?: number
+          qty?: number
+          sku?: string
+          sort_order?: number
+          status?: string
+          tax_free?: boolean
+          unit_price?: number
+          updated_at?: string
+          warehouse?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "order_lines_order_id_fkey"
+            columns: ["order_id"]
+            isOneToOne: false
+            referencedRelation: "orders"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      orders: {
+        Row: {
+          amount_owed: number
+          amount_paid: number
+          billing_company: string | null
+          billing_country: string
+          billing_email: string | null
+          billing_fax: string | null
+          billing_first_name: string | null
+          billing_last_name: string | null
+          billing_phone: string | null
+          billing_postal_code: string | null
+          billing_state: string | null
+          billing_street_address: string | null
+          billing_street_address_2: string | null
+          billing_suburb_city: string | null
+          created_at: string
+          created_by: string | null
+          customer_id: number | null
+          customer_instructions: string | null
+          date_required: string | null
+          discount_subtotal: number
+          doc_template: string
+          grand_total: number
+          id: number
+          internal_notes: string | null
+          order_number: string
+          order_type: string
+          product_subtotal: number
+          purchase_order_number: string | null
+          sales_channel: string
+          shipping_address_id: number | null
+          shipping_company: string | null
+          shipping_cost: number
+          shipping_country: string
+          shipping_discount_amount: number
+          shipping_discount_percent: number
+          shipping_fax: string | null
+          shipping_first_name: string | null
+          shipping_last_name: string | null
+          shipping_option: string
+          shipping_phone: string | null
+          shipping_postal_code: string | null
+          shipping_state: string | null
+          shipping_street_address: string | null
+          shipping_street_address_2: string | null
+          shipping_subtotal: number
+          shipping_suburb_city: string | null
+          shipping_weight: number
+          signature_required: boolean
+          status: string
+          surcharge_amount: number
+          surcharge_percent: number
+          tax_amount: number
+          tax_free_shipping: boolean
+          tax_inclusive: boolean
+          tax_rate: number
+          tax_reference: string | null
+          updated_at: string
+        }
+        ComputedFields: never
+        Insert: {
+          amount_owed?: number
+          amount_paid?: number
+          billing_company?: string | null
+          billing_country?: string
+          billing_email?: string | null
+          billing_fax?: string | null
+          billing_first_name?: string | null
+          billing_last_name?: string | null
+          billing_phone?: string | null
+          billing_postal_code?: string | null
+          billing_state?: string | null
+          billing_street_address?: string | null
+          billing_street_address_2?: string | null
+          billing_suburb_city?: string | null
+          created_at?: string
+          created_by?: string | null
+          customer_id?: number | null
+          customer_instructions?: string | null
+          date_required?: string | null
+          discount_subtotal?: number
+          doc_template?: string
+          grand_total?: number
+          id?: never
+          internal_notes?: string | null
+          order_number: string
+          order_type?: string
+          product_subtotal?: number
+          purchase_order_number?: string | null
+          sales_channel?: string
+          shipping_address_id?: number | null
+          shipping_company?: string | null
+          shipping_cost?: number
+          shipping_country?: string
+          shipping_discount_amount?: number
+          shipping_discount_percent?: number
+          shipping_fax?: string | null
+          shipping_first_name?: string | null
+          shipping_last_name?: string | null
+          shipping_option?: string
+          shipping_phone?: string | null
+          shipping_postal_code?: string | null
+          shipping_state?: string | null
+          shipping_street_address?: string | null
+          shipping_street_address_2?: string | null
+          shipping_subtotal?: number
+          shipping_suburb_city?: string | null
+          shipping_weight?: number
+          signature_required?: boolean
+          status?: string
+          surcharge_amount?: number
+          surcharge_percent?: number
+          tax_amount?: number
+          tax_free_shipping?: boolean
+          tax_inclusive?: boolean
+          tax_rate?: number
+          tax_reference?: string | null
+          updated_at?: string
+        }
+        Update: {
+          amount_owed?: number
+          amount_paid?: number
+          billing_company?: string | null
+          billing_country?: string
+          billing_email?: string | null
+          billing_fax?: string | null
+          billing_first_name?: string | null
+          billing_last_name?: string | null
+          billing_phone?: string | null
+          billing_postal_code?: string | null
+          billing_state?: string | null
+          billing_street_address?: string | null
+          billing_street_address_2?: string | null
+          billing_suburb_city?: string | null
+          created_at?: string
+          created_by?: string | null
+          customer_id?: number | null
+          customer_instructions?: string | null
+          date_required?: string | null
+          discount_subtotal?: number
+          doc_template?: string
+          grand_total?: number
+          id?: never
+          internal_notes?: string | null
+          order_number?: string
+          order_type?: string
+          product_subtotal?: number
+          purchase_order_number?: string | null
+          sales_channel?: string
+          shipping_address_id?: number | null
+          shipping_company?: string | null
+          shipping_cost?: number
+          shipping_country?: string
+          shipping_discount_amount?: number
+          shipping_discount_percent?: number
+          shipping_fax?: string | null
+          shipping_first_name?: string | null
+          shipping_last_name?: string | null
+          shipping_option?: string
+          shipping_phone?: string | null
+          shipping_postal_code?: string | null
+          shipping_state?: string | null
+          shipping_street_address?: string | null
+          shipping_street_address_2?: string | null
+          shipping_subtotal?: number
+          shipping_suburb_city?: string | null
+          shipping_weight?: number
+          signature_required?: boolean
+          status?: string
+          surcharge_amount?: number
+          surcharge_percent?: number
+          tax_amount?: number
+          tax_free_shipping?: boolean
+          tax_inclusive?: boolean
+          tax_rate?: number
+          tax_reference?: string | null
+          updated_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "orders_customer_id_fkey"
+            columns: ["customer_id"]
+            isOneToOne: false
+            referencedRelation: "customers"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "orders_shipping_address_id_fkey"
+            columns: ["shipping_address_id"]
             isOneToOne: false
             referencedRelation: "customer_shipping_addresses"
             referencedColumns: ["id"]
@@ -229,7 +497,7 @@ export type Database = {
           created_at?: string
           role?: Database["public"]["Enums"]["app_role"]
           updated_at?: string
-          user_id: string
+          user_id?: string
         }
         Relationships: []
       }
@@ -247,6 +515,7 @@ export type Database = {
           role: Database["public"]["Enums"]["app_role"]
         }[]
       }
+      next_order_number: { Args: { p_order_type?: string }; Returns: string }
       set_customer_password_hash: {
         Args: { p_customer_id: number; p_password_hash: string }
         Returns: undefined

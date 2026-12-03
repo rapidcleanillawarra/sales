@@ -1,0 +1,419 @@
+<script lang="ts">
+	import { enhance } from '$app/forms';
+	import {
+		ORDER_STATUS_OPTIONS,
+		ORDER_TYPE_OPTIONS,
+		buildOrderCustomerDisplayName,
+		formatCurrency
+	} from '#lib/orders/constants.ts';
+	import type { PageProps } from './$types';
+
+	type OrderRow = PageProps['data']['orders'][number];
+
+	let { data, form }: PageProps = $props();
+
+	let orderPendingDelete = $state<OrderRow | null>(null);
+	let deleting = $state(false);
+
+	const totalPages = $derived(Math.max(1, Math.ceil(data.totalCount / data.pageSize)));
+	const hasActiveFilters = $derived(
+		Boolean(data.filters.q || data.filters.type || data.filters.status)
+	);
+
+	function buildPageHref(targetPage: number): string {
+		const params = new URLSearchParams();
+		if (data.filters.q) params.set('q', data.filters.q);
+		if (data.filters.type) params.set('type', data.filters.type);
+		if (data.filters.status) params.set('status', data.filters.status);
+		if (targetPage > 1) params.set('page', String(targetPage));
+		const qs = params.toString();
+		return qs ? `/admin/orders?${qs}` : '/admin/orders';
+	}
+
+	function formatDate(iso: string): string {
+		const date = new Date(iso);
+		if (Number.isNaN(date.getTime())) return iso;
+		return date.toLocaleDateString('en-AU', {
+			day: '2-digit',
+			month: 'short',
+			year: 'numeric'
+		});
+	}
+
+	function statusBadgeClass(status: string): string {
+		switch (status) {
+			case 'Completed':
+			case 'Dispatched':
+				return 'bg-emerald-50 text-emerald-700 ring-emerald-600/20';
+			case 'Cancelled':
+				return 'bg-red-50 text-red-700 ring-red-600/20';
+			case 'Approved':
+			case 'Pick':
+			case 'Pack':
+				return 'bg-indigo-50 text-indigo-700 ring-indigo-600/20';
+			case 'Pending':
+				return 'bg-amber-50 text-amber-800 ring-amber-600/20';
+			default:
+				return 'bg-slate-100 text-slate-700 ring-slate-500/20';
+		}
+	}
+</script>
+
+<svelte:head>
+	<title>Orders &amp; Quotes — Sales Admin</title>
+</svelte:head>
+
+<svelte:window
+	onkeydown={(e) => {
+		if (e.key === 'Escape' && orderPendingDelete && !deleting) {
+			orderPendingDelete = null;
+		}
+	}}
+/>
+
+<div class="space-y-6">
+	<div class="flex flex-wrap items-center justify-between gap-3">
+		<div>
+			<div class="flex items-center gap-2.5">
+				<h1 class="text-xl font-bold tracking-tight text-slate-900 sm:text-2xl">
+					Orders &amp; Quotes
+				</h1>
+				<span class="inline-flex items-center rounded-full bg-slate-200/80 px-2.5 py-0.5 text-xs font-semibold tabular-nums text-slate-700">
+					{data.totalCount}
+				</span>
+			</div>
+			<p class="mt-1 text-sm text-slate-600">
+				Create and manage sales orders, customer quotes, line items, and delivery instructions.
+			</p>
+		</div>
+
+		<a
+			href="/admin/orders/new"
+			class="inline-flex min-h-11 items-center gap-1.5 rounded-lg bg-slate-900 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-slate-800 sm:min-h-10"
+		>
+			<svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true">
+				<path stroke-linecap="round" stroke-linejoin="round" d="M12 5v14M5 12h14" />
+			</svg>
+			<span>Add Order / Quote</span>
+		</a>
+	</div>
+
+	{#if data.loadError}
+		<div class="rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-700" role="alert">
+			{data.loadError}
+		</div>
+	{/if}
+
+	{#if form?.error}
+		<div class="rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-700" role="alert">
+			{form.error}
+		</div>
+	{:else if form?.deleted || data.deleted}
+		<div class="rounded-lg border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-800" role="status">
+			Order deleted successfully.
+		</div>
+	{/if}
+
+	<!-- Search & Filters -->
+	<form
+		method="GET"
+		action="/admin/orders"
+		class="rounded-xl border border-slate-200 bg-white p-4 shadow-xs"
+	>
+		<div class="grid gap-3 md:grid-cols-12">
+			<div class="md:col-span-5">
+				<label for="order-search" class="sr-only">Search orders</label>
+				<input
+					id="order-search"
+					name="q"
+					type="search"
+					value={data.filters.q}
+					placeholder="Search order #, customer, company, email, PO #..."
+					class="block min-h-10 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-slate-900 focus:ring-2 focus:ring-slate-900/10 focus:outline-none"
+				/>
+			</div>
+
+			<div class="md:col-span-3">
+				<label for="filter-order-type" class="sr-only">Filter by Order Type</label>
+				<select
+					id="filter-order-type"
+					name="type"
+					value={data.filters.type}
+					class="block min-h-10 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-slate-900 focus:ring-2 focus:ring-slate-900/10 focus:outline-none"
+				>
+					<option value="">All Types</option>
+					{#each ORDER_TYPE_OPTIONS as typeOption (typeOption)}
+						<option value={typeOption}>{typeOption}</option>
+					{/each}
+				</select>
+			</div>
+
+			<div class="md:col-span-2">
+				<label for="filter-order-status" class="sr-only">Filter by Status</label>
+				<select
+					id="filter-order-status"
+					name="status"
+					value={data.filters.status}
+					class="block min-h-10 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-slate-900 focus:ring-2 focus:ring-slate-900/10 focus:outline-none"
+				>
+					<option value="">All Statuses</option>
+					{#each ORDER_STATUS_OPTIONS as statusOption (statusOption)}
+						<option value={statusOption}>{statusOption}</option>
+					{/each}
+				</select>
+			</div>
+
+			<div class="flex items-center gap-2 md:col-span-2 md:justify-end">
+				<button
+					type="submit"
+					class="min-h-10 flex-1 rounded-lg bg-slate-900 px-3.5 py-2 text-sm font-medium text-white transition-colors hover:bg-slate-800 md:flex-none"
+				>
+					Filter
+				</button>
+				{#if hasActiveFilters}
+					<a
+						href="/admin/orders"
+						class="inline-flex min-h-10 items-center justify-center rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50"
+					>
+						Clear
+					</a>
+				{/if}
+			</div>
+		</div>
+	</form>
+
+	<!-- Mobile Cards -->
+	<div class="space-y-3 md:hidden">
+		{#if data.orders.length === 0}
+			<div class="rounded-xl border border-slate-200 bg-white px-4 py-10 text-center text-sm text-slate-500 shadow-xs">
+				{hasActiveFilters
+					? 'No orders match your filters.'
+					: 'No orders or quotes yet. Create your first order to get started.'}
+			</div>
+		{:else}
+			{#each data.orders as order (order.id)}
+				{@const customerName = buildOrderCustomerDisplayName(order)}
+				<div class="rounded-xl border border-slate-200 bg-white p-4 shadow-xs">
+					<div class="flex items-start justify-between gap-3">
+						<div class="min-w-0">
+							<a
+								href={`/admin/orders/${order.id}`}
+								class="block truncate text-base font-semibold text-slate-900 hover:text-indigo-600"
+							>
+								{order.order_number}
+							</a>
+							<p class="mt-0.5 truncate text-sm text-slate-700">{customerName}</p>
+						</div>
+						<span class="inline-flex shrink-0 items-center rounded-full px-2.5 py-0.5 text-xs font-medium ring-1 ring-inset {statusBadgeClass(order.status)}">
+							{order.status}
+						</span>
+					</div>
+
+					<div class="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
+						<span>{order.order_type} · {formatDate(order.created_at)}</span>
+						<span class="text-sm font-semibold tabular-nums text-slate-900">
+							{formatCurrency(order.grand_total)}
+						</span>
+					</div>
+
+					<div class="mt-3 flex items-center gap-2 border-t border-slate-100 pt-3">
+						<a
+							href={`/admin/orders/${order.id}`}
+							class="inline-flex min-h-10 flex-1 items-center justify-center rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm font-medium text-slate-700 hover:bg-slate-50"
+						>
+							Edit
+						</a>
+						<button
+							type="button"
+							onclick={() => (orderPendingDelete = order)}
+							class="inline-flex min-h-10 items-center justify-center rounded-lg border border-red-200 bg-red-50 px-3 py-1.5 text-sm font-medium text-red-700 hover:bg-red-100"
+						>
+							Delete
+						</button>
+					</div>
+				</div>
+			{/each}
+		{/if}
+	</div>
+
+	<!-- Desktop Table -->
+	<div class="hidden overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xs md:block">
+		<div class="overflow-x-auto">
+			<table class="min-w-full divide-y divide-slate-200 text-left text-sm">
+				<thead class="bg-slate-50 text-xs font-semibold tracking-wide text-slate-500 uppercase">
+					<tr>
+						<th class="px-6 py-3.5">Order #</th>
+						<th class="px-6 py-3.5">Type &amp; Status</th>
+						<th class="px-6 py-3.5">Customer</th>
+						<th class="px-6 py-3.5">PO #</th>
+						<th class="px-6 py-3.5 text-right">Total</th>
+						<th class="px-6 py-3.5">Created</th>
+						<th class="px-6 py-3.5 text-right">Actions</th>
+					</tr>
+				</thead>
+				<tbody class="divide-y divide-slate-200">
+					{#if data.orders.length === 0}
+						<tr>
+							<td colspan="7" class="px-6 py-10 text-center text-slate-500">
+								{hasActiveFilters
+									? 'No orders match your filters.'
+									: 'No orders or quotes yet. Create your first order to get started.'}
+							</td>
+						</tr>
+					{:else}
+						{#each data.orders as order (order.id)}
+							{@const customerName = buildOrderCustomerDisplayName(order)}
+							<tr class="hover:bg-slate-50/60">
+								<td class="px-6 py-4 whitespace-nowrap">
+									<a
+										href={`/admin/orders/${order.id}`}
+										class="font-semibold text-slate-900 hover:text-indigo-600"
+									>
+										{order.order_number}
+									</a>
+								</td>
+								<td class="px-6 py-4 whitespace-nowrap">
+									<div class="flex items-center gap-2">
+										<span class="inline-flex items-center rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-medium text-slate-700">
+											{order.order_type}
+										</span>
+										<span class="inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-medium ring-1 ring-inset {statusBadgeClass(order.status)}">
+											{order.status}
+										</span>
+									</div>
+								</td>
+								<td class="px-6 py-4">
+									<div class="font-medium text-slate-900">{customerName}</div>
+									{#if order.billing_email}
+										<div class="mt-0.5 text-xs text-slate-500">{order.billing_email}</div>
+									{/if}
+								</td>
+								<td class="px-6 py-4 text-slate-600">
+									{order.purchase_order_number || '—'}
+								</td>
+								<td class="px-6 py-4 text-right font-semibold tabular-nums whitespace-nowrap text-slate-900">
+									{formatCurrency(order.grand_total)}
+								</td>
+								<td class="px-6 py-4 whitespace-nowrap text-slate-600">
+									{formatDate(order.created_at)}
+								</td>
+								<td class="px-6 py-4 text-right whitespace-nowrap">
+									<div class="inline-flex items-center gap-2">
+										<a
+											href={`/admin/orders/${order.id}`}
+											class="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50"
+										>
+											Edit
+										</a>
+										<button
+											type="button"
+											onclick={() => (orderPendingDelete = order)}
+											class="rounded-lg border border-red-200 bg-red-50 px-3 py-1.5 text-xs font-medium text-red-700 transition-colors hover:bg-red-100"
+										>
+											Delete
+										</button>
+									</div>
+								</td>
+							</tr>
+						{/each}
+					{/if}
+				</tbody>
+			</table>
+		</div>
+	</div>
+
+	{#if totalPages > 1}
+		<div class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm shadow-xs">
+			<p class="text-slate-600">
+				Page <span class="font-semibold text-slate-900">{data.page}</span> of{' '}
+				<span class="font-semibold text-slate-900">{totalPages}</span>
+			</p>
+			<div class="flex items-center gap-2">
+				{#if data.page > 1}
+					<a
+						href={buildPageHref(data.page - 1)}
+						class="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm font-medium text-slate-700 hover:bg-slate-50"
+					>
+						Previous
+					</a>
+				{:else}
+					<span class="rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-sm font-medium text-slate-400">
+						Previous
+					</span>
+				{/if}
+				{#if data.page < totalPages}
+					<a
+						href={buildPageHref(data.page + 1)}
+						class="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm font-medium text-slate-700 hover:bg-slate-50"
+					>
+						Next
+					</a>
+				{:else}
+					<span class="rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-sm font-medium text-slate-400">
+						Next
+					</span>
+				{/if}
+			</div>
+		</div>
+	{/if}
+</div>
+
+{#if orderPendingDelete}
+	<div class="fixed inset-0 z-50 flex items-center justify-center p-4">
+		<button
+			type="button"
+			aria-label="Close delete confirmation"
+			onclick={() => {
+				if (!deleting) orderPendingDelete = null;
+			}}
+			class="fixed inset-0 bg-slate-900/50 backdrop-blur-[1px]"
+		></button>
+
+		<div
+			role="dialog"
+			aria-modal="true"
+			aria-labelledby="delete-order-title"
+			class="relative z-10 w-full max-w-md rounded-xl border border-slate-200 bg-white p-6 shadow-xl"
+		>
+			<h2 id="delete-order-title" class="text-lg font-semibold text-slate-900">
+				Delete {orderPendingDelete.order_type}
+			</h2>
+			<p class="mt-2 text-sm text-slate-600">
+				Are you sure you want to delete{' '}
+				<span class="font-semibold text-slate-900">{orderPendingDelete.order_number}</span>?
+				This will permanently remove the order and all of its line items.
+			</p>
+
+			<form
+				method="POST"
+				action="?/delete"
+				class="mt-5 flex items-center justify-end gap-2"
+				use:enhance={() => {
+					deleting = true;
+					return async ({ update }) => {
+						deleting = false;
+						orderPendingDelete = null;
+						await update();
+					};
+				}}
+			>
+				<input type="hidden" name="orderId" value={orderPendingDelete.id} />
+				<button
+					type="button"
+					disabled={deleting}
+					onclick={() => (orderPendingDelete = null)}
+					class="min-h-10 rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-60"
+				>
+					Cancel
+				</button>
+				<button
+					type="submit"
+					disabled={deleting}
+					class="min-h-10 rounded-lg bg-red-600 px-4 py-2 text-sm font-semibold text-white hover:bg-red-700 disabled:opacity-60"
+				>
+					{deleting ? 'Deleting...' : 'Delete'}
+				</button>
+			</form>
+		</div>
+	</div>
+{/if}

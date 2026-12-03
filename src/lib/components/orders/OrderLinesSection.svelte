@@ -1,5 +1,6 @@
 <script lang="ts">
 	import {
+		calculateLineGrossProfit,
 		calculateLineMetrics,
 		calculateOrderTotals,
 		roundTo
@@ -9,6 +10,8 @@
 		ORDER_FIELD_LIMITS,
 		createEmptyOrderLine,
 		formatCurrency,
+		isRequestedProductLine,
+		type OrderLineDiscountType,
 		type OrderLineDraft,
 		type ProductSearchOption
 	} from '#lib/orders/constants.ts';
@@ -78,6 +81,7 @@
 	interface LineSelectionBaseline {
 		sku: string;
 		name: string;
+		buy_price: number | null;
 		unit_price: string;
 		tax_free: boolean;
 		image_url: string | null;
@@ -98,6 +102,7 @@
 	let refreshNotice = $state<{ tone: 'info' | 'warning'; message: string } | null>(null);
 	const lineRefreshSeq = new Map<string, number>();
 	const inFlightSkuRefreshes = new Map<string, Promise<ProductRefreshResponse | null>>();
+	const hydratedBuyPriceKeys = new Set<string>();
 	let destroyed = false;
 
 	function setLineRefreshing(clientKey: string, active: boolean) {
@@ -115,6 +120,8 @@
 				switch (field) {
 					case 'default_price':
 						return 'price';
+					case 'default_purchase_price':
+						return 'buy price';
 					case 'model':
 						return 'name';
 					case 'tax_free':
@@ -146,6 +153,7 @@
 							sku: fresh.sku,
 							model: fresh.model,
 							default_price: fresh.default_price,
+							default_purchase_price: fresh.default_purchase_price,
 							tax_free: fresh.tax_free,
 							image_url: fresh.image_url
 						}
@@ -215,6 +223,7 @@
 				0,
 				ORDER_FIELD_LIMITS.line_name
 			);
+			const freshBuyPrice = Number(result.product.default_purchase_price ?? 0);
 			const freshPrice = Number(result.product.default_price ?? 0).toFixed(2);
 			const freshTaxFree = Boolean(result.product.tax_free);
 			const freshImageUrl = result.product.image_url ?? null;
@@ -231,6 +240,7 @@
 					...item,
 					sku: item.sku === baseline.sku ? freshSku : item.sku,
 					name: item.name === baseline.name ? freshName : item.name,
+					buy_price: freshBuyPrice,
 					unit_price: item.unit_price === baseline.unit_price ? freshPrice : item.unit_price,
 					tax_free: item.tax_free === baseline.tax_free ? freshTaxFree : item.tax_free,
 					image_url: item.image_url === baseline.image_url ? freshImageUrl : item.image_url
@@ -266,6 +276,7 @@
 			!line.line_note.trim() &&
 			!line.image_url &&
 			(line.bko.trim() === '' || Number(line.bko) === 0) &&
+			line.buy_price === null &&
 			(line.unit_price.trim() === '' || Number(line.unit_price) === 0)
 		);
 	}
@@ -302,10 +313,12 @@
 		const populated = createEmptyOrderLine();
 		populated.sku = product.sku.slice(0, ORDER_FIELD_LIMITS.sku);
 		populated.name = (product.model || product.sku).slice(0, ORDER_FIELD_LIMITS.line_name);
+		populated.buy_price = Number(product.default_purchase_price ?? 0);
 		populated.unit_price = Number(product.default_price ?? 0).toFixed(2);
 		populated.tax_free = Boolean(product.tax_free);
 		populated.image_url = product.image_url ?? null;
 		populated.qty = '1';
+		populated.from_catalog = true;
 
 		let targetClientKey = populated.clientKey;
 		if (lines.length === 1 && isLineBlank(lines[0])) {
@@ -315,10 +328,12 @@
 					...lines[0],
 					sku: populated.sku,
 					name: populated.name,
+					buy_price: populated.buy_price,
 					unit_price: populated.unit_price,
 					tax_free: populated.tax_free,
 					image_url: populated.image_url,
-					qty: '1'
+					qty: '1',
+					from_catalog: true
 				}
 			];
 		} else {
@@ -332,6 +347,7 @@
 		void triggerBackgroundProductRefresh(targetClientKey, {
 			sku: populated.sku,
 			name: populated.name,
+			buy_price: populated.buy_price,
 			unit_price: populated.unit_price,
 			tax_free: populated.tax_free,
 			image_url: populated.image_url
@@ -431,6 +447,7 @@
 		const baseline: LineSelectionBaseline = {
 			sku: product.sku.slice(0, ORDER_FIELD_LIMITS.sku),
 			name: (product.model || product.sku).slice(0, ORDER_FIELD_LIMITS.line_name),
+			buy_price: Number(product.default_purchase_price ?? 0),
 			unit_price: Number(product.default_price ?? 0).toFixed(2),
 			tax_free: Boolean(product.tax_free),
 			image_url: product.image_url ?? null
@@ -442,9 +459,11 @@
 				...item,
 				sku: baseline.sku,
 				name: baseline.name,
+				buy_price: baseline.buy_price,
 				unit_price: baseline.unit_price,
 				tax_free: baseline.tax_free,
-				image_url: baseline.image_url
+				image_url: baseline.image_url,
+				from_catalog: true
 			};
 		});
 		closeInlineDropdown();
@@ -528,6 +547,55 @@
 	});
 
 	$effect(() => {
+		const pending = lines.filter((line) => {
+			const sku = line.sku.trim();
+			if (!sku || !line.from_catalog || line.buy_price !== null) return false;
+			return !hydratedBuyPriceKeys.has(`${line.clientKey}::${sku.toLowerCase()}`);
+		});
+
+		if (pending.length === 0) return;
+
+		for (const line of pending) {
+			hydratedBuyPriceKeys.add(`${line.clientKey}::${line.sku.trim().toLowerCase()}`);
+		}
+
+		const skus = [...new Set(pending.map((line) => line.sku.trim()))];
+
+		void (async () => {
+			try {
+				const res = await fetch('/admin/orders/api/products', {
+					method: 'POST',
+					headers: { 'Content-Type': 'application/json' },
+					body: JSON.stringify({ skus })
+				});
+				if (!res.ok || destroyed) return;
+
+				const payload = (await res.json()) as { products?: ProductSearchOption[] };
+				if (destroyed) return;
+
+				const bySku = new Map<string, ProductSearchOption>();
+				for (const product of payload.products ?? []) {
+					bySku.set(product.sku.trim().toLowerCase(), product);
+				}
+
+				if (bySku.size === 0) return;
+
+				lines = lines.map((item) => {
+					if (!item.from_catalog || item.buy_price !== null) return item;
+					const match = bySku.get(item.sku.trim().toLowerCase());
+					if (!match) return item;
+					return {
+						...item,
+						buy_price: Number(match.default_purchase_price ?? 0)
+					};
+				});
+			} catch {
+				// Ignore transient lookup failures during draft hydration
+			}
+		})();
+	});
+
+	$effect(() => {
 		return () => {
 			destroyed = true;
 			if (debounceTimer) clearTimeout(debounceTimer);
@@ -538,6 +606,8 @@
 	function handleQuickAdd() {
 		const trimmed = quickAddQuery.trim();
 		const newLine = createEmptyOrderLine();
+		newLine.from_catalog = false;
+		newLine.buy_price = null;
 
 		if (trimmed) {
 			if (/\s/.test(trimmed)) {
@@ -552,7 +622,9 @@
 				{
 					...lines[0],
 					sku: newLine.sku,
-					name: newLine.name
+					name: newLine.name,
+					buy_price: null,
+					from_catalog: false
 				}
 			];
 		} else {
@@ -613,6 +685,39 @@
 		});
 	}
 
+	function setLineDiscountType(clientKey: string, nextType: OrderLineDiscountType) {
+		lines = lines.map((item) => {
+			if (item.clientKey !== clientKey || item.discount_type === nextType) return item;
+
+			const qtyNum = Math.floor(Math.max(0, Number(item.qty) || 0));
+			const priceNum = Math.max(0, Number(item.unit_price) || 0);
+			const gross = qtyNum * priceNum;
+
+			if (nextType === 'amount') {
+				const rawPct = Number(item.discount_percent);
+				const pct = Number.isFinite(rawPct) ? Math.min(100, Math.max(0, rawPct)) : 0;
+				const nextAmt = pct > 0 && gross > 0 ? ((gross * pct) / 100).toFixed(2) : '0.00';
+				return {
+					...item,
+					discount_type: 'amount',
+					discount_amount: nextAmt,
+					discount_percent: '0.00'
+				};
+			}
+
+			const rawAmt = Number(item.discount_amount);
+			const amt = Number.isFinite(rawAmt) && rawAmt > 0 ? rawAmt : 0;
+			const nextPct =
+				amt > 0 && gross > 0 ? Math.min(100, (amt / gross) * 100).toFixed(2) : '0.00';
+			return {
+				...item,
+				discount_type: 'percent',
+				discount_percent: nextPct,
+				discount_amount: '0.00'
+			};
+		});
+	}
+
 	function removeLine(clientKey: string) {
 		lineRefreshSeq.set(clientKey, (lineRefreshSeq.get(clientKey) ?? 0) + 1);
 		setLineRefreshing(clientKey, false);
@@ -650,7 +755,7 @@
 		const parsedRows = parseImportLinesText(importText);
 		if (parsedRows.length === 0) {
 			importError =
-				'Paste at least one valid row or upload a CSV file (e.g. SKU, Qty or SKU, Name, Qty, Price, Disc%, Note).';
+				'Paste at least one valid row or upload a CSV file (e.g. SKU, Qty or SKU, Name, Qty, Price, Disc%/Disc$, Note).';
 			return;
 		}
 
@@ -710,6 +815,9 @@
 
 	const linesExGst = $derived(roundTo(linesTotals.grandTotal - linesTotals.taxAmount, 2));
 	const linesIncGst = $derived(linesTotals.grandTotal);
+	const requestedLineCount = $derived(
+		lines.filter((line) => isRequestedProductLine(line)).length
+	);
 </script>
 
 <svelte:document onclick={handleDocumentClick} />
@@ -756,8 +864,7 @@
 				<div>
 					<h2 class="text-lg font-bold tracking-tight text-white">Order Lines</h2>
 					<p class="mt-0.5 text-xs text-green-100">
-						Search for products to add to an order by SKU or Name. To backorder, enter a qty in
-						the "BKO" column.
+						Search for products to add to an order by SKU or Name.
 					</p>
 				</div>
 			</div>
@@ -999,19 +1106,30 @@
 			</div>
 		{/if}
 
+		{#if requestedLineCount > 0}
+			<div
+				role="status"
+				class="mb-4 flex items-center gap-2.5 rounded-xl border border-blue-200 bg-blue-50 px-3.5 py-2.5 text-xs text-blue-900"
+			>
+				<span class="h-2.5 w-2.5 shrink-0 rounded-full bg-blue-500" aria-hidden="true"></span>
+				<p class="font-medium">
+					{requestedLineCount} product{requestedLineCount === 1 ? '' : 's'} will be requested — rows
+					highlighted in blue were not matched from catalog suggestions.
+				</p>
+			</div>
+		{/if}
+
 		<!-- Desktop Table -->
 		<div class="hidden overflow-x-auto md:block">
 			<table class="min-w-full border-collapse text-left text-sm">
 				<thead>
 					<tr class="bg-green-50/80 text-xs font-semibold text-green-950">
 						<th class="w-10 rounded-l-lg px-3 py-2.5 text-center">#</th>
-						<th class="w-16 px-2 py-2.5 text-center">Image</th>
-						<th class="w-20 px-2 py-2.5 text-center">BKO</th>
-						<th class="min-w-[130px] px-3 py-2.5">SKU</th>
-						<th class="min-w-[230px] px-3 py-2.5">Name</th>
+						<th class="w-20 px-2 py-2.5 text-center">Image</th>
+						<th class="min-w-[260px] px-3 py-2.5">SKU / Product</th>
 						<th class="w-32 px-2 py-2.5 text-center">Qty</th>
-						<th class="w-32 px-2 py-2.5 text-center">Price</th>
-						<th class="w-28 px-2 py-2.5 text-center">Disc%</th>
+						<th class="w-36 px-2 py-2.5 text-center">List Price</th>
+						<th class="w-40 px-2 py-2.5 text-center">Discount</th>
 						<th class="w-28 px-3 py-2.5 text-right">Gross Profit</th>
 						<th class="w-28 px-3 py-2.5 text-right">Total</th>
 						<th class="w-12 px-2 py-2.5 text-center" title="Tax Free">TF</th>
@@ -1021,12 +1139,27 @@
 				<tbody class="divide-y divide-slate-100">
 					{#each lines as line, idx (line.clientKey)}
 						{@const metrics = calculateLineMetrics(line)}
+						{@const grossProfit = calculateLineGrossProfit(line)}
 						{@const markedForRemoval =
 							line.id !== null &&
 							line.qty.trim() === '0' &&
 							(line.bko.trim() === '' || line.bko.trim() === '0')}
-						<tr class="align-middle {markedForRemoval ? 'bg-red-50/40' : 'hover:bg-slate-50/60'}">
-							<td class="px-3 py-3 text-center font-semibold tabular-nums text-slate-700">
+						{@const isRequested = isRequestedProductLine(line)}
+						<tr
+							data-requested={isRequested ? 'true' : undefined}
+							title={isRequested ? 'Product not from catalog suggestions — will be requested' : undefined}
+							class="align-middle transition-colors {markedForRemoval
+								? 'bg-red-50/40'
+								: isRequested
+									? 'bg-blue-50 hover:bg-blue-100/70'
+									: 'hover:bg-slate-50/60'}"
+						>
+							<td
+								class="px-3 py-3 text-center font-semibold tabular-nums {isRequested &&
+								!markedForRemoval
+									? 'border-l-4 border-l-blue-500 text-blue-700'
+									: 'text-slate-700'}"
+							>
 								{idx + 1}
 							</td>
 
@@ -1039,14 +1172,17 @@
 										onerror={() => {
 											if (line.image_url) failedImageUrls[line.image_url] = true;
 										}}
-										class="mx-auto h-10 w-10 rounded-lg border border-slate-200 bg-white object-contain p-0.5"
+										class="mx-auto h-16 w-16 rounded-lg border border-slate-200 bg-white object-contain p-1"
 									/>
 								{:else}
 									<div
-										class="mx-auto flex h-10 w-10 items-center justify-center rounded-lg border border-slate-200 bg-slate-50 text-slate-400"
+										class="mx-auto flex h-16 w-16 items-center justify-center rounded-lg border {isRequested &&
+										!markedForRemoval
+											? 'border-blue-200 bg-blue-100/70 text-blue-500'
+											: 'border-slate-200 bg-slate-50 text-slate-400'}"
 										aria-hidden="true"
 									>
-										<svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6">
+										<svg class="h-7 w-7" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6">
 											<path
 												stroke-linecap="round"
 												stroke-linejoin="round"
@@ -1057,52 +1193,50 @@
 								{/if}
 							</td>
 
-							<td class="px-2 py-3 text-center">
-								<input
-									type="number"
-									min="0"
-									step="1"
-									bind:value={line.bko}
-									aria-label="Backorder quantity"
-									class="mx-auto block w-16 rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-center text-sm tabular-nums text-slate-900 focus:border-green-700 focus:ring-2 focus:ring-green-600/15 focus:outline-none"
-								/>
-							</td>
-
-							<td class="px-3 py-3">
-								<div class="flex items-center gap-1">
-									<input
-										type="text"
-										maxlength={ORDER_FIELD_LIMITS.sku}
-										bind:value={line.sku}
-										oninput={(e) =>
-											openInlineSearch(
-												line.clientKey,
-												'sku',
-												e.currentTarget,
-												e.currentTarget.value
-											)}
-										onkeydown={(e) => handleInlineKeydown(e, line.clientKey, 'sku', line.sku)}
-										aria-label="SKU"
-										placeholder="SKU"
-										class="block min-w-0 flex-1 rounded-lg border border-transparent bg-transparent px-2 py-1 text-sm font-medium text-slate-700 placeholder:text-slate-400 hover:border-slate-200 focus:border-green-700 focus:bg-white focus:outline-none"
-									/>
-									{#if refreshingLineKeys[line.clientKey]}
-										<span
-											title="Checking Maropost for updates..."
-											aria-label="Checking Maropost for updates"
-											class="inline-flex shrink-0 items-center text-green-700"
-										>
-											<svg class="h-3.5 w-3.5 animate-spin" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-												<circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="3"></circle>
-												<path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v3a5 5 0 00-5 5H4z"></path>
-											</svg>
-										</span>
-									{/if}
-								</div>
-							</td>
-
 							<td class="px-3 py-3">
 								<div class="space-y-0.5">
+									<div class="flex items-center gap-1.5">
+										<input
+											type="text"
+											maxlength={ORDER_FIELD_LIMITS.sku}
+											bind:value={line.sku}
+											oninput={(e) => {
+												line.from_catalog = false;
+												line.buy_price = null;
+												openInlineSearch(
+													line.clientKey,
+													'sku',
+													e.currentTarget,
+													e.currentTarget.value
+												);
+											}}
+											onkeydown={(e) => handleInlineKeydown(e, line.clientKey, 'sku', line.sku)}
+											aria-label="SKU"
+											placeholder="SKU"
+											class="block min-w-0 flex-1 rounded-md border border-transparent bg-transparent px-2 py-0.5 font-mono text-xs font-semibold text-slate-600 placeholder:font-sans placeholder:font-normal placeholder:text-slate-400 {isRequested &&
+											!markedForRemoval
+												? 'hover:border-blue-300'
+												: 'hover:border-slate-200'} focus:border-green-700 focus:bg-white focus:outline-none"
+										/>
+										{#if refreshingLineKeys[line.clientKey]}
+											<span
+												title="Checking Maropost for updates..."
+												aria-label="Checking Maropost for updates"
+												class="inline-flex shrink-0 items-center text-green-700"
+											>
+												<svg class="h-3.5 w-3.5 animate-spin" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+													<circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="3"></circle>
+													<path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v3a5 5 0 00-5 5H4z"></path>
+												</svg>
+											</span>
+										{/if}
+										{#if isRequested && !markedForRemoval}
+											<span class="inline-flex shrink-0 items-center rounded-md bg-blue-100 px-1.5 py-0.5 text-[10px] font-semibold text-blue-800 ring-1 ring-blue-600/20 ring-inset">
+												Will be requested
+											</span>
+										{/if}
+									</div>
+
 									<input
 										type="text"
 										maxlength={ORDER_FIELD_LIMITS.line_name}
@@ -1117,7 +1251,10 @@
 										onkeydown={(e) => handleInlineKeydown(e, line.clientKey, 'name', line.name)}
 										aria-label="Product name"
 										placeholder="Product name"
-										class="block w-full rounded-md border border-transparent bg-transparent px-2 py-0.5 text-sm font-semibold text-slate-900 placeholder:font-normal placeholder:text-slate-400 hover:border-slate-200 focus:border-green-700 focus:bg-white focus:outline-none"
+										class="block w-full rounded-md border border-transparent bg-transparent px-2 py-0.5 text-sm font-semibold text-slate-900 placeholder:font-normal placeholder:text-slate-400 {isRequested &&
+										!markedForRemoval
+											? 'hover:border-blue-300'
+											: 'hover:border-slate-200'} focus:border-green-700 focus:bg-white focus:outline-none"
 									/>
 									<input
 										type="text"
@@ -1125,7 +1262,10 @@
 										bind:value={line.line_note}
 										aria-label="Product subtitle or size"
 										placeholder="Size / pack description (optional)"
-										class="block w-full rounded-md border border-transparent bg-transparent px-2 py-0.5 text-xs text-slate-500 placeholder:text-slate-300 hover:border-slate-200 focus:border-green-700 focus:bg-white focus:outline-none"
+										class="block w-full rounded-md border border-transparent bg-transparent px-2 py-0.5 text-xs text-slate-500 placeholder:text-slate-300 {isRequested &&
+										!markedForRemoval
+											? 'hover:border-blue-300'
+											: 'hover:border-slate-200'} focus:border-green-700 focus:bg-white focus:outline-none"
 									/>
 								</div>
 							</td>
@@ -1163,39 +1303,120 @@
 							</td>
 
 							<td class="px-2 py-3">
-								<div class="flex items-center rounded-lg border border-slate-200 bg-white px-2.5 focus-within:border-green-700 focus-within:ring-2 focus-within:ring-green-600/15">
-									<span class="text-sm text-slate-500">$</span>
-									<input
-										type="number"
-										min="0"
-										step="0.01"
-										bind:value={line.unit_price}
-										aria-label="Unit price"
-										class="block min-w-0 flex-1 bg-transparent py-1.5 pl-1 text-right text-sm tabular-nums text-slate-900 focus:outline-none"
-									/>
+								<div class="space-y-1">
+									<div class="flex items-center rounded-lg border border-slate-200 bg-white px-2.5 focus-within:border-green-700 focus-within:ring-2 focus-within:ring-green-600/15">
+										<span class="text-sm font-semibold text-slate-500">$</span>
+										<input
+											type="number"
+											min="0"
+											step="0.01"
+											bind:value={line.unit_price}
+											aria-label="List price"
+											class="block min-w-0 flex-1 bg-transparent py-1.5 pl-1 text-right text-sm font-bold tabular-nums text-slate-900 focus:outline-none"
+										/>
+									</div>
+									<div
+										class="flex items-center justify-between gap-1 px-1 text-[11px] text-slate-400"
+										title={line.buy_price !== null
+											? 'Default purchase price from products catalog'
+											: 'No catalog purchase price'}
+									>
+										<span>Buy</span>
+										<span class="tabular-nums">
+											{#if line.buy_price !== null}
+												{formatCurrency(line.buy_price, 2)}
+											{:else}
+												&mdash;
+											{/if}
+										</span>
+									</div>
 								</div>
 							</td>
 
-							<td class="px-2 py-3">
-								<div class="flex items-center rounded-lg border border-slate-200 bg-white px-2.5 focus-within:border-green-700 focus-within:ring-2 focus-within:ring-green-600/15">
-									<input
-										type="number"
-										min="0"
-										max="100"
-										step="0.01"
-										bind:value={line.discount_percent}
-										aria-label="Discount percentage"
-										class="block min-w-0 flex-1 bg-transparent py-1.5 text-right text-sm tabular-nums text-slate-900 focus:outline-none"
-									/>
-									<span class="pl-1 text-sm text-slate-500">%</span>
+							<td class="w-40 px-2 py-3">
+								<div class="mx-auto w-36 space-y-1">
+									<div class="flex items-center overflow-hidden rounded-lg border border-slate-200 bg-white focus-within:border-green-700 focus-within:ring-2 focus-within:ring-green-600/15">
+										<div class="flex shrink-0 border-r border-slate-200 bg-slate-50" role="group" aria-label="Discount type">
+											<button
+												type="button"
+												onclick={() => setLineDiscountType(line.clientKey, 'percent')}
+												aria-pressed={line.discount_type === 'percent'}
+												title="Percentage discount (%)"
+												class="px-2 py-1.5 text-xs font-semibold transition-colors {line.discount_type === 'percent'
+													? 'bg-green-700 text-white'
+													: 'text-slate-600 hover:bg-slate-100'}"
+											>
+												%
+											</button>
+											<button
+												type="button"
+												onclick={() => setLineDiscountType(line.clientKey, 'amount')}
+												aria-pressed={line.discount_type === 'amount'}
+												title="Flat rate discount ($)"
+												class="border-l border-slate-200 px-2 py-1.5 text-xs font-semibold transition-colors {line.discount_type === 'amount'
+													? 'bg-green-700 text-white'
+													: 'text-slate-600 hover:bg-slate-100'}"
+											>
+												$
+											</button>
+										</div>
+										{#if line.discount_type === 'amount'}
+											<input
+												type="number"
+												min="0"
+												step="0.01"
+												bind:value={line.discount_amount}
+												aria-label="Discount dollar amount"
+												class="block w-full min-w-0 flex-1 bg-transparent py-1.5 pr-2.5 pl-1.5 text-right text-sm tabular-nums text-slate-900 focus:outline-none"
+											/>
+										{:else}
+											<input
+												type="number"
+												min="0"
+												max="100"
+												step="0.01"
+												bind:value={line.discount_percent}
+												aria-label="Discount percentage"
+												class="block w-full min-w-0 flex-1 bg-transparent py-1.5 pr-2.5 pl-1.5 text-right text-sm tabular-nums text-slate-900 focus:outline-none"
+											/>
+										{/if}
+									</div>
+									{#if metrics.appliedDiscount > 0}
+										<div class="px-1 text-right text-[11px] tabular-nums text-slate-400">
+											{#if line.discount_type === 'amount'}
+												{metrics.gross > 0
+													? ((metrics.appliedDiscount / metrics.gross) * 100).toFixed(1)
+													: '0.0'}% off
+											{:else}
+												-{formatCurrency(metrics.appliedDiscount, 2)}
+											{/if}
+										</div>
+									{/if}
 								</div>
 							</td>
 
 							<td
-								class="px-3 py-3 text-right text-sm tabular-nums text-slate-400"
-								title="Gross profit calculation coming soon"
+								class="px-3 py-3 text-right tabular-nums"
+								title={grossProfit.marginPercent !== null
+									? `Gross profit margin: ${grossProfit.marginPercent.toFixed(2)}% (${formatCurrency(grossProfit.unitProfit ?? 0, 2)}/unit, ${formatCurrency(grossProfit.lineProfit ?? 0, 2)} total)`
+									: 'Gross profit margin unavailable (requires buy price and list price)'}
 							>
-								&mdash;
+								{#if grossProfit.marginPercent !== null}
+									<div
+										class="text-sm font-semibold {grossProfit.marginPercent < 20
+											? 'text-red-600'
+											: 'text-emerald-700'}"
+									>
+										{grossProfit.marginPercent.toFixed(2)}%
+									</div>
+									{#if grossProfit.lineProfit !== null}
+										<div class="text-[11px] text-slate-400">
+											{formatCurrency(grossProfit.lineProfit, 2)}
+										</div>
+									{/if}
+								{:else}
+									<span class="text-sm text-slate-400">&mdash;</span>
+								{/if}
 							</td>
 
 							<td class="px-3 py-3 text-right font-bold tabular-nums text-slate-900">
@@ -1238,12 +1459,35 @@
 		<div class="space-y-3 md:hidden">
 			{#each lines as line, idx (line.clientKey)}
 				{@const metrics = calculateLineMetrics(line)}
-				<div class="space-y-3 rounded-xl border border-slate-200 bg-slate-50/50 p-3.5">
+				{@const grossProfit = calculateLineGrossProfit(line)}
+				{@const markedForRemoval =
+					line.id !== null &&
+					line.qty.trim() === '0' &&
+					(line.bko.trim() === '' || line.bko.trim() === '0')}
+				{@const isRequested = isRequestedProductLine(line)}
+				<div
+					data-requested={isRequested ? 'true' : undefined}
+					class="space-y-3 rounded-xl border p-3.5 transition-colors {markedForRemoval
+						? 'border-red-200 bg-red-50/50'
+						: isRequested
+							? 'border-blue-300 bg-blue-50/85'
+							: 'border-slate-200 bg-slate-50/50'}"
+				>
 					<div class="flex items-center justify-between gap-2">
 						<div class="flex items-center gap-2.5">
-							<span class="inline-flex h-6 min-w-6 items-center justify-center rounded-md bg-green-50 px-1.5 text-xs font-bold text-green-800">
+							<span
+								class="inline-flex h-6 min-w-6 items-center justify-center rounded-md px-1.5 text-xs font-bold {isRequested &&
+								!markedForRemoval
+									? 'bg-blue-100 text-blue-800'
+									: 'bg-green-50 text-green-800'}"
+							>
 								#{idx + 1}
 							</span>
+							{#if isRequested && !markedForRemoval}
+								<span class="inline-flex items-center rounded-md bg-blue-100 px-1.5 py-0.5 text-[10px] font-semibold text-blue-800 ring-1 ring-blue-600/20 ring-inset">
+									Will be requested
+								</span>
+							{/if}
 							{#if refreshingLineKeys[line.clientKey]}
 								<span
 									title="Checking Maropost for updates..."
@@ -1264,11 +1508,11 @@
 									onerror={() => {
 										if (line.image_url) failedImageUrls[line.image_url] = true;
 									}}
-									class="h-8 w-8 rounded-lg border border-slate-200 bg-white object-contain p-0.5"
+									class="h-12 w-12 rounded-lg border border-slate-200 bg-white object-contain p-0.5"
 								/>
 							{:else}
-								<div class="flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-400">
-									<svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+								<div class="flex h-12 w-12 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-400">
+									<svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
 										<path stroke-linecap="round" stroke-linejoin="round" d="M21 7.5l-9-5.25L3 7.5m18 0l-9 5.25m9-5.25v9l-9 5.25M3 7.5l9 5.25M3 7.5v9l9 5.25m0-9v9" />
 									</svg>
 								</div>
@@ -1291,35 +1535,26 @@
 						</div>
 					</div>
 
-					<div class="grid grid-cols-3 gap-2">
-						<label class="col-span-2 block text-xs font-medium text-slate-600">
-							SKU
-							<input
-								type="text"
-								maxlength={ORDER_FIELD_LIMITS.sku}
-								bind:value={line.sku}
-								oninput={(e) =>
-									openInlineSearch(
-										line.clientKey,
-										'sku',
-										e.currentTarget,
-										e.currentTarget.value
-									)}
-								onkeydown={(e) => handleInlineKeydown(e, line.clientKey, 'sku', line.sku)}
-								class="mt-1 block w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-sm"
-							/>
-						</label>
-						<label class="block text-xs font-medium text-slate-600">
-							BKO
-							<input
-								type="number"
-								min="0"
-								step="1"
-								bind:value={line.bko}
-								class="mt-1 block w-full rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-center text-sm tabular-nums"
-							/>
-						</label>
-					</div>
+					<label class="block text-xs font-medium text-slate-600">
+						SKU
+						<input
+							type="text"
+							maxlength={ORDER_FIELD_LIMITS.sku}
+							bind:value={line.sku}
+							oninput={(e) => {
+								line.from_catalog = false;
+								line.buy_price = null;
+								openInlineSearch(
+									line.clientKey,
+									'sku',
+									e.currentTarget,
+									e.currentTarget.value
+								);
+							}}
+							onkeydown={(e) => handleInlineKeydown(e, line.clientKey, 'sku', line.sku)}
+							class="mt-1 block w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-sm"
+						/>
+					</label>
 
 					<div class="space-y-1.5">
 						<label class="block text-xs font-medium text-slate-600">
@@ -1380,34 +1615,99 @@
 							</div>
 						</div>
 
-						<label class="block text-xs font-medium text-slate-600">
-							Price ($)
-							<input
-								type="number"
-								min="0"
-								step="0.01"
-								bind:value={line.unit_price}
-								class="mt-1 block w-full rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-right text-sm tabular-nums"
-							/>
-						</label>
+						<div>
+							<label class="block text-xs font-medium text-slate-600">
+								List Price ($)
+								<input
+									type="number"
+									min="0"
+									step="0.01"
+									bind:value={line.unit_price}
+									class="mt-1 block w-full rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-right text-sm font-bold tabular-nums text-slate-900"
+								/>
+							</label>
+							<div
+								class="mt-1 flex items-center justify-between px-0.5 text-[11px] text-slate-400"
+								title={line.buy_price !== null
+									? 'Default purchase price from products catalog'
+									: 'No catalog purchase price'}
+							>
+								<span>Buy</span>
+								<span class="tabular-nums">
+									{line.buy_price !== null ? formatCurrency(line.buy_price, 2) : '—'}
+								</span>
+							</div>
+						</div>
 					</div>
 
 					<div class="grid grid-cols-3 items-end gap-2.5">
-						<label class="block text-xs font-medium text-slate-600">
-							Disc%
-							<input
-								type="number"
-								min="0"
-								max="100"
-								step="0.01"
-								bind:value={line.discount_percent}
-								class="mt-1 block w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-right text-sm tabular-nums"
-							/>
-						</label>
-						<div class="block text-xs font-medium text-slate-600" title="Gross profit calculation coming soon">
+						<div class="block min-w-0 text-xs font-medium text-slate-600">
+							<div class="flex items-center justify-between gap-1">
+								<span>Discount</span>
+								<div class="inline-flex overflow-hidden rounded border border-slate-200 bg-white" role="group" aria-label="Discount type">
+									<button
+										type="button"
+										onclick={() => setLineDiscountType(line.clientKey, 'percent')}
+										aria-pressed={line.discount_type === 'percent'}
+										title="Percentage discount (%)"
+										class="px-1.5 py-0.5 text-[10px] font-semibold {line.discount_type === 'percent'
+											? 'bg-green-700 text-white'
+											: 'text-slate-600 hover:bg-slate-100'}"
+									>
+										%
+									</button>
+									<button
+										type="button"
+										onclick={() => setLineDiscountType(line.clientKey, 'amount')}
+										aria-pressed={line.discount_type === 'amount'}
+										title="Flat rate discount ($)"
+										class="border-l border-slate-200 px-1.5 py-0.5 text-[10px] font-semibold {line.discount_type === 'amount'
+											? 'bg-green-700 text-white'
+											: 'text-slate-600 hover:bg-slate-100'}"
+									>
+										$
+									</button>
+								</div>
+							</div>
+							{#if line.discount_type === 'amount'}
+								<input
+									type="number"
+									min="0"
+									step="0.01"
+									bind:value={line.discount_amount}
+									aria-label="Discount dollar amount"
+									class="mt-1 block w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-right text-sm tabular-nums"
+								/>
+							{:else}
+								<input
+									type="number"
+									min="0"
+									max="100"
+									step="0.01"
+									bind:value={line.discount_percent}
+									aria-label="Discount percentage"
+									class="mt-1 block w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-right text-sm tabular-nums"
+								/>
+							{/if}
+						</div>
+						<div
+							class="block text-xs font-medium text-slate-600"
+							title={grossProfit.marginPercent !== null
+								? `Gross profit margin: ${grossProfit.marginPercent.toFixed(2)}% (${formatCurrency(grossProfit.unitProfit ?? 0, 2)}/unit, ${formatCurrency(grossProfit.lineProfit ?? 0, 2)} total)`
+								: 'Gross profit margin unavailable (requires buy price and list price)'}
+						>
 							<span>Gross Profit</span>
-							<div class="mt-1 flex min-h-[34px] items-center justify-end rounded-lg border border-slate-200/80 bg-slate-100/70 px-2.5 text-sm tabular-nums text-slate-400">
-								&mdash;
+							<div
+								class="mt-1 flex min-h-[34px] items-center justify-end rounded-lg border border-slate-200/80 bg-slate-100/70 px-2.5 text-sm font-semibold tabular-nums {grossProfit.marginPercent ===
+								null
+									? 'font-normal text-slate-400'
+									: grossProfit.marginPercent < 20
+										? 'text-red-600'
+										: 'text-emerald-700'}"
+							>
+								{grossProfit.marginPercent !== null
+									? `${grossProfit.marginPercent.toFixed(2)}%`
+									: '—'}
 							</div>
 						</div>
 						<label class="inline-flex min-h-9 items-center justify-end gap-2 text-xs font-medium text-slate-700">
@@ -1419,6 +1719,17 @@
 							<span>Tax Free</span>
 						</label>
 					</div>
+					{#if metrics.appliedDiscount > 0}
+						<div class="text-[11px] tabular-nums text-slate-400">
+							{#if line.discount_type === 'amount'}
+								Discount: -{formatCurrency(metrics.appliedDiscount, 2)} ({metrics.gross > 0
+									? ((metrics.appliedDiscount / metrics.gross) * 100).toFixed(1)
+									: '0.0'}% off)
+							{:else}
+								Discount: -{formatCurrency(metrics.appliedDiscount, 2)}
+							{/if}
+						</div>
+					{/if}
 				</div>
 			{/each}
 		</div>
@@ -1627,7 +1938,9 @@
 			<p class="mt-1 text-xs text-slate-500">
 				Paste CSV or tab-separated rows with or without headers (e.g.
 				<code class="rounded bg-slate-100 px-1 py-0.5">SKU, Qty</code> or
-				<code class="rounded bg-slate-100 px-1 py-0.5">SKU, Name, Qty, Price, Disc%, Note</code>).
+				<code class="rounded bg-slate-100 px-1 py-0.5">SKU, Name, Qty, Price, Disc%/Disc$, Note</code>).
+				Prefix a discount with <code class="rounded bg-slate-100 px-1 py-0.5">$</code> (e.g.
+				<code class="rounded bg-slate-100 px-1 py-0.5">$15</code>) to import as a flat-rate amount.
 				Matching active SKUs automatically fill name, price, tax-free status, and image.
 			</p>
 
@@ -1653,7 +1966,7 @@
 					rows="6"
 					disabled={importing}
 					bind:value={importText}
-					placeholder={"SKU, Qty\n140420, 2\n140430, 1\n\nOr: SKU, Name, Qty, Price, Disc%, Note"}
+					placeholder={"SKU, Qty\n140420, 2\n140430, 1\n\nOr: SKU, Name, Qty, Price, Disc%/Disc$, Note"}
 					class="block w-full rounded-xl border border-slate-300 bg-white p-3 font-mono text-xs text-slate-900 focus:border-green-700 focus:ring-2 focus:ring-green-600/15 focus:outline-none disabled:opacity-60"
 				></textarea>
 			</div>

@@ -368,7 +368,7 @@ export async function searchActiveProducts(
 
 	let query = supabase
 		.from('products')
-		.select('id, sku, model, default_price, tax_free, image_url')
+		.select('id, sku, model, default_price, default_purchase_price, tax_free, image_url')
 		.eq('is_active', true)
 		.order('sku', { ascending: true });
 
@@ -391,6 +391,7 @@ export async function searchActiveProducts(
 		sku: row.sku,
 		model: row.model,
 		default_price: Number(row.default_price ?? 0),
+		default_purchase_price: Number(row.default_purchase_price ?? 0),
 		tax_free: Boolean(row.tax_free),
 		image_url: row.image_url ?? null
 	}));
@@ -455,7 +456,7 @@ export async function lookupActiveProductsBySkus(
 		const chunk = candidates.slice(i, i + chunkSize);
 		const { data, error } = await supabase
 			.from('products')
-			.select('id, sku, model, default_price, tax_free, image_url')
+			.select('id, sku, model, default_price, default_purchase_price, tax_free, image_url')
 			.eq('is_active', true)
 			.in('sku', chunk);
 
@@ -470,6 +471,7 @@ export async function lookupActiveProductsBySkus(
 					sku: row.sku,
 					model: row.model,
 					default_price: Number(row.default_price ?? 0),
+					default_purchase_price: Number(row.default_purchase_price ?? 0),
 					tax_free: Boolean(row.tax_free),
 					image_url: row.image_url ?? null
 				});
@@ -638,6 +640,7 @@ export async function refreshProductFromMaropost(params: {
 					sku: existing.sku,
 					model: existing.model,
 					default_price: Number(existing.default_price ?? 0),
+					default_purchase_price: Number(existing.default_purchase_price ?? 0),
 					tax_free: Boolean(existing.tax_free),
 					image_url: existing.image_url ?? null,
 					is_active: Boolean(existing.is_active)
@@ -651,7 +654,7 @@ export async function refreshProductFromMaropost(params: {
 			.from('products')
 			.update(updatePayload)
 			.eq('id', existing.id)
-			.select('id, sku, model, default_price, tax_free, image_url, is_active')
+			.select('id, sku, model, default_price, default_purchase_price, tax_free, image_url, is_active')
 			.maybeSingle();
 
 		if (updateError || !updatedRow) {
@@ -670,6 +673,7 @@ export async function refreshProductFromMaropost(params: {
 				sku: updatedRow.sku,
 				model: updatedRow.model,
 				default_price: Number(updatedRow.default_price ?? 0),
+				default_purchase_price: Number(updatedRow.default_purchase_price ?? 0),
 				tax_free: Boolean(updatedRow.tax_free),
 				image_url: updatedRow.image_url ?? null,
 				is_active: Boolean(updatedRow.is_active)
@@ -693,7 +697,7 @@ export async function refreshProductFromMaropost(params: {
 			},
 			{ onConflict: 'sku' }
 		)
-		.select('id, sku, model, default_price, tax_free, image_url, is_active')
+		.select('id, sku, model, default_price, default_purchase_price, tax_free, image_url, is_active')
 		.single();
 
 	if (upsertError || !upsertedRow) {
@@ -717,6 +721,7 @@ export async function refreshProductFromMaropost(params: {
 			sku: upsertedRow.sku,
 			model: upsertedRow.model,
 			default_price: Number(upsertedRow.default_price ?? 0),
+			default_purchase_price: Number(upsertedRow.default_purchase_price ?? 0),
 			tax_free: Boolean(upsertedRow.tax_free),
 			image_url: upsertedRow.image_url ?? null,
 			is_active: Boolean(upsertedRow.is_active)

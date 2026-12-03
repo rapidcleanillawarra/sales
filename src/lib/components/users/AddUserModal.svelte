@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { enhance } from '$app/forms';
+	import type { AppRole } from '#lib/auth/rbac.ts';
 	import { generateRandomPassword } from '#lib/customers/password-generator.ts';
 
 	interface Props {
@@ -13,7 +14,7 @@
 
 	let email = $state('');
 	let fullName = $state('');
-	let role = $state<'sales' | 'superadmin' | 'none'>('sales');
+	let role = $state<AppRole | 'none'>('sales');
 	let password = $state('');
 	let showPassword = $state(false);
 	let copied = $state(false);
@@ -104,7 +105,7 @@
 						Add User
 					</h2>
 					<p class="mt-0.5 text-xs text-slate-500">
-						Create a new Supabase account and optionally assign an admin role.
+						Create a new Supabase account and optionally assign a role.
 					</p>
 				</div>
 				<button
@@ -211,7 +212,8 @@
 					>
 						<option value="sales">Sales</option>
 						<option value="superadmin">Superadmin</option>
-						<option value="none">No admin access</option>
+						<option value="customer">Customer</option>
+						<option value="none">No role</option>
 					</select>
 				</div>
 

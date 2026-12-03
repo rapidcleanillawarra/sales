@@ -57,6 +57,8 @@ export const ORDER_LINE_STATUS_OPTIONS = [
 	'Cancelled'
 ] as const;
 
+export const ORDER_LINE_DISCOUNT_TYPES = ['percent', 'amount'] as const;
+
 export const WAREHOUSE_OPTIONS = ['Rapidclean'] as const;
 
 export const SHIPPING_OPTION_OPTIONS = [
@@ -71,6 +73,7 @@ export const DEFAULT_TAX_RATE = 10;
 export type OrderType = (typeof ORDER_TYPE_OPTIONS)[number];
 export type OrderStatus = (typeof ORDER_STATUS_OPTIONS)[number];
 export type OrderLineStatus = (typeof ORDER_LINE_STATUS_OPTIONS)[number];
+export type OrderLineDiscountType = (typeof ORDER_LINE_DISCOUNT_TYPES)[number];
 
 export interface OrderLineDraft {
 	clientKey: string;
@@ -81,12 +84,16 @@ export interface OrderLineDraft {
 	sku: string;
 	name: string;
 	warehouse: string;
+	buy_price: number | null;
 	unit_price: string;
+	discount_type: OrderLineDiscountType;
 	discount_percent: string;
+	discount_amount: string;
 	coupon_discount: string;
 	tax_free: boolean;
 	line_note: string;
 	image_url: string | null;
+	from_catalog: boolean;
 }
 
 export interface ProductSearchOption {
@@ -94,6 +101,7 @@ export interface ProductSearchOption {
 	sku: string;
 	model: string;
 	default_price: number;
+	default_purchase_price: number;
 	tax_free: boolean;
 	image_url: string | null;
 }
@@ -226,13 +234,23 @@ export function createEmptyOrderLine(clientKey?: string): OrderLineDraft {
 		sku: '',
 		name: '',
 		warehouse: WAREHOUSE_OPTIONS[0],
+		buy_price: null,
 		unit_price: '0.00',
+		discount_type: 'percent',
 		discount_percent: '0.00',
+		discount_amount: '0.00',
 		coupon_discount: '0.00',
 		tax_free: false,
 		line_note: '',
-		image_url: null
+		image_url: null,
+		from_catalog: false
 	};
+}
+
+export function isRequestedProductLine(
+	line: Pick<OrderLineDraft, 'sku' | 'name' | 'from_catalog'>
+): boolean {
+	return Boolean((line.sku.trim() || line.name.trim()) && !line.from_catalog);
 }
 
 export function createEmptyOrderFormValues(): OrderFormValues {

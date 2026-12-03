@@ -73,8 +73,9 @@
 				<p class="text-sm font-medium text-indigo-900">Access Control</p>
 				<p class="mt-2 text-base font-semibold text-slate-900">Users &amp; Roles</p>
 				<p class="mt-1 text-xs text-slate-600">
-					Assign or revoke <code class="rounded bg-white px-1 py-0.5">superadmin</code> and
-					<code class="rounded bg-white px-1 py-0.5">sales</code> access.
+					Assign or revoke <code class="rounded bg-white px-1 py-0.5">superadmin</code>,
+					<code class="rounded bg-white px-1 py-0.5">sales</code>, and
+					<code class="rounded bg-white px-1 py-0.5">customer</code> roles.
 				</p>
 				<a
 					href="/admin/users"

@@ -15,6 +15,7 @@ import {
 	WAREHOUSE_OPTIONS,
 	createEmptyOrderLine,
 	type OrderFormValues,
+	type OrderLineDiscountType,
 	type OrderLineDraft,
 	type OrderLineStatus,
 	type OrderStatus,
@@ -31,8 +32,11 @@ export interface ValidatedOrderLine {
 	sku: string;
 	name: string;
 	warehouse: string;
+	buy_price: number;
 	unit_price: number;
+	discount_type: OrderLineDiscountType;
 	discount_percent: number;
+	discount_amount: number;
 	coupon_discount: number;
 	line_total: number;
 	tax_free: boolean;
@@ -53,8 +57,8 @@ export interface ValidatedOrderPayload {
 	order_type: OrderType;
 	status: OrderStatus;
 	doc_template: string;
-	billing_first_name: string | null;
-	billing_last_name: string | null;
+	billing_first_name: string;
+	billing_last_name: string;
 	billing_company: string | null;
 	billing_street_address: string | null;
 	billing_street_address_2: string | null;
@@ -62,14 +66,14 @@ export interface ValidatedOrderPayload {
 	billing_postal_code: string | null;
 	billing_suburb_city: string | null;
 	billing_state: string | null;
-	billing_phone: string | null;
+	billing_phone: string;
 	billing_fax: string | null;
-	billing_email: string | null;
+	billing_email: string;
 	save_to_account: boolean;
 	purchase_order_number: string | null;
 	date_required: string | null;
-	shipping_first_name: string | null;
-	shipping_last_name: string | null;
+	shipping_first_name: string;
+	shipping_last_name: string;
 	shipping_company: string | null;
 	shipping_street_address: string | null;
 	shipping_street_address_2: string | null;
@@ -77,7 +81,7 @@ export interface ValidatedOrderPayload {
 	shipping_postal_code: string | null;
 	shipping_suburb_city: string | null;
 	shipping_state: string | null;
-	shipping_phone: string | null;
+	shipping_phone: string;
 	shipping_fax: string | null;
 	save_to_address_book: boolean;
 	tax_reference: string | null;
@@ -262,6 +266,12 @@ export function parseAndValidateOrderForm(formData: FormData): OrderValidationRe
 						? (rawStatus as OrderLineStatus)
 						: 'New';
 
+					const rawBuyPrice = obj.buy_price;
+					const parsedBuyPrice =
+						typeof rawBuyPrice === 'number' && Number.isFinite(rawBuyPrice) && rawBuyPrice >= 0
+							? rawBuyPrice
+							: null;
+
 					return {
 						clientKey:
 							typeof obj.clientKey === 'string' && obj.clientKey.trim().length > 0
@@ -277,14 +287,20 @@ export function parseAndValidateOrderForm(formData: FormData): OrderValidationRe
 							typeof obj.warehouse === 'string' && obj.warehouse.trim().length > 0
 								? obj.warehouse.trim()
 								: WAREHOUSE_OPTIONS[0],
+						buy_price: parsedBuyPrice,
 						unit_price:
 							obj.unit_price === undefined || obj.unit_price === null
 								? '0'
 								: String(obj.unit_price).trim() || '0',
+						discount_type: obj.discount_type === 'amount' ? 'amount' : 'percent',
 						discount_percent:
 							obj.discount_percent === undefined || obj.discount_percent === null
 								? '0'
 								: String(obj.discount_percent).trim() || '0',
+						discount_amount:
+							obj.discount_amount === undefined || obj.discount_amount === null
+								? '0.00'
+								: String(obj.discount_amount).trim() || '0.00',
 						coupon_discount:
 							obj.coupon_discount === undefined || obj.coupon_discount === null
 								? '0.00'
@@ -294,7 +310,8 @@ export function parseAndValidateOrderForm(formData: FormData): OrderValidationRe
 						image_url:
 							typeof obj.image_url === 'string' && obj.image_url.trim().length > 0
 								? obj.image_url.trim().slice(0, 500)
-								: null
+								: null,
+						from_catalog: Boolean(obj.from_catalog)
 					};
 				});
 			}
@@ -390,35 +407,96 @@ export function parseAndValidateOrderForm(formData: FormData): OrderValidationRe
 		);
 	}
 
-	if (!billing_company && !billing_first_name && !billing_last_name) {
-		fieldErrors.billing_company =
-			'Enter a Billing Name or Company (or select an existing customer).';
+	if (!billing_first_name) {
+		fieldErrors.billing_first_name = 'Billing First Name is required.';
+	} else {
+		checkMaxLength(
+			fieldErrors,
+			'billing_first_name',
+			billing_first_name,
+			ORDER_FIELD_LIMITS.first_name,
+			'Billing First Name'
+		);
 	}
 
-	if (create_new_customer && !billing_email) {
-		fieldErrors.billing_email = 'Billing Email Address is required when creating a new customer.';
-	} else if (billing_email && !EMAIL_PATTERN.test(billing_email)) {
+	if (!billing_last_name) {
+		fieldErrors.billing_last_name = 'Billing Last Name is required.';
+	} else {
+		checkMaxLength(
+			fieldErrors,
+			'billing_last_name',
+			billing_last_name,
+			ORDER_FIELD_LIMITS.last_name,
+			'Billing Last Name'
+		);
+	}
+
+	if (!billing_phone) {
+		fieldErrors.billing_phone = 'Billing Phone is required.';
+	} else {
+		checkMaxLength(
+			fieldErrors,
+			'billing_phone',
+			billing_phone,
+			ORDER_FIELD_LIMITS.phone,
+			'Billing Phone'
+		);
+	}
+
+	if (!billing_email) {
+		fieldErrors.billing_email = 'Billing Email Address is required.';
+	} else if (!EMAIL_PATTERN.test(billing_email)) {
 		fieldErrors.billing_email = 'Enter a valid Billing Email Address.';
+	} else {
+		checkMaxLength(
+			fieldErrors,
+			'billing_email',
+			billing_email,
+			ORDER_FIELD_LIMITS.email,
+			'Billing Email'
+		);
+	}
+
+	if (!shipping_first_name) {
+		fieldErrors.shipping_first_name = 'Shipping First Name is required.';
+	} else {
+		checkMaxLength(
+			fieldErrors,
+			'shipping_first_name',
+			shipping_first_name,
+			ORDER_FIELD_LIMITS.first_name,
+			'Shipping First Name'
+		);
+	}
+
+	if (!shipping_last_name) {
+		fieldErrors.shipping_last_name = 'Shipping Last Name is required.';
+	} else {
+		checkMaxLength(
+			fieldErrors,
+			'shipping_last_name',
+			shipping_last_name,
+			ORDER_FIELD_LIMITS.last_name,
+			'Shipping Last Name'
+		);
+	}
+
+	if (!shipping_phone) {
+		fieldErrors.shipping_phone = 'Shipping Phone is required.';
+	} else {
+		checkMaxLength(
+			fieldErrors,
+			'shipping_phone',
+			shipping_phone,
+			ORDER_FIELD_LIMITS.phone,
+			'Shipping Phone'
+		);
 	}
 
 	if (date_required && !isValidIsoDate(date_required)) {
 		fieldErrors.date_required = 'Date Required must be a valid YYYY-MM-DD date.';
 	}
 
-	checkMaxLength(
-		fieldErrors,
-		'billing_first_name',
-		billing_first_name,
-		ORDER_FIELD_LIMITS.first_name,
-		'Billing First Name'
-	);
-	checkMaxLength(
-		fieldErrors,
-		'billing_last_name',
-		billing_last_name,
-		ORDER_FIELD_LIMITS.last_name,
-		'Billing Last Name'
-	);
 	checkMaxLength(
 		fieldErrors,
 		'billing_company',
@@ -461,21 +539,7 @@ export function parseAndValidateOrderForm(formData: FormData): OrderValidationRe
 		ORDER_FIELD_LIMITS.state,
 		'Billing State'
 	);
-	checkMaxLength(
-		fieldErrors,
-		'billing_phone',
-		billing_phone,
-		ORDER_FIELD_LIMITS.phone,
-		'Billing Phone'
-	);
 	checkMaxLength(fieldErrors, 'billing_fax', billing_fax, ORDER_FIELD_LIMITS.fax, 'Billing Fax');
-	checkMaxLength(
-		fieldErrors,
-		'billing_email',
-		billing_email,
-		ORDER_FIELD_LIMITS.email,
-		'Billing Email'
-	);
 
 	checkMaxLength(
 		fieldErrors,
@@ -483,20 +547,6 @@ export function parseAndValidateOrderForm(formData: FormData): OrderValidationRe
 		purchase_order_number,
 		ORDER_FIELD_LIMITS.purchase_order_number,
 		'Purchase Order #'
-	);
-	checkMaxLength(
-		fieldErrors,
-		'shipping_first_name',
-		shipping_first_name,
-		ORDER_FIELD_LIMITS.first_name,
-		'Shipping First Name'
-	);
-	checkMaxLength(
-		fieldErrors,
-		'shipping_last_name',
-		shipping_last_name,
-		ORDER_FIELD_LIMITS.last_name,
-		'Shipping Last Name'
 	);
 	checkMaxLength(
 		fieldErrors,
@@ -539,13 +589,6 @@ export function parseAndValidateOrderForm(formData: FormData): OrderValidationRe
 		shipping_state,
 		ORDER_FIELD_LIMITS.state,
 		'Shipping State'
-	);
-	checkMaxLength(
-		fieldErrors,
-		'shipping_phone',
-		shipping_phone,
-		ORDER_FIELD_LIMITS.phone,
-		'Shipping Phone'
 	);
 	checkMaxLength(
 		fieldErrors,
@@ -614,6 +657,7 @@ export function parseAndValidateOrderForm(formData: FormData): OrderValidationRe
 		const bkoNum = draft.bko === '' ? 0 : Number(draft.bko);
 		const priceNum = draft.unit_price === '' ? 0 : Number(draft.unit_price);
 		const discPctNum = draft.discount_percent === '' ? 0 : Number(draft.discount_percent);
+		const discAmtNum = draft.discount_amount === '' ? 0 : Number(draft.discount_amount);
 		const couponNum = draft.coupon_discount === '' ? 0 : Number(draft.coupon_discount);
 
 		const isCompletelyBlank =
@@ -660,7 +704,12 @@ export function parseAndValidateOrderForm(formData: FormData): OrderValidationRe
 			fieldErrors.lines = `Order line #${i + 1}: Price must be 0 or greater.`;
 			break;
 		}
-		if (!Number.isFinite(discPctNum) || discPctNum < 0 || discPctNum > 100) {
+		if (draft.discount_type === 'amount') {
+			if (!Number.isFinite(discAmtNum) || discAmtNum < 0) {
+				fieldErrors.lines = `Order line #${i + 1}: Discount amount must be 0 or greater.`;
+				break;
+			}
+		} else if (!Number.isFinite(discPctNum) || discPctNum < 0 || discPctNum > 100) {
 			fieldErrors.lines = `Order line #${i + 1}: Disc% must be between 0 and 100.`;
 			break;
 		}
@@ -673,10 +722,15 @@ export function parseAndValidateOrderForm(formData: FormData): OrderValidationRe
 			break;
 		}
 
+		const effectiveDiscPct = draft.discount_type === 'percent' ? roundTo(discPctNum, 2) : 0;
+		const effectiveDiscAmt = draft.discount_type === 'amount' ? roundTo(discAmtNum, 2) : 0;
+
 		const lineMetrics = calculateLineMetrics({
 			qty: qtyNum,
 			unit_price: priceNum,
-			discount_percent: discPctNum,
+			discount_type: draft.discount_type,
+			discount_percent: effectiveDiscPct,
+			discount_amount: effectiveDiscAmt,
 			coupon_discount: couponNum,
 			tax_free: draft.tax_free
 		});
@@ -691,8 +745,11 @@ export function parseAndValidateOrderForm(formData: FormData): OrderValidationRe
 			sku: draft.sku,
 			name: draft.name,
 			warehouse: draft.warehouse || WAREHOUSE_OPTIONS[0],
+			buy_price: roundTo(draft.buy_price ?? 0, 4),
 			unit_price: roundTo(priceNum, 4),
-			discount_percent: roundTo(discPctNum, 2),
+			discount_type: draft.discount_type,
+			discount_percent: effectiveDiscPct,
+			discount_amount: effectiveDiscAmt,
 			coupon_discount: roundTo(couponNum, 2),
 			line_total: lineMetrics.lineTotal,
 			tax_free: draft.tax_free,
@@ -727,8 +784,8 @@ export function parseAndValidateOrderForm(formData: FormData): OrderValidationRe
 			order_type,
 			status,
 			doc_template,
-			billing_first_name: nullIfEmpty(billing_first_name),
-			billing_last_name: nullIfEmpty(billing_last_name),
+			billing_first_name,
+			billing_last_name,
 			billing_company: nullIfEmpty(billing_company),
 			billing_street_address: nullIfEmpty(billing_street_address),
 			billing_street_address_2: nullIfEmpty(billing_street_address_2),
@@ -736,14 +793,14 @@ export function parseAndValidateOrderForm(formData: FormData): OrderValidationRe
 			billing_postal_code: nullIfEmpty(billing_postal_code),
 			billing_suburb_city: nullIfEmpty(billing_suburb_city),
 			billing_state: nullIfEmpty(billing_state),
-			billing_phone: nullIfEmpty(billing_phone),
+			billing_phone,
 			billing_fax: nullIfEmpty(billing_fax),
-			billing_email: nullIfEmpty(billing_email),
+			billing_email,
 			save_to_account,
 			purchase_order_number: nullIfEmpty(purchase_order_number),
 			date_required: nullIfEmpty(date_required),
-			shipping_first_name: nullIfEmpty(shipping_first_name),
-			shipping_last_name: nullIfEmpty(shipping_last_name),
+			shipping_first_name,
+			shipping_last_name,
 			shipping_company: nullIfEmpty(shipping_company),
 			shipping_street_address: nullIfEmpty(shipping_street_address),
 			shipping_street_address_2: nullIfEmpty(shipping_street_address_2),
@@ -751,7 +808,7 @@ export function parseAndValidateOrderForm(formData: FormData): OrderValidationRe
 			shipping_postal_code: nullIfEmpty(shipping_postal_code),
 			shipping_suburb_city: nullIfEmpty(shipping_suburb_city),
 			shipping_state: nullIfEmpty(shipping_state),
-			shipping_phone: nullIfEmpty(shipping_phone),
+			shipping_phone,
 			shipping_fax: nullIfEmpty(shipping_fax),
 			save_to_address_book,
 			tax_reference: nullIfEmpty(tax_reference),

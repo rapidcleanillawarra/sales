@@ -365,6 +365,19 @@
 						<AdminNavIcon name="connection" class="h-4 w-4 shrink-0" />
 						<span>Neto Maropost connection</span>
 					</a>
+					<a
+						href="/admin/settings/email"
+						role="menuitem"
+						aria-current={pathname.startsWith('/admin/settings/email') ? 'page' : undefined}
+						class="flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-sm font-medium transition-colors {pathname.startsWith(
+							'/admin/settings/email'
+						)
+							? 'bg-slate-100 text-slate-900'
+							: 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'}"
+					>
+						<AdminNavIcon name="mail" class="h-4 w-4 shrink-0" />
+						<span>Email Settings</span>
+					</a>
 				</div>
 			{:else if !collapsed && settingsMenuOpen}
 				<div class="sidebar-submenu mt-1 ml-3 space-y-1 border-l border-slate-200 pl-3">
@@ -379,6 +392,18 @@
 					>
 						<AdminNavIcon name="connection" class="h-4 w-4 shrink-0" />
 						<span class="truncate">Neto Maropost connection</span>
+					</a>
+					<a
+						href="/admin/settings/email"
+						aria-current={pathname.startsWith('/admin/settings/email') ? 'page' : undefined}
+						class="flex items-center gap-2.5 rounded-lg px-3 transition-colors {mobile
+							? 'min-h-11 py-2.5'
+							: 'py-2'} {pathname.startsWith('/admin/settings/email')
+							? 'bg-slate-100 text-slate-900'
+							: 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'}"
+					>
+						<AdminNavIcon name="mail" class="h-4 w-4 shrink-0" />
+						<span class="truncate">Email Settings</span>
 					</a>
 				</div>
 			{/if}

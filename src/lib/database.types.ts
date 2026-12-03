@@ -204,12 +204,46 @@ export type Database = {
           },
         ]
       }
+      email_settings: {
+        Row: {
+          created_at: string
+          default_reply_to: string
+          id: boolean
+          save_to_sent_items: boolean
+          sender_email: string
+          updated_at: string
+          updated_by: string | null
+        }
+        ComputedFields: never
+        Insert: {
+          created_at?: string
+          default_reply_to?: string
+          id?: boolean
+          save_to_sent_items?: boolean
+          sender_email?: string
+          updated_at?: string
+          updated_by?: string | null
+        }
+        Update: {
+          created_at?: string
+          default_reply_to?: string
+          id?: boolean
+          save_to_sent_items?: boolean
+          sender_email?: string
+          updated_at?: string
+          updated_by?: string | null
+        }
+        Relationships: []
+      }
       order_lines: {
         Row: {
           bko: number
+          buy_price: number
           coupon_discount: number
           created_at: string
+          discount_amount: number
           discount_percent: number
+          discount_type: string
           id: number
           image_url: string | null
           line_note: string | null
@@ -228,9 +262,12 @@ export type Database = {
         ComputedFields: never
         Insert: {
           bko?: number
+          buy_price?: number
           coupon_discount?: number
           created_at?: string
+          discount_amount?: number
           discount_percent?: number
+          discount_type?: string
           id?: never
           image_url?: string | null
           line_note?: string | null
@@ -248,9 +285,12 @@ export type Database = {
         }
         Update: {
           bko?: number
+          buy_price?: number
           coupon_discount?: number
           created_at?: string
+          discount_amount?: number
           discount_percent?: number
+          discount_type?: string
           id?: never
           image_url?: string | null
           line_note?: string | null
@@ -637,7 +677,7 @@ export type Database = {
       }
     }
     Enums: {
-      app_role: "superadmin" | "sales"
+      app_role: "superadmin" | "sales" | "customer"
     }
     CompositeTypes: {
       [_ in never]: never
@@ -765,7 +805,7 @@ export type CompositeTypes<
 export const Constants = {
   public: {
     Enums: {
-      app_role: ["superadmin", "sales"],
+      app_role: ["superadmin", "sales", "customer"],
     },
   },
 } as const

@@ -1,5 +1,6 @@
 import type { EmailOtpType } from '@supabase/supabase-js';
 import { redirect } from '@sveltejs/kit';
+import { getPostLoginRedirect } from '#lib/auth/rbac.ts';
 import type { RequestHandler } from './$types';
 
 const ALLOWED_OTP_TYPES = new Set<string>([
@@ -27,17 +28,41 @@ export const GET: RequestHandler = async ({ url, locals }) => {
 
 	if (locals.supabase) {
 		if (code) {
-			const { error } = await locals.supabase.auth.exchangeCodeForSession(code);
+			const { data, error } = await locals.supabase.auth.exchangeCodeForSession(code);
 			if (!error) {
-				redirect(303, safeNext);
+				let destination = safeNext;
+				if (safeNext !== '/admin/reset-password' && data.user?.id) {
+					const { data: roleRow, error: roleError } = await locals.supabase
+						.from('user_roles')
+						.select('role')
+						.eq('user_id', data.user.id)
+						.maybeSingle();
+
+					if (!roleError) {
+						destination = getPostLoginRedirect(roleRow?.role ?? null, safeNext);
+					}
+				}
+				redirect(303, destination);
 			}
 		} else if (tokenHash && type && ALLOWED_OTP_TYPES.has(type)) {
-			const { error } = await locals.supabase.auth.verifyOtp({
+			const { data, error } = await locals.supabase.auth.verifyOtp({
 				token_hash: tokenHash,
 				type: type as EmailOtpType
 			});
 			if (!error) {
-				redirect(303, safeNext);
+				let destination = safeNext;
+				if (safeNext !== '/admin/reset-password' && data.user?.id) {
+					const { data: roleRow, error: roleError } = await locals.supabase
+						.from('user_roles')
+						.select('role')
+						.eq('user_id', data.user.id)
+						.maybeSingle();
+
+					if (!roleError) {
+						destination = getPostLoginRedirect(roleRow?.role ?? null, safeNext);
+					}
+				}
+				redirect(303, destination);
 			}
 		}
 	}

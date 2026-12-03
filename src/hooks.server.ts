@@ -2,7 +2,14 @@ import { createServerClient } from '@supabase/ssr';
 import type { Session, User } from '@supabase/supabase-js';
 import { error, redirect } from '@sveltejs/kit';
 import type { Handle } from '@sveltejs/kit/hooks';
-import { canAccessAdmin, isSuperAdmin, type AppRole } from '#lib/auth/rbac.ts';
+import {
+	CUSTOMER_HOME_PATH,
+	canAccessAdmin,
+	getPostLoginRedirect,
+	isCustomer,
+	isSuperAdmin,
+	type AppRole
+} from '#lib/auth/rbac.ts';
 import type { Database } from '#lib/database.types.ts';
 import { isUserBanned } from '#lib/server/supabase-admin.ts';
 import { getSupabaseConfig } from '#lib/supabase/config.ts';
@@ -92,6 +99,8 @@ export const handle: Handle = async ({ event, resolve }) => {
 
 	const pathname = event.url.pathname;
 	const isAdminPath = pathname === '/admin' || pathname.startsWith('/admin/');
+	const isCustomerPath =
+		pathname === CUSTOMER_HOME_PATH || pathname.startsWith(`${CUSTOMER_HOME_PATH}/`);
 	const isLoginPath = pathname === '/admin/login';
 	const isLogoutPath = pathname === '/admin/logout';
 	const isUnauthorizedPath = pathname === '/admin/unauthorized';
@@ -108,14 +117,14 @@ export const handle: Handle = async ({ event, resolve }) => {
 
 		if (isLoginPath) {
 			if (session && user) {
-				redirect(303, canAccessAdmin(role) ? '/admin' : '/admin/unauthorized');
+				redirect(303, getPostLoginRedirect(role));
 			}
 		} else if (isUnauthorizedPath) {
 			if (!session || !user) {
 				redirect(303, deactivated ? '/admin/login?error=account_deactivated' : '/admin/login');
 			}
-			if (canAccessAdmin(role)) {
-				redirect(303, '/admin');
+			if (canAccessAdmin(role) || isCustomer(role)) {
+				redirect(303, getPostLoginRedirect(role));
 			}
 		} else if (isResetPasswordPath) {
 			if (!session || !user) {
@@ -131,12 +140,22 @@ export const handle: Handle = async ({ event, resolve }) => {
 			}
 
 			if (!canAccessAdmin(role)) {
-				redirect(303, '/admin/unauthorized');
+				redirect(303, getPostLoginRedirect(role));
 			}
 
 			if (isSuperAdminOnlyPath && !isSuperAdmin(role)) {
 				error(403, 'Superadmin access required.');
 			}
+		}
+	} else if (isCustomerPath) {
+		const { session, user, role, deactivated } = await event.locals.safeGetSession();
+
+		if (!session || !user) {
+			redirect(303, deactivated ? '/admin/login?error=account_deactivated' : '/admin/login');
+		}
+
+		if (!isCustomer(role)) {
+			redirect(303, getPostLoginRedirect(role));
 		}
 	}
 

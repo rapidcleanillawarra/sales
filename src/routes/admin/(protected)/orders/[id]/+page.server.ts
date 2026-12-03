@@ -14,6 +14,7 @@ import {
 import { parseAndValidateOrderForm } from '#lib/orders/validation.ts';
 import { requireAdmin } from '#lib/server/auth.ts';
 import { loadCustomerWithAddresses, updateOrderWithLines } from '#lib/server/orders.ts';
+import { lookupActiveProductsBySkus } from '#lib/server/products.ts';
 import type { Actions, PageServerLoad } from './$types';
 
 function parseOrderId(raw: string): number | null {
@@ -52,28 +53,45 @@ export const load: PageServerLoad = async ({ locals, params, url }) => {
 	}
 
 	const order = orderRes.data;
-	const initialCustomer = order.customer_id
-		? await loadCustomerWithAddresses(supabase, order.customer_id)
-		: null;
+	const dbLines = linesRes.data ?? [];
+	const lineSkus = dbLines.map((line) => line.sku).filter(Boolean);
 
-	const lines: OrderLineDraft[] = (linesRes.data ?? []).map((line) => ({
-		clientKey: `db-line-${line.id}`,
-		id: line.id,
-		status: ORDER_LINE_STATUS_OPTIONS.includes(line.status as OrderLineStatus)
-			? (line.status as OrderLineStatus)
-			: 'New',
-		qty: String(line.qty),
-		bko: String(line.bko),
-		sku: line.sku,
-		name: line.name,
-		warehouse: line.warehouse,
-		unit_price: String(Number(line.unit_price ?? 0)),
-		discount_percent: String(Number(line.discount_percent ?? 0)),
-		coupon_discount: Number(line.coupon_discount ?? 0).toFixed(2),
-		tax_free: line.tax_free,
-		line_note: line.line_note ?? '',
-		image_url: line.image_url ?? null
-	}));
+	const [initialCustomer, matchedCatalogProducts] = await Promise.all([
+		order.customer_id
+			? loadCustomerWithAddresses(supabase, order.customer_id)
+			: Promise.resolve(null),
+		lineSkus.length > 0 ? lookupActiveProductsBySkus(supabase, lineSkus) : Promise.resolve([])
+	]);
+
+	const matchedCatalogBySku = new Map(
+		matchedCatalogProducts.map((product) => [product.sku.trim().toLowerCase(), product])
+	);
+
+	const lines: OrderLineDraft[] = dbLines.map((line) => {
+		const matchedProduct = matchedCatalogBySku.get(line.sku.trim().toLowerCase());
+		return {
+			clientKey: `db-line-${line.id}`,
+			id: line.id,
+			status: ORDER_LINE_STATUS_OPTIONS.includes(line.status as OrderLineStatus)
+				? (line.status as OrderLineStatus)
+				: 'New',
+			qty: String(line.qty),
+			bko: String(line.bko),
+			sku: line.sku,
+			name: line.name,
+			warehouse: line.warehouse,
+			buy_price: matchedProduct ? Number(matchedProduct.default_purchase_price ?? 0) : null,
+			unit_price: String(Number(line.unit_price ?? 0)),
+			discount_type: line.discount_type === 'amount' ? 'amount' : 'percent',
+			discount_percent: String(Number(line.discount_percent ?? 0)),
+			discount_amount: String(Number(line.discount_amount ?? 0)),
+			coupon_discount: Number(line.coupon_discount ?? 0).toFixed(2),
+			tax_free: line.tax_free,
+			line_note: line.line_note ?? '',
+			image_url: line.image_url ?? null,
+			from_catalog: Boolean(matchedProduct)
+		};
+	});
 
 	const orderType: OrderType = ORDER_TYPE_OPTIONS.includes(order.order_type as OrderType)
 		? (order.order_type as OrderType)

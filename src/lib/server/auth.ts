@@ -1,6 +1,6 @@
 import { error, redirect } from '@sveltejs/kit';
 import type { Session, User } from '@supabase/supabase-js';
-import { canAccessAdmin, hasRole, type AppRole } from '#lib/auth/rbac.ts';
+import { canAccessAdmin, getPostLoginRedirect, hasRole, type AppRole } from '#lib/auth/rbac.ts';
 
 export interface AuthenticatedAdmin {
 	session: Session;
@@ -17,7 +17,7 @@ export async function requireAdmin(locals: App.Locals, url: URL): Promise<Authen
 	}
 
 	if (!canAccessAdmin(role) || !role) {
-		redirect(303, '/admin/unauthorized');
+		redirect(303, getPostLoginRedirect(role));
 	}
 
 	return { session, user, role };

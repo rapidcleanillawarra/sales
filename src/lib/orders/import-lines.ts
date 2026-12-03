@@ -1,6 +1,7 @@
 import {
 	ORDER_FIELD_LIMITS,
 	createEmptyOrderLine,
+	type OrderLineDiscountType,
 	type OrderLineDraft,
 	type ProductSearchOption
 } from './constants.ts';
@@ -11,7 +12,9 @@ export interface ParsedImportRow {
 	qty: number;
 	bko: number;
 	unitPrice: number;
+	discountType: OrderLineDiscountType;
 	discountPercent: number;
+	discountAmount: number;
 	taxFree: boolean;
 	note: string;
 	hasExplicitName: boolean;
@@ -32,6 +35,7 @@ type ImportColumnKey =
 	| 'bko'
 	| 'price'
 	| 'discount'
+	| 'discount_amount'
 	| 'note'
 	| 'tax_free';
 
@@ -59,9 +63,12 @@ const HEADER_ALIAS_MAP: Record<string, ImportColumnKey> = {
 	rate: 'price',
 	disc: 'discount',
 	'disc%': 'discount',
+	'disc$': 'discount_amount',
 	discount: 'discount',
 	'discount%': 'discount',
+	'discount$': 'discount_amount',
 	'discount percent': 'discount',
+	'discount amount': 'discount_amount',
 	note: 'note',
 	notes: 'note',
 	size: 'note',
@@ -116,6 +123,35 @@ function parseBooleanCell(raw: string): boolean | null {
 	return null;
 }
 
+function parseDiscountCell(
+	raw: string,
+	forcedType?: OrderLineDiscountType
+): {
+	discountType: OrderLineDiscountType;
+	discountPercent: number;
+	discountAmount: number;
+} {
+	const trimmed = raw.trim();
+	const parsed = parseNumericCell(trimmed);
+	const isExplicitCurrency = /^(?:AUD|USD|NZD|\$)/i.test(trimmed) && !trimmed.endsWith('%');
+	const discountType: OrderLineDiscountType =
+		forcedType ?? (isExplicitCurrency ? 'amount' : 'percent');
+
+	if (discountType === 'amount') {
+		return {
+			discountType: 'amount',
+			discountPercent: 0,
+			discountAmount: parsed !== null && parsed >= 0 ? parsed : 0
+		};
+	}
+
+	return {
+		discountType: 'percent',
+		discountPercent: parsed !== null && parsed >= 0 && parsed <= 100 ? parsed : 0,
+		discountAmount: 0
+	};
+}
+
 function detectDelimiter(rawRows: string[]): string {
 	for (const row of rawRows) {
 		if (row.includes('\t')) return '\t';
@@ -164,7 +200,10 @@ function buildRowFromHeader(
 	const bkoParsed = parseNumericCell(get('bko'));
 	const priceRaw = get('price');
 	const priceParsed = parseNumericCell(priceRaw);
-	const discParsed = parseNumericCell(get('discount'));
+	const discAmountRaw = get('discount_amount');
+	const disc = discAmountRaw
+		? parseDiscountCell(discAmountRaw, 'amount')
+		: parseDiscountCell(get('discount'));
 	const taxFreeParsed = parseBooleanCell(get('tax_free'));
 	const note = get('note').slice(0, ORDER_FIELD_LIMITS.line_note);
 
@@ -174,8 +213,9 @@ function buildRowFromHeader(
 		qty: qtyParsed !== null && qtyParsed >= 0 ? Math.floor(qtyParsed) : 1,
 		bko: bkoParsed !== null && bkoParsed >= 0 ? Math.floor(bkoParsed) : 0,
 		unitPrice: priceParsed !== null && priceParsed >= 0 ? priceParsed : 0,
-		discountPercent:
-			discParsed !== null && discParsed >= 0 && discParsed <= 100 ? discParsed : 0,
+		discountType: disc.discountType,
+		discountPercent: disc.discountPercent,
+		discountAmount: disc.discountAmount,
 		taxFree: taxFreeParsed ?? false,
 		note,
 		hasExplicitName: name.length > 0,
@@ -196,7 +236,9 @@ function buildRowWithoutHeader(cols: string[]): ParsedImportRow | null {
 			qty: 1,
 			bko: 0,
 			unitPrice: 0,
+			discountType: 'percent',
 			discountPercent: 0,
+			discountAmount: 0,
 			taxFree: false,
 			note: '',
 			hasExplicitName: false,
@@ -216,7 +258,9 @@ function buildRowWithoutHeader(cols: string[]): ParsedImportRow | null {
 				qty: Math.floor(col1Num),
 				bko: 0,
 				unitPrice: 0,
+				discountType: 'percent',
 				discountPercent: 0,
+				discountAmount: 0,
 				taxFree: false,
 				note: '',
 				hasExplicitName: false,
@@ -232,7 +276,9 @@ function buildRowWithoutHeader(cols: string[]): ParsedImportRow | null {
 			qty: 1,
 			bko: 0,
 			unitPrice: 0,
+			discountType: 'percent',
 			discountPercent: 0,
+			discountAmount: 0,
 			taxFree: false,
 			note: '',
 			hasExplicitName: name.length > 0,
@@ -244,7 +290,7 @@ function buildRowWithoutHeader(cols: string[]): ParsedImportRow | null {
 	if (isSkuQtyFirst) {
 		const priceRaw = (cols[2] ?? '').trim();
 		const priceParsed = parseNumericCell(priceRaw);
-		const discParsed = parseNumericCell(cols[3] ?? '');
+		const disc = parseDiscountCell(cols[3] ?? '');
 		const note = (cols[4] ?? '').trim().slice(0, ORDER_FIELD_LIMITS.line_note);
 
 		return {
@@ -253,8 +299,9 @@ function buildRowWithoutHeader(cols: string[]): ParsedImportRow | null {
 			qty: Math.floor(col1Num),
 			bko: 0,
 			unitPrice: priceParsed !== null && priceParsed >= 0 ? priceParsed : 0,
-			discountPercent:
-				discParsed !== null && discParsed >= 0 && discParsed <= 100 ? discParsed : 0,
+			discountType: disc.discountType,
+			discountPercent: disc.discountPercent,
+			discountAmount: disc.discountAmount,
 			taxFree: false,
 			note,
 			hasExplicitName: false,
@@ -267,7 +314,7 @@ function buildRowWithoutHeader(cols: string[]): ParsedImportRow | null {
 	const qtyParsed = parseNumericCell(cols[2] ?? '');
 	const priceRaw = (cols[3] ?? '').trim();
 	const priceParsed = parseNumericCell(priceRaw);
-	const discParsed = parseNumericCell(cols[4] ?? '');
+	const disc = parseDiscountCell(cols[4] ?? '');
 	const note = (cols[5] ?? '').trim().slice(0, ORDER_FIELD_LIMITS.line_note);
 
 	return {
@@ -276,8 +323,9 @@ function buildRowWithoutHeader(cols: string[]): ParsedImportRow | null {
 		qty: qtyParsed !== null && qtyParsed >= 0 ? Math.floor(qtyParsed) : 1,
 		bko: 0,
 		unitPrice: priceParsed !== null && priceParsed >= 0 ? priceParsed : 0,
-		discountPercent:
-			discParsed !== null && discParsed >= 0 && discParsed <= 100 ? discParsed : 0,
+		discountType: disc.discountType,
+		discountPercent: disc.discountPercent,
+		discountAmount: disc.discountAmount,
 		taxFree: false,
 		note,
 		hasExplicitName: name.length > 0,
@@ -346,13 +394,19 @@ export function hydrateImportedLines(
 		).slice(0, ORDER_FIELD_LIMITS.line_name);
 		line.qty = String(row.qty);
 		line.bko = row.bko > 0 ? String(row.bko) : '';
+		line.buy_price = product ? Number(product.default_purchase_price ?? 0) : null;
 		line.unit_price = (
 			row.hasExplicitPrice ? row.unitPrice : Number(product?.default_price ?? 0)
 		).toFixed(2);
-		line.discount_percent = row.discountPercent.toFixed(2);
+		line.discount_type = row.discountType;
+		line.discount_percent =
+			row.discountType === 'percent' ? row.discountPercent.toFixed(2) : '0.00';
+		line.discount_amount =
+			row.discountType === 'amount' ? row.discountAmount.toFixed(2) : '0.00';
 		line.tax_free = row.hasExplicitTaxFree ? row.taxFree : Boolean(product?.tax_free);
 		line.image_url = product?.image_url ?? null;
 		line.line_note = row.note;
+		line.from_catalog = Boolean(product);
 
 		lines.push(line);
 	}

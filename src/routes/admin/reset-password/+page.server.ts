@@ -1,5 +1,5 @@
 import { fail, redirect } from '@sveltejs/kit';
-import { canAccessAdmin } from '#lib/auth/rbac.ts';
+import { CUSTOMER_HOME_PATH, canAccessAdmin, isCustomer } from '#lib/auth/rbac.ts';
 import type { Actions, PageServerLoad } from './$types';
 
 export const load: PageServerLoad = async ({ locals }) => {
@@ -54,6 +54,10 @@ export const actions: Actions = {
 
 		if (canAccessAdmin(role)) {
 			redirect(303, '/admin');
+		}
+
+		if (isCustomer(role)) {
+			redirect(303, CUSTOMER_HOME_PATH);
 		}
 
 		await locals.supabase.auth.signOut();

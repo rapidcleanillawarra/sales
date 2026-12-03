@@ -41,10 +41,14 @@ export function isLineBlankForDraft(line: OrderLineDraft): boolean {
 		line.qty === '1' &&
 		line.bko === '' &&
 		line.warehouse === WAREHOUSE_OPTIONS[0] &&
+		line.buy_price === null &&
 		line.unit_price === '0.00' &&
+		line.discount_type === 'percent' &&
 		line.discount_percent === '0.00' &&
+		line.discount_amount === '0.00' &&
 		line.coupon_discount === '0.00' &&
-		line.tax_free === false
+		line.tax_free === false &&
+		line.from_catalog === false
 	);
 }
 
@@ -96,6 +100,13 @@ function readPositiveIntOrNull(value: unknown): number | null {
 	return null;
 }
 
+function readNonNegativeNumberOrNull(value: unknown): number | null {
+	if (typeof value === 'number' && Number.isFinite(value) && value >= 0) {
+		return value;
+	}
+	return null;
+}
+
 function sanitizeLine(raw: unknown, index: number, usedKeys: Set<string>): OrderLineDraft {
 	const fallback = createEmptyOrderLine(`line-${index + 1}`);
 	if (!isRecord(raw)) {
@@ -117,6 +128,8 @@ function sanitizeLine(raw: unknown, index: number, usedKeys: Set<string>): Order
 		? (statusRaw as OrderLineStatus)
 		: fallback.status;
 
+	const imageUrl = readNullableString(raw.image_url, fallback.image_url);
+
 	return {
 		clientKey,
 		id: readPositiveIntOrNull(raw.id),
@@ -126,12 +139,16 @@ function sanitizeLine(raw: unknown, index: number, usedKeys: Set<string>): Order
 		sku: readString(raw.sku, fallback.sku),
 		name: readString(raw.name, fallback.name),
 		warehouse: readString(raw.warehouse, fallback.warehouse) || fallback.warehouse,
+		buy_price: readNonNegativeNumberOrNull(raw.buy_price),
 		unit_price: readString(raw.unit_price, fallback.unit_price),
+		discount_type: raw.discount_type === 'amount' ? 'amount' : 'percent',
 		discount_percent: readString(raw.discount_percent, fallback.discount_percent),
+		discount_amount: readString(raw.discount_amount, fallback.discount_amount),
 		coupon_discount: readString(raw.coupon_discount, fallback.coupon_discount),
 		tax_free: readBoolean(raw.tax_free, fallback.tax_free),
 		line_note: readString(raw.line_note, fallback.line_note),
-		image_url: readNullableString(raw.image_url, fallback.image_url)
+		image_url: imageUrl,
+		from_catalog: readBoolean(raw.from_catalog, Boolean(imageUrl))
 	};
 }
 

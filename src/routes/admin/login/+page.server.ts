@@ -1,4 +1,5 @@
 import { fail, redirect } from '@sveltejs/kit';
+import { getPostLoginRedirect } from '#lib/auth/rbac.ts';
 import type { Actions, PageServerLoad } from './$types';
 
 function sanitizeRedirect(value: string | null): string {
@@ -38,7 +39,7 @@ export const actions: Actions = {
 			});
 		}
 
-		const { error } = await locals.supabase.auth.signInWithPassword({
+		const { data: signInData, error } = await locals.supabase.auth.signInWithPassword({
 			email,
 			password
 		});
@@ -54,6 +55,20 @@ export const actions: Actions = {
 			});
 		}
 
-		redirect(303, redirectTo);
+		let destination = redirectTo;
+		const signedInUserId = signInData.user?.id;
+		if (signedInUserId) {
+			const { data: roleRow, error: roleError } = await locals.supabase
+				.from('user_roles')
+				.select('role')
+				.eq('user_id', signedInUserId)
+				.maybeSingle();
+
+			if (!roleError) {
+				destination = getPostLoginRedirect(roleRow?.role ?? null, redirectTo);
+			}
+		}
+
+		redirect(303, destination);
 	}
 };

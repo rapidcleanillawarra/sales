@@ -77,11 +77,17 @@
 		>
 			{ROLE_LABELS.sales}
 		</span>
+	{:else if role === 'customer'}
+		<span
+			class="inline-flex items-center rounded-full bg-sky-50 px-2.5 py-0.5 text-xs font-medium whitespace-nowrap text-sky-700 ring-1 ring-sky-600/20 ring-inset"
+		>
+			{ROLE_LABELS.customer}
+		</span>
 	{:else}
 		<span
 			class="inline-flex items-center rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-medium whitespace-nowrap text-slate-600 ring-1 ring-slate-500/20 ring-inset"
 		>
-			No admin access
+			No role
 		</span>
 	{/if}
 {/snippet}
@@ -138,7 +144,8 @@
 		>
 			<option value="superadmin">Superadmin</option>
 			<option value="sales">Sales</option>
-			<option value="none">No admin access</option>
+			<option value="customer">Customer</option>
+			<option value="none">No role</option>
 		</select>
 		<button
 			type="submit"
@@ -225,11 +232,11 @@
 				</span>
 			</div>
 			<p class="mt-1 text-sm text-slate-600">
-				Create admin accounts, assign <code class="rounded bg-slate-200/70 px-1 py-0.5 text-xs"
+				Create user accounts, assign <code class="rounded bg-slate-200/70 px-1 py-0.5 text-xs"
 					>superadmin</code
-				>
-				or <code class="rounded bg-slate-200/70 px-1 py-0.5 text-xs">sales</code> roles, reset passwords,
-				and activate or deactivate access.
+				>, <code class="rounded bg-slate-200/70 px-1 py-0.5 text-xs">sales</code>, or
+				<code class="rounded bg-slate-200/70 px-1 py-0.5 text-xs">customer</code> roles, reset
+				passwords, and activate or deactivate access.
 			</p>
 		</div>
 

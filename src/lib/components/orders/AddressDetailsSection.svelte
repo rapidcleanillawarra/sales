@@ -232,31 +232,47 @@
 						<span>Customer Details</span>
 					</div>
 
-					<div class="grid items-center gap-1.5 sm:grid-cols-[132px_minmax(0,1fr)] sm:gap-3">
-						<label for="billing-first-name" class="text-xs font-semibold text-slate-700">
-							Name
+					<div class="grid items-start gap-1.5 sm:grid-cols-[132px_minmax(0,1fr)] sm:gap-3">
+						<label for="billing-first-name" class="text-xs font-semibold text-slate-700 sm:pt-2">
+							Name <span class="text-red-600">*</span>
 						</label>
 						<div class="grid grid-cols-2 gap-2.5">
-							<input
-								id="billing-first-name"
-								name="billing_first_name"
-								type="text"
-								maxlength={ORDER_FIELD_LIMITS.first_name}
-								bind:value={billingFirstName}
-								placeholder="First Name"
-								aria-label="Billing First Name"
-								class="block w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-green-700 focus:ring-2 focus:ring-green-600/15 focus:outline-none"
-							/>
-							<input
-								id="billing-last-name"
-								name="billing_last_name"
-								type="text"
-								maxlength={ORDER_FIELD_LIMITS.last_name}
-								bind:value={billingLastName}
-								placeholder="Last Name"
-								aria-label="Billing Last Name"
-								class="block w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-green-700 focus:ring-2 focus:ring-green-600/15 focus:outline-none"
-							/>
+							<div>
+								<input
+									id="billing-first-name"
+									name="billing_first_name"
+									type="text"
+									required
+									maxlength={ORDER_FIELD_LIMITS.first_name}
+									bind:value={billingFirstName}
+									placeholder="First Name"
+									aria-label="Billing First Name"
+									class="block w-full rounded-lg border bg-white px-3 py-1.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-green-700 focus:ring-2 focus:ring-green-600/15 focus:outline-none {fieldErrors.billing_first_name
+										? 'border-red-400'
+										: 'border-slate-300'}"
+								/>
+								{#if fieldErrors.billing_first_name}
+									<p class="mt-1 text-xs text-red-600">{fieldErrors.billing_first_name}</p>
+								{/if}
+							</div>
+							<div>
+								<input
+									id="billing-last-name"
+									name="billing_last_name"
+									type="text"
+									required
+									maxlength={ORDER_FIELD_LIMITS.last_name}
+									bind:value={billingLastName}
+									placeholder="Last Name"
+									aria-label="Billing Last Name"
+									class="block w-full rounded-lg border bg-white px-3 py-1.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-green-700 focus:ring-2 focus:ring-green-600/15 focus:outline-none {fieldErrors.billing_last_name
+										? 'border-red-400'
+										: 'border-slate-300'}"
+								/>
+								{#if fieldErrors.billing_last_name}
+									<p class="mt-1 text-xs text-red-600">{fieldErrors.billing_last_name}</p>
+								{/if}
+							</div>
 						</div>
 					</div>
 
@@ -404,21 +420,29 @@
 						<span>Contact &amp; Account</span>
 					</div>
 
-					<div class="grid items-center gap-1.5 sm:grid-cols-[132px_minmax(0,1fr)] sm:gap-3">
-						<label for="billing-phone" class="text-xs font-semibold text-slate-700">
-							Phone
+					<div class="grid items-start gap-1.5 sm:grid-cols-[132px_minmax(0,1fr)] sm:gap-3">
+						<label for="billing-phone" class="text-xs font-semibold text-slate-700 sm:pt-2">
+							Phone <span class="text-red-600">*</span>
 						</label>
-						<div class="grid grid-cols-1 gap-2 sm:grid-cols-[minmax(0,1fr)_76px_minmax(0,1fr)] sm:items-center sm:gap-2.5">
-							<input
-								id="billing-phone"
-								name="billing_phone"
-								type="tel"
-								maxlength={ORDER_FIELD_LIMITS.phone}
-								bind:value={billingPhone}
-								placeholder="Phone number"
-								class="block w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-green-700 focus:ring-2 focus:ring-green-600/15 focus:outline-none"
-							/>
-							<label for="billing-fax" class="text-xs font-semibold text-slate-700 sm:text-right">
+						<div class="grid grid-cols-1 gap-2 sm:grid-cols-[minmax(0,1fr)_76px_minmax(0,1fr)] sm:items-start sm:gap-2.5">
+							<div>
+								<input
+									id="billing-phone"
+									name="billing_phone"
+									type="tel"
+									required
+									maxlength={ORDER_FIELD_LIMITS.phone}
+									bind:value={billingPhone}
+									placeholder="Phone number"
+									class="block w-full rounded-lg border bg-white px-3 py-1.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-green-700 focus:ring-2 focus:ring-green-600/15 focus:outline-none {fieldErrors.billing_phone
+										? 'border-red-400'
+										: 'border-slate-300'}"
+								/>
+								{#if fieldErrors.billing_phone}
+									<p class="mt-1 text-xs text-red-600">{fieldErrors.billing_phone}</p>
+								{/if}
+							</div>
+							<label for="billing-fax" class="text-xs font-semibold text-slate-700 sm:pt-2 sm:text-right">
 								Fax
 							</label>
 							<input
@@ -435,7 +459,7 @@
 
 					<div class="grid items-start gap-1.5 sm:grid-cols-[132px_minmax(0,1fr)] sm:gap-3">
 						<label for="billing-email" class="text-xs font-semibold text-slate-700 sm:pt-2">
-							Email Address {#if creatingNewCustomer}<span class="text-red-600">*</span>{/if}
+							Email Address <span class="text-red-600">*</span>
 						</label>
 						<div>
 							<div class="relative">
@@ -464,7 +488,7 @@
 									id="billing-email"
 									name="billing_email"
 									type="email"
-									required={creatingNewCustomer}
+									required
 									maxlength={ORDER_FIELD_LIMITS.email}
 									bind:value={billingEmail}
 									placeholder="Email address"
@@ -604,31 +628,47 @@
 						<span>Recipient Details</span>
 					</div>
 
-					<div class="grid items-center gap-1.5 sm:grid-cols-[132px_minmax(0,1fr)] sm:gap-3">
-						<label for="shipping-first-name" class="text-xs font-semibold text-slate-700">
-							Name
+					<div class="grid items-start gap-1.5 sm:grid-cols-[132px_minmax(0,1fr)] sm:gap-3">
+						<label for="shipping-first-name" class="text-xs font-semibold text-slate-700 sm:pt-2">
+							Name <span class="text-red-600">*</span>
 						</label>
 						<div class="grid grid-cols-2 gap-2.5">
-							<input
-								id="shipping-first-name"
-								name="shipping_first_name"
-								type="text"
-								maxlength={ORDER_FIELD_LIMITS.first_name}
-								bind:value={shippingFirstName}
-								placeholder="First Name"
-								aria-label="Shipping First Name"
-								class="block w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-green-700 focus:ring-2 focus:ring-green-600/15 focus:outline-none"
-							/>
-							<input
-								id="shipping-last-name"
-								name="shipping_last_name"
-								type="text"
-								maxlength={ORDER_FIELD_LIMITS.last_name}
-								bind:value={shippingLastName}
-								placeholder="Last Name"
-								aria-label="Shipping Last Name"
-								class="block w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-green-700 focus:ring-2 focus:ring-green-600/15 focus:outline-none"
-							/>
+							<div>
+								<input
+									id="shipping-first-name"
+									name="shipping_first_name"
+									type="text"
+									required
+									maxlength={ORDER_FIELD_LIMITS.first_name}
+									bind:value={shippingFirstName}
+									placeholder="First Name"
+									aria-label="Shipping First Name"
+									class="block w-full rounded-lg border bg-white px-3 py-1.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-green-700 focus:ring-2 focus:ring-green-600/15 focus:outline-none {fieldErrors.shipping_first_name
+										? 'border-red-400'
+										: 'border-slate-300'}"
+								/>
+								{#if fieldErrors.shipping_first_name}
+									<p class="mt-1 text-xs text-red-600">{fieldErrors.shipping_first_name}</p>
+								{/if}
+							</div>
+							<div>
+								<input
+									id="shipping-last-name"
+									name="shipping_last_name"
+									type="text"
+									required
+									maxlength={ORDER_FIELD_LIMITS.last_name}
+									bind:value={shippingLastName}
+									placeholder="Last Name"
+									aria-label="Shipping Last Name"
+									class="block w-full rounded-lg border bg-white px-3 py-1.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-green-700 focus:ring-2 focus:ring-green-600/15 focus:outline-none {fieldErrors.shipping_last_name
+										? 'border-red-400'
+										: 'border-slate-300'}"
+								/>
+								{#if fieldErrors.shipping_last_name}
+									<p class="mt-1 text-xs text-red-600">{fieldErrors.shipping_last_name}</p>
+								{/if}
+							</div>
 						</div>
 					</div>
 
@@ -647,21 +687,29 @@
 						/>
 					</div>
 
-					<div class="grid items-center gap-1.5 sm:grid-cols-[132px_minmax(0,1fr)] sm:gap-3">
-						<label for="shipping-phone" class="text-xs font-semibold text-slate-700">
-							Phone
+					<div class="grid items-start gap-1.5 sm:grid-cols-[132px_minmax(0,1fr)] sm:gap-3">
+						<label for="shipping-phone" class="text-xs font-semibold text-slate-700 sm:pt-2">
+							Phone <span class="text-red-600">*</span>
 						</label>
-						<div class="grid grid-cols-1 gap-2 sm:grid-cols-[minmax(0,1fr)_76px_minmax(0,1fr)] sm:items-center sm:gap-2.5">
-							<input
-								id="shipping-phone"
-								name="shipping_phone"
-								type="tel"
-								maxlength={ORDER_FIELD_LIMITS.phone}
-								bind:value={shippingPhone}
-								placeholder="Phone number"
-								class="block w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-green-700 focus:ring-2 focus:ring-green-600/15 focus:outline-none"
-							/>
-							<label for="shipping-fax" class="text-xs font-semibold text-slate-700 sm:text-right">
+						<div class="grid grid-cols-1 gap-2 sm:grid-cols-[minmax(0,1fr)_76px_minmax(0,1fr)] sm:items-start sm:gap-2.5">
+							<div>
+								<input
+									id="shipping-phone"
+									name="shipping_phone"
+									type="tel"
+									required
+									maxlength={ORDER_FIELD_LIMITS.phone}
+									bind:value={shippingPhone}
+									placeholder="Phone number"
+									class="block w-full rounded-lg border bg-white px-3 py-1.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-green-700 focus:ring-2 focus:ring-green-600/15 focus:outline-none {fieldErrors.shipping_phone
+										? 'border-red-400'
+										: 'border-slate-300'}"
+								/>
+								{#if fieldErrors.shipping_phone}
+									<p class="mt-1 text-xs text-red-600">{fieldErrors.shipping_phone}</p>
+								{/if}
+							</div>
+							<label for="shipping-fax" class="text-xs font-semibold text-slate-700 sm:pt-2 sm:text-right">
 								Fax
 							</label>
 							<input

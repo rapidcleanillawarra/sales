@@ -37,5 +37,20 @@ export const variables = defineEnvVars({
 		public: false,
 		schema: (value) => value?.trim() ?? '',
 		description: 'Maropost Commerce Cloud (Neto) API key'
+	},
+	MS_ENTRA_TENANT_ID: {
+		public: false,
+		schema: (value) => value?.trim() ?? '',
+		description: 'Microsoft Entra ID directory (tenant) ID'
+	},
+	MS_ENTRA_CLIENT_ID: {
+		public: false,
+		schema: (value) => value?.trim() ?? '',
+		description: 'Microsoft Entra ID application (client) ID'
+	},
+	MS_ENTRA_CLIENT_SECRET: {
+		public: false,
+		schema: (value) => value?.trim() ?? '',
+		description: 'Microsoft Entra ID application client secret'
 	}
 });

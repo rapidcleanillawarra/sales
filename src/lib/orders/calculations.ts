@@ -1,9 +1,15 @@
-import { DEFAULT_TAX_RATE, type OrderTotalsSummary } from './constants.ts';
+import {
+	DEFAULT_TAX_RATE,
+	type OrderLineDiscountType,
+	type OrderTotalsSummary
+} from './constants.ts';
 
 export interface CalculableOrderLine {
 	qty: number | string;
 	unit_price: number | string;
+	discount_type?: OrderLineDiscountType;
 	discount_percent: number | string;
+	discount_amount?: number | string;
 	coupon_discount: number | string;
 	tax_free: boolean;
 }
@@ -12,10 +18,18 @@ export interface LineMetrics {
 	qty: number;
 	unitPrice: number;
 	discountPercent: number;
+	discountAmount: number;
 	couponDiscount: number;
 	gross: number;
 	appliedDiscount: number;
 	lineTotal: number;
+}
+
+export interface LineGrossProfitMetrics {
+	effectiveUnitPrice: number;
+	unitProfit: number | null;
+	lineProfit: number | null;
+	marginPercent: number | null;
 }
 
 export interface OrderTotalsOptions {
@@ -55,7 +69,9 @@ function clamp(value: number, min: number, max: number): number {
 export function calculateLineMetrics(line: CalculableOrderLine): LineMetrics {
 	const qty = Math.floor(toNonNegativeNumber(line.qty));
 	const unitPrice = toNonNegativeNumber(line.unit_price);
+	const discountType: OrderLineDiscountType = line.discount_type === 'amount' ? 'amount' : 'percent';
 	const discountPercent = clamp(toNonNegativeNumber(line.discount_percent), 0, 100);
+	const discountAmount = toNonNegativeNumber(line.discount_amount);
 	const couponDiscount = toNonNegativeNumber(line.coupon_discount);
 
 	if (qty <= 0 || unitPrice <= 0) {
@@ -63,6 +79,7 @@ export function calculateLineMetrics(line: CalculableOrderLine): LineMetrics {
 			qty,
 			unitPrice,
 			discountPercent,
+			discountAmount,
 			couponDiscount,
 			gross: 0,
 			appliedDiscount: 0,
@@ -71,18 +88,65 @@ export function calculateLineMetrics(line: CalculableOrderLine): LineMetrics {
 	}
 
 	const gross = qty * unitPrice;
-	const pctDiscount = gross * (discountPercent / 100);
-	const appliedDiscount = Math.min(gross, Math.max(0, pctDiscount + couponDiscount));
+	const primaryDiscount =
+		discountType === 'amount' ? discountAmount : gross * (discountPercent / 100);
+	const appliedDiscount = Math.min(gross, Math.max(0, primaryDiscount + couponDiscount));
 	const lineTotal = roundTo(Math.max(0, gross - appliedDiscount), 3);
 
 	return {
 		qty,
 		unitPrice,
 		discountPercent,
+		discountAmount,
 		couponDiscount,
 		gross,
 		appliedDiscount,
 		lineTotal
+	};
+}
+
+export function calculateLineGrossProfit(line: {
+	qty: number | string;
+	unit_price: number | string;
+	discount_type?: OrderLineDiscountType;
+	discount_percent: number | string;
+	discount_amount?: number | string;
+	buy_price: number | null | undefined;
+}): LineGrossProfitMetrics {
+	const qty = Math.floor(toNonNegativeNumber(line.qty));
+	const listPrice = toNonNegativeNumber(line.unit_price);
+	const discountType: OrderLineDiscountType = line.discount_type === 'amount' ? 'amount' : 'percent';
+	const discountPercent = clamp(toNonNegativeNumber(line.discount_percent), 0, 100);
+	const discountAmount = toNonNegativeNumber(line.discount_amount);
+	const effectiveUnitPrice =
+		discountType === 'amount'
+			? roundTo(Math.max(0, listPrice - discountAmount / (qty > 0 ? qty : 1)), 4)
+			: roundTo(listPrice * (1 - discountPercent / 100), 4);
+
+	if (
+		line.buy_price === null ||
+		line.buy_price === undefined ||
+		!Number.isFinite(line.buy_price) ||
+		line.buy_price < 0 ||
+		effectiveUnitPrice <= 0
+	) {
+		return {
+			effectiveUnitPrice,
+			unitProfit: null,
+			lineProfit: null,
+			marginPercent: null
+		};
+	}
+
+	const unitProfit = roundTo(effectiveUnitPrice - line.buy_price, 4);
+	const lineProfit = roundTo(unitProfit * qty, 2);
+	const marginPercent = roundTo(((effectiveUnitPrice - line.buy_price) / effectiveUnitPrice) * 100, 2);
+
+	return {
+		effectiveUnitPrice,
+		unitProfit,
+		lineProfit,
+		marginPercent
 	};
 }
 

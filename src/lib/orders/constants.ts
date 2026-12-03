@@ -86,6 +86,16 @@ export interface OrderLineDraft {
 	coupon_discount: string;
 	tax_free: boolean;
 	line_note: string;
+	image_url: string | null;
+}
+
+export interface ProductSearchOption {
+	id: number;
+	sku: string;
+	model: string;
+	default_price: number;
+	tax_free: boolean;
+	image_url: string | null;
 }
 
 export interface CustomerShippingAddressOption {
@@ -220,7 +230,8 @@ export function createEmptyOrderLine(clientKey?: string): OrderLineDraft {
 		discount_percent: '0.00',
 		coupon_discount: '0.00',
 		tax_free: false,
-		line_note: ''
+		line_note: '',
+		image_url: null
 	};
 }
 

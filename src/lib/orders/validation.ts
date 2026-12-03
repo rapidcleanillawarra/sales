@@ -37,6 +37,7 @@ export interface ValidatedOrderLine {
 	line_total: number;
 	tax_free: boolean;
 	line_note: string | null;
+	image_url: string | null;
 }
 
 export interface ValidatedOrderPayload {
@@ -289,7 +290,11 @@ export function parseAndValidateOrderForm(formData: FormData): OrderValidationRe
 								? '0.00'
 								: String(obj.coupon_discount).trim() || '0.00',
 						tax_free: Boolean(obj.tax_free),
-						line_note: typeof obj.line_note === 'string' ? obj.line_note.trim() : ''
+						line_note: typeof obj.line_note === 'string' ? obj.line_note.trim() : '',
+						image_url:
+							typeof obj.image_url === 'string' && obj.image_url.trim().length > 0
+								? obj.image_url.trim().slice(0, 500)
+								: null
 					};
 				});
 			}
@@ -691,7 +696,8 @@ export function parseAndValidateOrderForm(formData: FormData): OrderValidationRe
 			coupon_discount: roundTo(couponNum, 2),
 			line_total: lineMetrics.lineTotal,
 			tax_free: draft.tax_free,
-			line_note: nullIfEmpty(draft.line_note)
+			line_note: nullIfEmpty(draft.line_note),
+			image_url: draft.image_url
 		});
 	}
 

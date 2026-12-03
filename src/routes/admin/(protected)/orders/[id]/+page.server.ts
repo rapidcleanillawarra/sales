@@ -71,7 +71,8 @@ export const load: PageServerLoad = async ({ locals, params, url }) => {
 		discount_percent: String(Number(line.discount_percent ?? 0)),
 		coupon_discount: Number(line.coupon_discount ?? 0).toFixed(2),
 		tax_free: line.tax_free,
-		line_note: line.line_note ?? ''
+		line_note: line.line_note ?? '',
+		image_url: line.image_url ?? null
 	}));
 
 	const orderType: OrderType = ORDER_TYPE_OPTIONS.includes(order.order_type as OrderType)

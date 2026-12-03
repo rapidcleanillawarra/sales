@@ -60,6 +60,14 @@ export interface MaropostGetItemFilter {
 	[key: string]: unknown;
 }
 
+export interface MaropostItemImage {
+	Name?: string;
+	URL?: string;
+	ThumbURL?: string;
+	MediumThumbURL?: string;
+	Timestamp?: string;
+}
+
 export interface MaropostItem {
 	ID?: string;
 	InventoryID?: string;
@@ -71,11 +79,12 @@ export interface MaropostItem {
 	DefaultPrice?: string;
 	RRP?: string;
 	IsActive?: string;
+	TaxFreeItem?: string | boolean;
 	Approved?: string;
 	Visible?: string;
 	DateAdded?: string;
 	DateUpdated?: string;
-	Images?: unknown;
+	Images?: MaropostItemImage[] | MaropostItemImage;
 	WarehouseQuantity?: unknown;
 	[key: string]: unknown;
 }

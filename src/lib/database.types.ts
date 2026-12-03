@@ -196,6 +196,7 @@ export type Database = {
           created_at: string
           discount_percent: number
           id: number
+          image_url: string | null
           line_note: string | null
           line_total: number
           name: string
@@ -216,6 +217,7 @@ export type Database = {
           created_at?: string
           discount_percent?: number
           id?: never
+          image_url?: string | null
           line_note?: string | null
           line_total?: number
           name: string
@@ -235,6 +237,7 @@ export type Database = {
           created_at?: string
           discount_percent?: number
           id?: never
+          image_url?: string | null
           line_note?: string | null
           line_total?: number
           name?: string
@@ -450,6 +453,100 @@ export type Database = {
             columns: ["shipping_address_id"]
             isOneToOne: false
             referencedRelation: "customer_shipping_addresses"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      product_sync_runs: {
+        Row: {
+          error_message: string | null
+          finished_at: string | null
+          id: string
+          pages_fetched: number
+          products_deactivated: number
+          products_fetched: number
+          products_upserted: number
+          started_at: string
+          started_by: string | null
+          status: string
+        }
+        ComputedFields: never
+        Insert: {
+          error_message?: string | null
+          finished_at?: string | null
+          id?: string
+          pages_fetched?: number
+          products_deactivated?: number
+          products_fetched?: number
+          products_upserted?: number
+          started_at?: string
+          started_by?: string | null
+          status?: string
+        }
+        Update: {
+          error_message?: string | null
+          finished_at?: string | null
+          id?: string
+          pages_fetched?: number
+          products_deactivated?: number
+          products_fetched?: number
+          products_upserted?: number
+          started_at?: string
+          started_by?: string | null
+          status?: string
+        }
+        Relationships: []
+      }
+      products: {
+        Row: {
+          created_at: string
+          default_price: number
+          id: number
+          image_url: string | null
+          is_active: boolean
+          last_sync_id: string | null
+          maropost_inventory_id: string | null
+          model: string
+          sku: string
+          synced_at: string
+          tax_free: boolean
+          updated_at: string
+        }
+        ComputedFields: never
+        Insert: {
+          created_at?: string
+          default_price?: number
+          id?: never
+          image_url?: string | null
+          is_active?: boolean
+          last_sync_id?: string | null
+          maropost_inventory_id?: string | null
+          model?: string
+          sku: string
+          synced_at?: string
+          tax_free?: boolean
+          updated_at?: string
+        }
+        Update: {
+          created_at?: string
+          default_price?: number
+          id?: never
+          image_url?: string | null
+          is_active?: boolean
+          last_sync_id?: string | null
+          maropost_inventory_id?: string | null
+          model?: string
+          sku?: string
+          synced_at?: string
+          tax_free?: boolean
+          updated_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "products_last_sync_id_fkey"
+            columns: ["last_sync_id"]
+            isOneToOne: false
+            referencedRelation: "product_sync_runs"
             referencedColumns: ["id"]
           },
         ]

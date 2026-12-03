@@ -453,7 +453,8 @@ export async function createOrderWithLines(
 				coupon_discount: line.coupon_discount,
 				line_total: line.line_total,
 				tax_free: line.tax_free,
-				line_note: line.line_note
+				line_note: line.line_note,
+				image_url: line.image_url
 			}))
 		);
 
@@ -632,7 +633,8 @@ export async function updateOrderWithLines(
 				coupon_discount: line.coupon_discount,
 				line_total: line.line_total,
 				tax_free: line.tax_free,
-				line_note: line.line_note
+				line_note: line.line_note,
+				image_url: line.image_url
 			})
 			.eq('id', line.id)
 			.eq('order_id', orderId);
@@ -662,7 +664,8 @@ export async function updateOrderWithLines(
 				coupon_discount: line.coupon_discount,
 				line_total: line.line_total,
 				tax_free: line.tax_free,
-				line_note: line.line_note
+				line_note: line.line_note,
+				image_url: line.image_url
 			}))
 		);
 

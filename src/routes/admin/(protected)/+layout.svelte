@@ -7,14 +7,20 @@
 	let { data, children }: LayoutProps = $props();
 
 	let mobileMenuOpen = $state(false);
+	let productsMenuOverride = $state<boolean | null>(null);
 	let settingsMenuOverride = $state<boolean | null>(null);
 	const superadmin = $derived(isSuperAdmin(data.role));
 	const pathname = $derived(page.url.pathname);
+	const isProductsActive = $derived(pathname.startsWith('/admin/products'));
+	const productsMenuOpen = $derived(productsMenuOverride ?? isProductsActive);
 	const isSettingsActive = $derived(pathname.startsWith('/admin/settings'));
 	const settingsMenuOpen = $derived(settingsMenuOverride ?? isSettingsActive);
 
 	afterNavigate(() => {
 		mobileMenuOpen = false;
+		if (page.url.pathname.startsWith('/admin/products')) {
+			productsMenuOverride = null;
+		}
 		if (page.url.pathname.startsWith('/admin/settings')) {
 			settingsMenuOverride = null;
 		}
@@ -65,14 +71,51 @@
 	</a>
 
 	{#if superadmin}
-		<a
-			href="/admin/products"
-			class="flex items-center rounded-lg px-3 transition-colors {mobile ? 'min-h-11 py-2.5' : 'py-2'} {pathname.startsWith('/admin/products')
-				? 'bg-slate-100 text-slate-900'
-				: 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'}"
-		>
-			Products
-		</a>
+		<div>
+			<button
+				type="button"
+				aria-expanded={productsMenuOpen}
+				onclick={() => (productsMenuOverride = !productsMenuOpen)}
+				class="flex w-full items-center justify-between rounded-lg px-3 text-left transition-colors {mobile ? 'min-h-11 py-2.5' : 'py-2'} {isProductsActive
+					? 'bg-slate-100 text-slate-900'
+					: 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'}"
+			>
+				<span>Products</span>
+				<svg
+					class="h-4 w-4 shrink-0 transition-transform {productsMenuOpen ? 'rotate-180' : ''}"
+					viewBox="0 0 20 20"
+					fill="currentColor"
+					aria-hidden="true"
+				>
+					<path
+						fill-rule="evenodd"
+						d="M5.23 7.21a.75.75 0 011.06.02L10 11.168l3.71-3.938a.75.75 0 111.08 1.04l-4.25 4.5a.75.75 0 01-1.08 0l-4.25-4.5a.75.75 0 01.02-1.06z"
+						clip-rule="evenodd"
+					/>
+				</svg>
+			</button>
+
+			{#if productsMenuOpen}
+				<div class="mt-1 ml-3 space-y-1 border-l border-slate-200 pl-3">
+					<a
+						href="/admin/products"
+						class="flex items-center rounded-lg px-3 transition-colors {mobile ? 'min-h-11 py-2.5' : 'py-2'} {pathname === '/admin/products'
+							? 'bg-slate-100 text-slate-900'
+							: 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'}"
+					>
+						All Products
+					</a>
+					<a
+						href="/admin/products/fetch"
+						class="flex items-center rounded-lg px-3 transition-colors {mobile ? 'min-h-11 py-2.5' : 'py-2'} {pathname.startsWith('/admin/products/fetch')
+							? 'bg-slate-100 text-slate-900'
+							: 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'}"
+					>
+						Fetch Products
+					</a>
+				</div>
+			{/if}
+		</div>
 
 		<a
 			href="/admin/users"

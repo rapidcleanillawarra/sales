@@ -9,7 +9,8 @@
 		ORDER_FIELD_LIMITS,
 		createEmptyOrderLine,
 		formatCurrency,
-		type OrderLineDraft
+		type OrderLineDraft,
+		type ProductSearchOption
 	} from '#lib/orders/constants.ts';
 
 	interface Props {
@@ -30,6 +31,16 @@
 
 	let quickAddQuery = $state('');
 	let searchInputEl: HTMLInputElement | undefined = $state();
+	let searchContainerEl: HTMLDivElement | undefined = $state();
+
+	let searchResults = $state<ProductSearchOption[]>([]);
+	let searching = $state(false);
+	let dropdownOpen = $state(false);
+	let searchError = $state<string | null>(null);
+	let activeIndex = $state(-1);
+	let debounceTimer: ReturnType<typeof setTimeout> | undefined;
+	let requestSeq = 0;
+	let failedImageUrls = $state<Record<string, boolean>>({});
 
 	let importModalOpen = $state(false);
 	let importText = $state('');
@@ -41,10 +52,97 @@
 			!line.sku.trim() &&
 			!line.name.trim() &&
 			!line.line_note.trim() &&
+			!line.image_url &&
 			(line.bko.trim() === '' || Number(line.bko) === 0) &&
 			(line.unit_price.trim() === '' || Number(line.unit_price) === 0)
 		);
 	}
+
+	async function fetchProducts(query: string) {
+		const seq = ++requestSeq;
+		searching = true;
+		searchError = null;
+		try {
+			const res = await fetch(`/admin/orders/api/products?q=${encodeURIComponent(query)}`);
+			if (!res.ok) {
+				throw new Error('Failed to search products.');
+			}
+			const payload = (await res.json()) as { products?: ProductSearchOption[] };
+			if (seq !== requestSeq) return;
+			searchResults = payload.products ?? [];
+			dropdownOpen = true;
+			activeIndex = searchResults.length > 0 ? 0 : -1;
+		} catch (err) {
+			if (seq !== requestSeq) return;
+			searchError = err instanceof Error ? err.message : 'Unable to load products.';
+			searchResults = [];
+			dropdownOpen = true;
+			activeIndex = -1;
+		} finally {
+			if (seq === requestSeq) {
+				searching = false;
+			}
+		}
+	}
+
+	function selectProduct(product: ProductSearchOption) {
+		const populated = createEmptyOrderLine();
+		populated.sku = product.sku.slice(0, ORDER_FIELD_LIMITS.sku);
+		populated.name = (product.model || product.sku).slice(0, ORDER_FIELD_LIMITS.line_name);
+		populated.unit_price = Number(product.default_price ?? 0).toFixed(2);
+		populated.tax_free = Boolean(product.tax_free);
+		populated.image_url = product.image_url ?? null;
+		populated.qty = '1';
+
+		if (lines.length === 1 && isLineBlank(lines[0])) {
+			lines = [
+				{
+					...lines[0],
+					sku: populated.sku,
+					name: populated.name,
+					unit_price: populated.unit_price,
+					tax_free: populated.tax_free,
+					image_url: populated.image_url,
+					qty: '1'
+				}
+			];
+		} else {
+			lines = [...lines, populated];
+		}
+
+		quickAddQuery = '';
+		dropdownOpen = false;
+		activeIndex = -1;
+	}
+
+	function handleSearchInput(e: Event) {
+		const value = (e.currentTarget as HTMLInputElement).value;
+		quickAddQuery = value;
+		if (debounceTimer) clearTimeout(debounceTimer);
+		debounceTimer = setTimeout(() => {
+			void fetchProducts(value.trim());
+		}, 220);
+	}
+
+	function handleSearchFocus() {
+		if (!dropdownOpen && searchResults.length === 0) {
+			void fetchProducts(quickAddQuery.trim());
+		} else {
+			dropdownOpen = true;
+		}
+	}
+
+	function handleDocumentClick(e: MouseEvent) {
+		if (searchContainerEl && !searchContainerEl.contains(e.target as Node)) {
+			dropdownOpen = false;
+		}
+	}
+
+	$effect(() => {
+		return () => {
+			if (debounceTimer) clearTimeout(debounceTimer);
+		};
+	});
 
 	function handleQuickAdd() {
 		const trimmed = quickAddQuery.trim();
@@ -71,12 +169,42 @@
 		}
 
 		quickAddQuery = '';
+		dropdownOpen = false;
+		activeIndex = -1;
 	}
 
 	function handleSearchKeydown(e: KeyboardEvent) {
+		if (e.key === 'Escape') {
+			dropdownOpen = false;
+			activeIndex = -1;
+			return;
+		}
+
+		if (e.key === 'ArrowDown') {
+			e.preventDefault();
+			if (!dropdownOpen) {
+				void fetchProducts(quickAddQuery.trim());
+			} else if (searchResults.length > 0) {
+				activeIndex = (activeIndex + 1) % searchResults.length;
+			}
+			return;
+		}
+
+		if (e.key === 'ArrowUp') {
+			if (dropdownOpen && searchResults.length > 0) {
+				e.preventDefault();
+				activeIndex = (activeIndex - 1 + searchResults.length) % searchResults.length;
+			}
+			return;
+		}
+
 		if (e.key === 'Enter') {
 			e.preventDefault();
-			handleQuickAdd();
+			if (dropdownOpen && activeIndex >= 0 && searchResults[activeIndex]) {
+				selectProduct(searchResults[activeIndex]);
+			} else {
+				handleQuickAdd();
+			}
 		}
 	}
 
@@ -217,6 +345,8 @@
 	const linesIncGst = $derived(linesTotals.grandTotal);
 </script>
 
+<svelte:document onclick={handleDocumentClick} />
+
 <section
 	class="rounded-2xl border border-slate-200 bg-white shadow-xs"
 	data-mode={mode}
@@ -273,7 +403,7 @@
 	<div class="p-5 sm:p-6">
 		<!-- Search / Quick-add Toolbar -->
 		<div class="mb-4 flex flex-col gap-2.5 sm:flex-row sm:items-center">
-			<div class="relative flex-1">
+			<div bind:this={searchContainerEl} class="relative flex-1">
 				<span
 					class="pointer-events-none absolute inset-y-0 left-3.5 flex items-center text-slate-400"
 					aria-hidden="true"
@@ -285,12 +415,102 @@
 				<input
 					bind:this={searchInputEl}
 					type="text"
-					bind:value={quickAddQuery}
+					value={quickAddQuery}
+					oninput={handleSearchInput}
+					onfocus={handleSearchFocus}
 					onkeydown={handleSearchKeydown}
+					role="combobox"
+					aria-expanded={dropdownOpen}
+					aria-autocomplete="list"
+					aria-controls="order-product-search-listbox"
 					placeholder="Search or add product (SKU or product name)"
 					aria-label="Search or add product by SKU or product name"
-					class="block min-h-10 w-full rounded-xl border border-green-700/30 bg-white py-2 pr-3 pl-10 text-sm text-slate-900 placeholder:text-slate-400 focus:border-green-700 focus:ring-2 focus:ring-green-600/15 focus:outline-none"
+					class="block min-h-10 w-full rounded-xl border border-green-700/30 bg-white py-2 pr-9 pl-10 text-sm text-slate-900 placeholder:text-slate-400 focus:border-green-700 focus:ring-2 focus:ring-green-600/15 focus:outline-none"
 				/>
+				{#if searching}
+					<span
+						class="pointer-events-none absolute inset-y-0 right-3 flex items-center text-xs text-slate-400"
+						aria-hidden="true"
+					>
+						<svg class="h-4 w-4 animate-spin" viewBox="0 0 24 24" fill="none">
+							<circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="3"></circle>
+							<path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v3a5 5 0 00-5 5H4z"></path>
+						</svg>
+					</span>
+				{/if}
+
+				{#if dropdownOpen}
+					<div
+						id="order-product-search-listbox"
+						role="listbox"
+						class="absolute right-0 left-0 z-30 mt-1.5 max-h-80 overflow-y-auto rounded-xl border border-slate-200 bg-white shadow-lg"
+					>
+						{#if searchError}
+							<div class="px-4 py-3 text-xs text-red-600">{searchError}</div>
+						{:else if searching && searchResults.length === 0}
+							<div class="px-4 py-3 text-xs text-slate-500">Searching products...</div>
+						{:else if searchResults.length === 0}
+							<div class="px-4 py-3 text-xs text-slate-500">
+								No matching active products found. Press <span class="font-semibold">Add Line</span> to add a manual item.
+							</div>
+						{:else}
+							{#each searchResults as product, idx (product.id)}
+								<button
+									type="button"
+									role="option"
+									aria-selected={activeIndex === idx}
+									onmouseenter={() => (activeIndex = idx)}
+									onclick={() => selectProduct(product)}
+									class="flex w-full items-center gap-3 border-b border-slate-100 px-3.5 py-2.5 text-left transition-colors last:border-b-0 {activeIndex === idx
+										? 'bg-green-50'
+										: 'hover:bg-slate-50'}"
+								>
+									{#if product.image_url && !failedImageUrls[product.image_url]}
+										<img
+											src={product.image_url}
+											alt={product.model || product.sku}
+											onerror={() => {
+												if (product.image_url) failedImageUrls[product.image_url] = true;
+											}}
+											class="h-10 w-10 shrink-0 rounded-lg border border-slate-200 bg-white object-contain p-0.5"
+										/>
+									{:else}
+										<div
+											class="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-slate-50 text-slate-400"
+											aria-hidden="true"
+										>
+											<svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6">
+												<path
+													stroke-linecap="round"
+													stroke-linejoin="round"
+													d="M21 7.5l-9-5.25L3 7.5m18 0l-9 5.25m9-5.25v9l-9 5.25M3 7.5l9 5.25M3 7.5v9l9 5.25m0-9v9"
+												/>
+											</svg>
+										</div>
+									{/if}
+
+									<div class="min-w-0 flex-1">
+										<div class="flex flex-wrap items-center gap-2">
+											<span class="font-mono text-xs font-bold text-slate-900">{product.sku}</span>
+											{#if product.tax_free}
+												<span class="rounded bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800 ring-1 ring-amber-600/20 ring-inset">
+													Tax Free
+												</span>
+											{/if}
+										</div>
+										<p class="truncate text-sm font-medium text-slate-700">
+											{product.model || product.sku}
+										</p>
+									</div>
+
+									<span class="shrink-0 text-sm font-semibold tabular-nums text-slate-900">
+										{formatCurrency(product.default_price, 2)}
+									</span>
+								</button>
+							{/each}
+						{/if}
+					</div>
+				{/if}
 			</div>
 
 			<div class="flex items-center gap-2">
@@ -356,18 +576,30 @@
 							</td>
 
 							<td class="px-2 py-3 text-center">
-								<div
-									class="mx-auto flex h-10 w-10 items-center justify-center rounded-lg border border-slate-200 bg-slate-50 text-slate-400"
-									aria-hidden="true"
-								>
-									<svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6">
-										<path
-											stroke-linecap="round"
-											stroke-linejoin="round"
-											d="M21 7.5l-9-5.25L3 7.5m18 0l-9 5.25m9-5.25v9l-9 5.25M3 7.5l9 5.25M3 7.5v9l9 5.25m0-9v9"
-										/>
-									</svg>
-								</div>
+								{#if line.image_url && !failedImageUrls[line.image_url]}
+									<img
+										src={line.image_url}
+										alt={line.name || line.sku || 'Product image'}
+										loading="lazy"
+										onerror={() => {
+											if (line.image_url) failedImageUrls[line.image_url] = true;
+										}}
+										class="mx-auto h-10 w-10 rounded-lg border border-slate-200 bg-white object-contain p-0.5"
+									/>
+								{:else}
+									<div
+										class="mx-auto flex h-10 w-10 items-center justify-center rounded-lg border border-slate-200 bg-slate-50 text-slate-400"
+										aria-hidden="true"
+									>
+										<svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6">
+											<path
+												stroke-linecap="round"
+												stroke-linejoin="round"
+												d="M21 7.5l-9-5.25L3 7.5m18 0l-9 5.25m9-5.25v9l-9 5.25M3 7.5l9 5.25M3 7.5v9l9 5.25m0-9v9"
+											/>
+										</svg>
+									</div>
+								{/if}
 							</td>
 
 							<td class="px-2 py-3 text-center">
@@ -520,11 +752,23 @@
 							<span class="inline-flex h-6 min-w-6 items-center justify-center rounded-md bg-green-50 px-1.5 text-xs font-bold text-green-800">
 								#{idx + 1}
 							</span>
-							<div class="flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-400">
-								<svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
-									<path stroke-linecap="round" stroke-linejoin="round" d="M21 7.5l-9-5.25L3 7.5m18 0l-9 5.25m9-5.25v9l-9 5.25M3 7.5l9 5.25M3 7.5v9l9 5.25m0-9v9" />
-								</svg>
-							</div>
+							{#if line.image_url && !failedImageUrls[line.image_url]}
+								<img
+									src={line.image_url}
+									alt={line.name || line.sku || 'Product image'}
+									loading="lazy"
+									onerror={() => {
+										if (line.image_url) failedImageUrls[line.image_url] = true;
+									}}
+									class="h-8 w-8 rounded-lg border border-slate-200 bg-white object-contain p-0.5"
+								/>
+							{:else}
+								<div class="flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-400">
+									<svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+										<path stroke-linecap="round" stroke-linejoin="round" d="M21 7.5l-9-5.25L3 7.5m18 0l-9 5.25m9-5.25v9l-9 5.25M3 7.5l9 5.25M3 7.5v9l9 5.25m0-9v9" />
+									</svg>
+								</div>
+							{/if}
 						</div>
 						<div class="flex items-center gap-2">
 							<span class="text-sm font-bold tabular-nums text-slate-900">

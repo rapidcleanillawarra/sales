@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { navigating } from '$app/state';
 	import { formatCurrency } from '#lib/orders/constants.ts';
 	import type { PageProps } from './$types';
 
@@ -7,6 +8,7 @@
 
 	const totalPages = $derived(Math.max(1, Math.ceil(data.totalCount / data.pageSize)));
 	const hasActiveFilters = $derived(Boolean(data.filters.q || data.filters.status !== 'all'));
+	const isSearching = $derived(navigating.to?.url.pathname === '/admin/products');
 
 	function buildPageHref(targetPage: number): string {
 		const params = new URLSearchParams();
@@ -107,9 +109,18 @@
 		<div class="flex items-center gap-2">
 			<button
 				type="submit"
-				class="inline-flex min-h-10 flex-1 items-center justify-center rounded-lg bg-slate-900 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-slate-800 sm:flex-none"
+				disabled={isSearching}
+				class="inline-flex min-h-10 flex-1 items-center justify-center gap-2 rounded-lg bg-slate-900 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-70 sm:flex-none"
 			>
-				Search
+				{#if isSearching}
+					<svg class="h-4 w-4 animate-spin" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+						<circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="3"></circle>
+						<path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v3a5 5 0 00-5 5H4z"></path>
+					</svg>
+					<span>Searching...</span>
+				{:else}
+					<span>Search</span>
+				{/if}
 			</button>
 			{#if hasActiveFilters}
 				<a
@@ -121,6 +132,19 @@
 			{/if}
 		</div>
 	</form>
+
+	{#if isSearching}
+		<div
+			role="status"
+			class="flex items-center gap-2.5 rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm font-medium text-slate-700 shadow-xs"
+		>
+			<svg class="h-4 w-4 shrink-0 animate-spin text-slate-900" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+				<circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="3"></circle>
+				<path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v3a5 5 0 00-5 5H4z"></path>
+			</svg>
+			<span>Searching products...</span>
+		</div>
+	{/if}
 
 	{#if data.products.length === 0}
 		<div class="rounded-xl border border-slate-200 bg-white p-8 text-center shadow-xs">
@@ -143,7 +167,7 @@
 		</div>
 	{:else}
 		<!-- Mobile Card List -->
-		<div class="space-y-3 md:hidden">
+		<div class="space-y-3 md:hidden {isSearching ? 'pointer-events-none opacity-60 transition-opacity' : ''}">
 			{#each data.products as product (product.id)}
 				<div class="rounded-xl border border-slate-200 bg-white p-4 shadow-xs">
 					<div class="flex items-start gap-3">
@@ -202,7 +226,7 @@
 		</div>
 
 		<!-- Desktop Table -->
-		<div class="hidden overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xs md:block">
+		<div class="hidden overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xs md:block {isSearching ? 'pointer-events-none opacity-60 transition-opacity' : ''}">
 			<div class="overflow-x-auto">
 				<table class="min-w-full divide-y divide-slate-200 text-left text-sm">
 					<thead class="bg-slate-50 text-xs font-semibold tracking-wide text-slate-500 uppercase">

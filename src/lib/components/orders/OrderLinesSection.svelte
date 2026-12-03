@@ -61,6 +61,7 @@
 	async function fetchProducts(query: string) {
 		const seq = ++requestSeq;
 		searching = true;
+		dropdownOpen = true;
 		searchError = null;
 		try {
 			const res = await fetch(`/admin/orders/api/products?q=${encodeURIComponent(query)}`);
@@ -118,6 +119,9 @@
 	function handleSearchInput(e: Event) {
 		const value = (e.currentTarget as HTMLInputElement).value;
 		quickAddQuery = value;
+		searching = true;
+		dropdownOpen = true;
+		searchError = null;
 		if (debounceTimer) clearTimeout(debounceTimer);
 		debounceTimer = setTimeout(() => {
 			void fetchProducts(value.trim());
@@ -429,10 +433,11 @@
 				/>
 				{#if searching}
 					<span
-						class="pointer-events-none absolute inset-y-0 right-3 flex items-center text-xs text-slate-400"
-						aria-hidden="true"
+						role="status"
+						aria-label="Searching products"
+						class="pointer-events-none absolute inset-y-0 right-3 flex items-center text-green-700"
 					>
-						<svg class="h-4 w-4 animate-spin" viewBox="0 0 24 24" fill="none">
+						<svg class="h-4 w-4 animate-spin" viewBox="0 0 24 24" fill="none" aria-hidden="true">
 							<circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="3"></circle>
 							<path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v3a5 5 0 00-5 5H4z"></path>
 						</svg>
@@ -448,66 +453,86 @@
 						{#if searchError}
 							<div class="px-4 py-3 text-xs text-red-600">{searchError}</div>
 						{:else if searching && searchResults.length === 0}
-							<div class="px-4 py-3 text-xs text-slate-500">Searching products...</div>
+							<div role="status" class="flex items-center gap-2.5 px-4 py-3.5 text-xs font-medium text-slate-600">
+								<svg class="h-4 w-4 shrink-0 animate-spin text-green-700" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+									<circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="3"></circle>
+									<path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v3a5 5 0 00-5 5H4z"></path>
+								</svg>
+								<span>Searching products...</span>
+							</div>
 						{:else if searchResults.length === 0}
 							<div class="px-4 py-3 text-xs text-slate-500">
 								No matching active products found. Press <span class="font-semibold">Add Line</span> to add a manual item.
 							</div>
 						{:else}
-							{#each searchResults as product, idx (product.id)}
-								<button
-									type="button"
-									role="option"
-									aria-selected={activeIndex === idx}
-									onmouseenter={() => (activeIndex = idx)}
-									onclick={() => selectProduct(product)}
-									class="flex w-full items-center gap-3 border-b border-slate-100 px-3.5 py-2.5 text-left transition-colors last:border-b-0 {activeIndex === idx
-										? 'bg-green-50'
-										: 'hover:bg-slate-50'}"
+							{#if searching}
+								<div
+									role="status"
+									class="flex items-center gap-2 border-b border-green-100 bg-green-50/70 px-3.5 py-2 text-xs font-medium text-green-800"
 								>
-									{#if product.image_url && !failedImageUrls[product.image_url]}
-										<img
-											src={product.image_url}
-											alt={product.model || product.sku}
-											onerror={() => {
-												if (product.image_url) failedImageUrls[product.image_url] = true;
-											}}
-											class="h-10 w-10 shrink-0 rounded-lg border border-slate-200 bg-white object-contain p-0.5"
-										/>
-									{:else}
-										<div
-											class="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-slate-50 text-slate-400"
-											aria-hidden="true"
-										>
-											<svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6">
-												<path
-													stroke-linecap="round"
-													stroke-linejoin="round"
-													d="M21 7.5l-9-5.25L3 7.5m18 0l-9 5.25m9-5.25v9l-9 5.25M3 7.5l9 5.25M3 7.5v9l9 5.25m0-9v9"
-												/>
-											</svg>
-										</div>
-									{/if}
+									<svg class="h-3.5 w-3.5 shrink-0 animate-spin" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+										<circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="3"></circle>
+										<path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v3a5 5 0 00-5 5H4z"></path>
+									</svg>
+									<span>Searching products...</span>
+								</div>
+							{/if}
+							<div class={searching ? 'pointer-events-none opacity-50 transition-opacity' : ''}>
+								{#each searchResults as product, idx (product.id)}
+									<button
+										type="button"
+										role="option"
+										aria-selected={activeIndex === idx}
+										onmouseenter={() => (activeIndex = idx)}
+										onclick={() => selectProduct(product)}
+										class="flex w-full items-center gap-3 border-b border-slate-100 px-3.5 py-2.5 text-left transition-colors last:border-b-0 {activeIndex === idx
+											? 'bg-green-50'
+											: 'hover:bg-slate-50'}"
+									>
+										{#if product.image_url && !failedImageUrls[product.image_url]}
+											<img
+												src={product.image_url}
+												alt={product.model || product.sku}
+												onerror={() => {
+													if (product.image_url) failedImageUrls[product.image_url] = true;
+												}}
+												class="h-10 w-10 shrink-0 rounded-lg border border-slate-200 bg-white object-contain p-0.5"
+											/>
+										{:else}
+											<div
+												class="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-slate-50 text-slate-400"
+												aria-hidden="true"
+											>
+												<svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6">
+													<path
+														stroke-linecap="round"
+														stroke-linejoin="round"
+														d="M21 7.5l-9-5.25L3 7.5m18 0l-9 5.25m9-5.25v9l-9 5.25M3 7.5l9 5.25M3 7.5v9l9 5.25m0-9v9"
+													/>
+												</svg>
+											</div>
+										{/if}
 
-									<div class="min-w-0 flex-1">
-										<div class="flex flex-wrap items-center gap-2">
-											<span class="font-mono text-xs font-bold text-slate-900">{product.sku}</span>
-											{#if product.tax_free}
-												<span class="rounded bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800 ring-1 ring-amber-600/20 ring-inset">
-													Tax Free
-												</span>
-											{/if}
+										<div class="min-w-0 flex-1">
+											<div class="flex flex-wrap items-center gap-2">
+												<span class="font-mono text-xs font-bold text-slate-900">{product.sku}</span>
+												{#if product.tax_free}
+													<span class="rounded bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800 ring-1 ring-amber-600/20 ring-inset">
+														Tax Free
+													</span>
+												{/if}
+											</div>
+											<p class="truncate text-sm font-medium text-slate-700">
+												{product.model || product.sku}
+											</p>
 										</div>
-										<p class="truncate text-sm font-medium text-slate-700">
-											{product.model || product.sku}
-										</p>
-									</div>
 
-									<span class="shrink-0 text-sm font-semibold tabular-nums text-slate-900">
-										{formatCurrency(product.default_price, 2)}
-									</span>
-								</button>
-							{/each}
+										<span class="shrink-0 text-sm font-semibold tabular-nums text-slate-900">
+											{formatCurrency(product.default_price, 2)}
+										</span>
+									</button>
+								{/each}
+							</div>
 						{/if}
 					</div>
 				{/if}

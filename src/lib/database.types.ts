@@ -102,6 +102,11 @@ export type Database = {
           internal_note: string | null
           is_active: boolean
           last_name: string | null
+          maropost_customer_id: string | null
+          maropost_last_synced_at: string | null
+          maropost_linked: boolean
+          maropost_sync_error: string | null
+          maropost_sync_status: string
           middle_name: string | null
           phone: string | null
           secondary_emails: string | null
@@ -134,6 +139,11 @@ export type Database = {
           internal_note?: string | null
           is_active?: boolean
           last_name?: string | null
+          maropost_customer_id?: string | null
+          maropost_last_synced_at?: string | null
+          maropost_linked?: boolean
+          maropost_sync_error?: string | null
+          maropost_sync_status?: string
           middle_name?: string | null
           phone?: string | null
           secondary_emails?: string | null
@@ -165,6 +175,11 @@ export type Database = {
           internal_note?: string | null
           is_active?: boolean
           last_name?: string | null
+          maropost_customer_id?: string | null
+          maropost_last_synced_at?: string | null
+          maropost_linked?: boolean
+          maropost_sync_error?: string | null
+          maropost_sync_status?: string
           middle_name?: string | null
           phone?: string | null
           secondary_emails?: string | null

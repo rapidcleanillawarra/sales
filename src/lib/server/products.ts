@@ -411,3 +411,64 @@ export async function searchActiveProducts(
 
 	return mapped.slice(0, safeLimit);
 }
+
+export async function lookupActiveProductsBySkus(
+	supabase: SupabaseClient<Database>,
+	rawSkus: string[]
+): Promise<ProductSearchOption[]> {
+	const cleanedSkus: string[] = [];
+	const seenNormalized = new Set<string>();
+
+	for (const raw of rawSkus) {
+		const trimmed = typeof raw === 'string' ? raw.trim() : '';
+		if (!trimmed) continue;
+		const key = trimmed.toLowerCase();
+		if (seenNormalized.has(key)) continue;
+		seenNormalized.add(key);
+		cleanedSkus.push(trimmed);
+		if (cleanedSkus.length >= 500) break;
+	}
+
+	if (cleanedSkus.length === 0) {
+		return [];
+	}
+
+	const candidateSet = new Set<string>();
+	for (const sku of cleanedSkus) {
+		candidateSet.add(sku);
+		candidateSet.add(sku.toUpperCase());
+		candidateSet.add(sku.toLowerCase());
+	}
+
+	const candidates = [...candidateSet];
+	const byId = new Map<number, ProductSearchOption>();
+	const chunkSize = 200;
+
+	for (let i = 0; i < candidates.length; i += chunkSize) {
+		const chunk = candidates.slice(i, i + chunkSize);
+		const { data, error } = await supabase
+			.from('products')
+			.select('id, sku, model, default_price, tax_free, image_url')
+			.eq('is_active', true)
+			.in('sku', chunk);
+
+		if (error || !data) {
+			continue;
+		}
+
+		for (const row of data) {
+			if (!byId.has(row.id)) {
+				byId.set(row.id, {
+					id: row.id,
+					sku: row.sku,
+					model: row.model,
+					default_price: Number(row.default_price ?? 0),
+					tax_free: Boolean(row.tax_free),
+					image_url: row.image_url ?? null
+				});
+			}
+		}
+	}
+
+	return [...byId.values()];
+}

@@ -1,9 +1,13 @@
 import { fail } from '@sveltejs/kit';
+import type { MaropostSyncStatus } from '#lib/customers/constants.ts';
 import { requireAdmin } from '#lib/server/auth.ts';
+import { syncCustomerToMaropost } from '#lib/server/customer-maropost.ts';
 import { loadAccountManagers, sanitizeSearchQuery } from '#lib/server/customers.ts';
+import { getMaropostConfig } from '#lib/server/maropost.ts';
 import type { Actions, PageServerLoad } from './$types';
 
 const PAGE_SIZE = 25;
+const VALID_SYNC_FILTERS = new Set<MaropostSyncStatus>(['synced', 'failed', 'local_only', 'pending']);
 
 export interface CustomerListRow {
 	id: number;
@@ -16,6 +20,10 @@ export interface CustomerListRow {
 	user_group: string;
 	default_invoice_terms: string;
 	default_discount_percentage: number;
+	maropost_linked: boolean;
+	maropost_sync_status: MaropostSyncStatus;
+	maropost_sync_error: string | null;
+	maropost_last_synced_at: string | null;
 	created_at: string;
 	account_manager: {
 		id: string;
@@ -31,6 +39,8 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 	const q = url.searchParams.get('q')?.trim() ?? '';
 	const group = url.searchParams.get('group')?.trim() ?? '';
 	const manager = url.searchParams.get('manager')?.trim() ?? '';
+	const rawSync = url.searchParams.get('sync')?.trim() ?? '';
+	const sync = VALID_SYNC_FILTERS.has(rawSync as MaropostSyncStatus) ? rawSync : '';
 	const deleted = url.searchParams.get('deleted') === '1';
 
 	const rawPage = Number.parseInt(url.searchParams.get('page') ?? '1', 10);
@@ -52,6 +62,10 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 			user_group,
 			default_invoice_terms,
 			default_discount_percentage,
+			maropost_linked,
+			maropost_sync_status,
+			maropost_sync_error,
+			maropost_last_synced_at,
 			created_at,
 			account_manager:profiles!customers_account_manager_id_fkey(id, full_name, email)
 		`,
@@ -78,7 +92,12 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 		query = query.eq('account_manager_id', manager);
 	}
 
+	if (sync) {
+		query = query.eq('maropost_sync_status', sync);
+	}
+
 	const [customersRes, accountManagers] = await Promise.all([query, loadAccountManagers(supabase)]);
+	const isMaropostConfigured = getMaropostConfig().isConfigured;
 
 	if (customersRes.error) {
 		return {
@@ -86,9 +105,10 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 			totalCount: 0,
 			page,
 			pageSize: PAGE_SIZE,
-			filters: { q, group, manager },
+			filters: { q, group, manager, sync },
 			accountManagers,
 			deleted,
+			isMaropostConfigured,
 			loadError: customersRes.error.message
 		};
 	}
@@ -104,6 +124,10 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 		user_group: row.user_group,
 		default_invoice_terms: row.default_invoice_terms,
 		default_discount_percentage: Number(row.default_discount_percentage ?? 0),
+		maropost_linked: Boolean(row.maropost_linked),
+		maropost_sync_status: (row.maropost_sync_status ?? 'local_only') as MaropostSyncStatus,
+		maropost_sync_error: row.maropost_sync_error ?? null,
+		maropost_last_synced_at: row.maropost_last_synced_at ?? null,
 		created_at: row.created_at,
 		account_manager: Array.isArray(row.account_manager)
 			? (row.account_manager[0] ?? null)
@@ -115,14 +139,41 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 		totalCount: customersRes.count ?? customers.length,
 		page,
 		pageSize: PAGE_SIZE,
-		filters: { q, group, manager },
+		filters: { q, group, manager, sync },
 		accountManagers,
 		deleted,
+		isMaropostConfigured,
 		loadError: null
 	};
 };
 
 export const actions: Actions = {
+	retrySync: async ({ request, locals, url, fetch }) => {
+		await requireAdmin(locals, url);
+		const supabase = locals.supabase!;
+
+		const formData = await request.formData();
+		const customerIdRaw = String(formData.get('customerId') ?? '').trim();
+		const customerId = Number.parseInt(customerIdRaw, 10);
+
+		if (!Number.isInteger(customerId) || customerId <= 0) {
+			return fail(400, { error: 'Invalid customer ID.' });
+		}
+
+		const syncResult = await syncCustomerToMaropost({
+			supabase,
+			fetch,
+			customerId,
+			mode: 'retry'
+		});
+
+		if (!syncResult.ok) {
+			return fail(502, { error: syncResult.error });
+		}
+
+		return { retrySuccess: true, customerId };
+	},
+
 	delete: async ({ request, locals, url }) => {
 		await requireAdmin(locals, url);
 		const supabase = locals.supabase!;

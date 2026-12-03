@@ -23,6 +23,8 @@
 		action?: string;
 		initialValues: CustomerFormValues;
 		hasPassword?: boolean;
+		usernameLocked?: boolean;
+		usernameMaxLength?: number;
 		accountManagers: AccountManagerOption[];
 		fieldErrors?: Record<string, string>;
 		formError?: string | null;
@@ -34,6 +36,8 @@
 		action,
 		initialValues,
 		hasPassword = false,
+		usernameLocked = false,
+		usernameMaxLength = CUSTOMER_FIELD_LIMITS.username,
 		accountManagers,
 		fieldErrors = {},
 		formError = null,
@@ -258,29 +262,42 @@
 						<label for="customer-username" class="block text-sm font-medium text-slate-700">
 							Username <span class="text-red-600">*</span>
 						</label>
-						<button
-							type="button"
-							onclick={handleGenerateUsername}
-							class="text-xs font-medium text-indigo-600 transition-colors hover:text-indigo-800"
-						>
-							Generate random
-						</button>
+						{#if usernameLocked}
+							<span class="inline-flex items-center rounded-full bg-indigo-50 px-2 py-0.5 text-[11px] font-medium text-indigo-700 ring-1 ring-indigo-600/20 ring-inset">
+								Locked — synced with Maropost
+							</span>
+						{:else}
+							<button
+								type="button"
+								onclick={handleGenerateUsername}
+								class="text-xs font-medium text-indigo-600 transition-colors hover:text-indigo-800"
+							>
+								Generate random
+							</button>
+						{/if}
 					</div>
 					<input
 						id="customer-username"
 						name="username"
 						type="text"
 						required
-						maxlength={CUSTOMER_FIELD_LIMITS.username}
+						readonly={usernameLocked}
+						maxlength={usernameMaxLength}
 						bind:value={username}
 						autocomplete="off"
-						class="mt-1.5 block w-full rounded-lg border bg-white px-3 py-2 text-sm text-slate-900 focus:border-slate-900 focus:ring-2 focus:ring-slate-900/10 focus:outline-none {fieldErrors.username
+						class="mt-1.5 block w-full rounded-lg border px-3 py-2 text-sm focus:border-slate-900 focus:ring-2 focus:ring-slate-900/10 focus:outline-none {usernameLocked
+							? 'cursor-not-allowed bg-slate-50 text-slate-600'
+							: 'bg-white text-slate-900'} {fieldErrors.username
 							? 'border-red-400'
 							: 'border-slate-300'}"
 					/>
 					<div class="mt-1 flex items-center justify-between gap-2">
 						<p class="text-xs text-slate-500">
-							{formatRemaining(CUSTOMER_FIELD_LIMITS.username, username)}
+							{#if usernameLocked}
+								Maropost uses Username as the permanent customer identifier.
+							{:else}
+								{formatRemaining(usernameMaxLength, username)}
+							{/if}
 						</p>
 						{#if fieldErrors.username}
 							<p class="text-xs text-red-600">{fieldErrors.username}</p>

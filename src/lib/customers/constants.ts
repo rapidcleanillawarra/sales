@@ -2,7 +2,7 @@ import type { AppRole } from '#lib/auth/rbac.ts';
 
 export const CUSTOMER_FIELD_LIMITS = {
 	username: 50,
-	password: 150,
+	password: 100,
 	company: 50,
 	first_name: 30,
 	middle_name: 30,
@@ -54,6 +54,72 @@ export const COUNTRY_OPTIONS = [
 	'Canada',
 	'Singapore'
 ] as const;
+
+export const MAROPOST_USERNAME_MAX_LENGTH = 25;
+export const MAROPOST_EMAIL_MAX_LENGTH = 50;
+
+export type MaropostSyncStatus = 'local_only' | 'pending' | 'synced' | 'failed';
+
+export const MAROPOST_SYNC_STATUS_LABELS: Record<MaropostSyncStatus, string> = {
+	local_only: 'Local Only',
+	pending: 'Pending',
+	synced: 'Synced',
+	failed: 'Sync Failed'
+};
+
+export const COUNTRY_TO_ISO2: Record<string, string> = {
+	Australia: 'AU',
+	'New Zealand': 'NZ',
+	'United States': 'US',
+	'United Kingdom': 'GB',
+	Canada: 'CA',
+	Singapore: 'SG'
+};
+
+const ISO2_TO_COUNTRY: Record<string, string> = {
+	AU: 'Australia',
+	NZ: 'New Zealand',
+	US: 'United States',
+	GB: 'United Kingdom',
+	UK: 'United Kingdom',
+	CA: 'Canada',
+	SG: 'Singapore'
+};
+
+export function countryNameToIso2(raw: string | null | undefined): string {
+	const trimmed = typeof raw === 'string' ? raw.trim() : '';
+	if (!trimmed) return 'AU';
+
+	for (const [name, code] of Object.entries(COUNTRY_TO_ISO2)) {
+		if (name.toLowerCase() === trimmed.toLowerCase()) {
+			return code;
+		}
+	}
+
+	if (/^[A-Za-z]{2}$/.test(trimmed)) {
+		return trimmed.toUpperCase();
+	}
+
+	return '';
+}
+
+export function iso2ToCountryName(raw: string | null | undefined): string {
+	const trimmed = typeof raw === 'string' ? raw.trim() : '';
+	if (!trimmed) return 'Australia';
+
+	const upper = trimmed.toUpperCase();
+	if (ISO2_TO_COUNTRY[upper]) {
+		return ISO2_TO_COUNTRY[upper];
+	}
+
+	for (const name of Object.keys(COUNTRY_TO_ISO2)) {
+		if (name.toLowerCase() === trimmed.toLowerCase()) {
+			return name;
+		}
+	}
+
+	return trimmed;
+}
 
 export const AU_STATE_OPTIONS = ['NSW', 'VIC', 'QLD', 'WA', 'SA', 'TAS', 'ACT', 'NT'] as const;
 

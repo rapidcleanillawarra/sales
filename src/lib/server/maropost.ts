@@ -93,6 +93,101 @@ export interface MaropostGetItemResponse extends MaropostBaseResponse {
 	Item: MaropostItem[];
 }
 
+export interface MaropostGetCustomerFilter {
+	Username?: string | string[];
+	Type?: 'Prospect' | 'Customer' | Array<'Prospect' | 'Customer'>;
+	Active?: boolean | boolean[];
+	Email?: string | string[];
+	Company?: string | string[];
+	OnCreditHold?: boolean | boolean[];
+	NewsletterSubscriber?: boolean | boolean[];
+	UserGroup?: string | string[];
+	BillState?: string | string[];
+	DateAddedFrom?: string;
+	DateAddedTo?: string;
+	DateUpdatedFrom?: string;
+	DateUpdatedTo?: string;
+	Page?: number;
+	Limit?: number;
+	OutputSelector?: string[];
+	[key: string]: unknown;
+}
+
+export interface MaropostBillingAddress {
+	BillFirstName?: string;
+	BillLastName?: string;
+	BillCompany?: string;
+	BillStreetLine1?: string;
+	BillStreetLine2?: string;
+	BillCity?: string;
+	BillState?: string;
+	BillPostCode?: string;
+	BillCountry?: string;
+	BillPhone?: string;
+	BillFax?: string;
+}
+
+export interface MaropostShippingAddress {
+	ShipTitle?: string;
+	ShipFirstName?: string;
+	ShipLastName?: string;
+	ShipCompany?: string;
+	ShipStreetLine1?: string;
+	ShipStreetLine2?: string;
+	ShipCity?: string;
+	ShipState?: string;
+	ShipPostCode?: string;
+	ShipCountry?: string;
+	ShipPhone?: string;
+	ShipFax?: string;
+}
+
+export interface MaropostCustomerRecord {
+	ID?: string | number;
+	Username?: string;
+	Type?: string;
+	EmailAddress?: string;
+	SecondaryEmailAddress?: string;
+	DefaultDiscounts?: string | number;
+	DefaultDocumentTemplate?: string;
+	InternalNotes?: string;
+	ABN?: string;
+	DefaultInvoiceTerms?: string;
+	Active?: string | boolean;
+	UserGroup?: string;
+	BillingAddress?: MaropostBillingAddress | MaropostBillingAddress[];
+	ShippingAddress?: MaropostShippingAddress | MaropostShippingAddress[];
+	DateAdded?: string;
+	DateUpdated?: string;
+	[key: string]: unknown;
+}
+
+export interface MaropostCustomerMutationInput {
+	Username: string;
+	Type?: 'Customer' | 'Prospect';
+	Password?: string;
+	EmailAddress?: string;
+	SecondaryEmailAddress?: string;
+	DefaultDiscounts?: string | number;
+	DefaultDocumentTemplate?: string;
+	InternalNotes?: string;
+	ABN?: string;
+	DefaultInvoiceTerms?: string;
+	Active?: boolean;
+	UserGroup?: string;
+	BillingAddress?: MaropostBillingAddress;
+	ShippingAddress?: MaropostShippingAddress;
+}
+
+export interface MaropostGetCustomerResponse extends MaropostBaseResponse {
+	Customer: MaropostCustomerRecord[];
+}
+
+export interface MaropostCustomerMutationResponse extends MaropostBaseResponse {
+	Customer: Array<{ Username?: string }>;
+	Warnings: MaropostMessageEntry[];
+}
+
 export class MaropostApiError extends Error {
 	readonly action: string;
 	readonly status?: number;
@@ -175,6 +270,20 @@ export function extractMaropostErrors(
 	for (const group of toArray(messages)) {
 		for (const err of toArray(group.Error)) {
 			entries.push(err);
+		}
+	}
+
+	return entries;
+}
+
+export function extractMaropostWarnings(
+	messages?: MaropostMessages | MaropostMessages[]
+): MaropostMessageEntry[] {
+	const entries: MaropostMessageEntry[] = [];
+
+	for (const group of toArray(messages)) {
+		for (const warning of toArray(group.Warning)) {
+			entries.push(warning);
 		}
 	}
 
@@ -303,4 +412,61 @@ export async function getMaropostItems(
 		...response,
 		Item: toArray(response.Item)
 	};
+}
+
+export async function getMaropostCustomers(
+	filter: MaropostGetCustomerFilter,
+	options: MaropostRequestOptions = {}
+): Promise<MaropostGetCustomerResponse> {
+	const response = await maropostRequest<
+		MaropostBaseResponse & { Customer?: MaropostCustomerRecord | MaropostCustomerRecord[] }
+	>('GetCustomer', { Filter: filter }, options);
+
+	return {
+		...response,
+		Customer: toArray(response.Customer)
+	};
+}
+
+async function mutateMaropostCustomer(
+	action: 'AddCustomer' | 'UpdateCustomer',
+	customer: MaropostCustomerMutationInput | MaropostCustomerMutationInput[],
+	options: MaropostRequestOptions = {}
+): Promise<MaropostCustomerMutationResponse> {
+	const response = await maropostRequest<
+		MaropostBaseResponse & {
+			Customer?: Array<{ Username?: string }> | { Username?: string };
+		}
+	>(action, { Customer: toArray(customer) }, options);
+
+	const customers = toArray(response.Customer);
+	const warnings = extractMaropostWarnings(response.Messages);
+
+	if (customers.length === 0 && (response.Ack === 'Warning' || warnings.length > 0)) {
+		throw new MaropostApiError(formatMaropostErrorMessage(action, warnings), {
+			action,
+			ack: response.Ack,
+			details: warnings
+		});
+	}
+
+	return {
+		...response,
+		Customer: customers,
+		Warnings: warnings
+	};
+}
+
+export async function addMaropostCustomer(
+	customer: MaropostCustomerMutationInput | MaropostCustomerMutationInput[],
+	options: MaropostRequestOptions = {}
+): Promise<MaropostCustomerMutationResponse> {
+	return mutateMaropostCustomer('AddCustomer', customer, options);
+}
+
+export async function updateMaropostCustomer(
+	customer: MaropostCustomerMutationInput | MaropostCustomerMutationInput[],
+	options: MaropostRequestOptions = {}
+): Promise<MaropostCustomerMutationResponse> {
+	return mutateMaropostCustomer('UpdateCustomer', customer, options);
 }

@@ -13,6 +13,7 @@ declare global {
 				session: Session | null;
 				user: User | null;
 				role: AppRole | null;
+				deactivated?: boolean;
 			}>;
 		}
 		// interface PageData {}

@@ -2,6 +2,7 @@
 	import { enhance } from '$app/forms';
 	import OrderForm from '#lib/components/orders/OrderForm.svelte';
 	import type { OrderFormValues } from '#lib/orders/constants.ts';
+	import { buildOrderDraftStorageKey, clearOrderDraft } from '#lib/orders/draft-storage.ts';
 	import type { PageProps } from './$types';
 
 	let { data, form }: PageProps = $props();
@@ -21,6 +22,12 @@
 			? (form.fieldErrors as Record<string, string>)
 			: {}
 	);
+
+	$effect(() => {
+		if (data.created) {
+			clearOrderDraft(buildOrderDraftStorageKey(data.user?.id));
+		}
+	});
 </script>
 
 <svelte:head>

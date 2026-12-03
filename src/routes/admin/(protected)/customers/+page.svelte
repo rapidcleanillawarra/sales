@@ -1,8 +1,12 @@
 <script lang="ts">
 	import { enhance } from '$app/forms';
+	import { invalidateAll } from '$app/navigation';
+	import MaropostCustomerLookupModal from '#lib/components/customers/MaropostCustomerLookupModal.svelte';
 	import {
+		MAROPOST_SYNC_STATUS_LABELS,
 		USER_GROUP_OPTIONS,
-		formatCustomerDisplayName
+		formatCustomerDisplayName,
+		type MaropostSyncStatus
 	} from '#lib/customers/constants.ts';
 	import type { PageProps } from './$types';
 
@@ -12,10 +16,17 @@
 
 	let customerPendingDelete = $state<CustomerRow | null>(null);
 	let deleting = $state(false);
+	let retryingCustomerId = $state<number | null>(null);
+	let lookupModalOpen = $state(false);
+	let importedNotice = $state<{
+		customerId: number;
+		mode: 'imported' | 'refreshed';
+		username: string;
+	} | null>(null);
 
 	const totalPages = $derived(Math.max(1, Math.ceil(data.totalCount / data.pageSize)));
 	const hasActiveFilters = $derived(
-		Boolean(data.filters.q || data.filters.group || data.filters.manager)
+		Boolean(data.filters.q || data.filters.group || data.filters.manager || data.filters.sync)
 	);
 
 	function buildPageHref(targetPage: number): string {
@@ -23,6 +34,7 @@
 		if (data.filters.q) params.set('q', data.filters.q);
 		if (data.filters.group) params.set('group', data.filters.group);
 		if (data.filters.manager) params.set('manager', data.filters.manager);
+		if (data.filters.sync) params.set('sync', data.filters.sync);
 		if (targetPage > 1) params.set('page', String(targetPage));
 		const qs = params.toString();
 		return qs ? `/admin/customers?${qs}` : '/admin/customers';
@@ -33,6 +45,28 @@
 		return (
 			customer.account_manager.full_name?.trim() || customer.account_manager.email
 		);
+	}
+
+	function syncBadgeClass(status: MaropostSyncStatus): string {
+		switch (status) {
+			case 'synced':
+				return 'bg-emerald-50 text-emerald-700 ring-emerald-600/20';
+			case 'failed':
+				return 'bg-red-50 text-red-700 ring-red-600/20';
+			case 'pending':
+				return 'bg-amber-50 text-amber-800 ring-amber-600/20';
+			default:
+				return 'bg-slate-100 text-slate-600 ring-slate-500/20';
+		}
+	}
+
+	async function handleMaropostImported(result: {
+		customerId: number;
+		mode: 'imported' | 'refreshed';
+		username: string;
+	}) {
+		importedNotice = result;
+		await invalidateAll();
 	}
 </script>
 
@@ -62,15 +96,28 @@
 			</p>
 		</div>
 
-		<a
-			href="/admin/customers/new"
-			class="inline-flex min-h-11 items-center gap-1.5 rounded-lg bg-slate-900 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-slate-800 sm:min-h-10"
-		>
-			<svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true">
-				<path stroke-linecap="round" stroke-linejoin="round" d="M12 5v14M5 12h14" />
-			</svg>
-			<span>Add Customer</span>
-		</a>
+		<div class="flex flex-wrap items-center gap-2">
+			<button
+				type="button"
+				onclick={() => (lookupModalOpen = true)}
+				class="inline-flex min-h-11 items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-700 transition-colors hover:bg-slate-50 sm:min-h-10"
+			>
+				<svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+					<path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-4.35-4.35M17 11a6 6 0 11-12 0 6 6 0 0112 0z" />
+				</svg>
+				<span>Fetch from Maropost</span>
+			</button>
+
+			<a
+				href="/admin/customers/new"
+				class="inline-flex min-h-11 items-center gap-1.5 rounded-lg bg-slate-900 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-slate-800 sm:min-h-10"
+			>
+				<svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true">
+					<path stroke-linecap="round" stroke-linejoin="round" d="M12 5v14M5 12h14" />
+				</svg>
+				<span>Add Customer</span>
+			</a>
+		</div>
 	</div>
 
 	{#if data.loadError}
@@ -79,11 +126,39 @@
 		</div>
 	{/if}
 
-	{#if form?.error}
+	{#if importedNotice}
+		<div class="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-900" role="status">
+			<p>
+				Customer <code class="rounded bg-emerald-100 px-1 py-0.5 text-xs">@{importedNotice.username}</code>{' '}
+				{importedNotice.mode === 'imported' ? 'imported from' : 'refreshed from'} Maropost.
+			</p>
+			<div class="flex items-center gap-3">
+				<a
+					href={`/admin/customers/${importedNotice.customerId}`}
+					class="font-semibold underline hover:text-emerald-700"
+				>
+					Open Customer
+				</a>
+				<button
+					type="button"
+					onclick={() => (importedNotice = null)}
+					class="text-xs font-medium text-emerald-700 hover:text-emerald-900"
+				>
+					Dismiss
+				</button>
+			</div>
+		</div>
+	{/if}
+
+	{#if form && 'error' in form && form.error}
 		<div class="rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-700" role="alert">
 			{form.error}
 		</div>
-	{:else if form?.deleted || data.deleted}
+	{:else if form && 'retrySuccess' in form && form.retrySuccess}
+		<div class="rounded-lg border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-800" role="status">
+			Customer synced to Maropost successfully.
+		</div>
+	{:else if (form && 'deleted' in form && form.deleted) || data.deleted}
 		<div class="rounded-lg border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-800" role="status">
 			Customer deleted successfully.
 		</div>
@@ -96,7 +171,7 @@
 		class="rounded-xl border border-slate-200 bg-white p-4 shadow-xs"
 	>
 		<div class="grid gap-3 md:grid-cols-12">
-			<div class="md:col-span-5">
+			<div class="md:col-span-4">
 				<label for="customer-search" class="sr-only">Search customers</label>
 				<input
 					id="customer-search"
@@ -108,7 +183,7 @@
 				/>
 			</div>
 
-			<div class="md:col-span-3">
+			<div class="md:col-span-2">
 				<label for="filter-group" class="sr-only">Filter by User Group</label>
 				<select
 					id="filter-group"
@@ -138,6 +213,21 @@
 							{manager.full_name?.trim() || manager.email}
 						</option>
 					{/each}
+				</select>
+			</div>
+
+			<div class="md:col-span-2">
+				<label for="filter-sync" class="sr-only">Filter by Maropost Sync</label>
+				<select
+					id="filter-sync"
+					name="sync"
+					value={data.filters.sync}
+					class="block min-h-10 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-slate-900 focus:ring-2 focus:ring-slate-900/10 focus:outline-none"
+				>
+					<option value="">All Sync Statuses</option>
+					<option value="synced">Synced</option>
+					<option value="failed">Sync Failed</option>
+					<option value="local_only">Local Only</option>
 				</select>
 			</div>
 
@@ -197,6 +287,36 @@
 								· {customer.default_discount_percentage.toFixed(2)}% discount
 							{/if}
 						</p>
+						<div class="flex flex-wrap items-center gap-2 pt-1">
+							<span
+								title={customer.maropost_sync_error ?? ''}
+								class="inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-medium ring-1 ring-inset {syncBadgeClass(customer.maropost_sync_status)}"
+							>
+								Maropost: {MAROPOST_SYNC_STATUS_LABELS[customer.maropost_sync_status]}
+							</span>
+							{#if customer.maropost_sync_status === 'failed'}
+								<form
+									method="POST"
+									action="?/retrySync"
+									use:enhance={() => {
+										retryingCustomerId = customer.id;
+										return async ({ update }) => {
+											retryingCustomerId = null;
+											await update();
+										};
+									}}
+								>
+									<input type="hidden" name="customerId" value={customer.id} />
+									<button
+										type="submit"
+										disabled={retryingCustomerId === customer.id}
+										class="rounded-md border border-red-200 bg-white px-2 py-0.5 text-[11px] font-semibold text-red-700 hover:bg-red-50 disabled:opacity-60"
+									>
+										{retryingCustomerId === customer.id ? 'Retrying...' : 'Retry Sync'}
+									</button>
+								</form>
+							{/if}
+						</div>
 					</div>
 
 					<div class="mt-3 flex items-center gap-2 border-t border-slate-100 pt-3">
@@ -230,13 +350,14 @@
 						<th class="px-6 py-3.5">User Group</th>
 						<th class="px-6 py-3.5">Account Manager</th>
 						<th class="px-6 py-3.5">Terms &amp; Discount</th>
+						<th class="px-6 py-3.5">Maropost</th>
 						<th class="px-6 py-3.5 text-right">Actions</th>
 					</tr>
 				</thead>
 				<tbody class="divide-y divide-slate-200">
 					{#if data.customers.length === 0}
 						<tr>
-							<td colspan="6" class="px-6 py-10 text-center text-slate-500">
+							<td colspan="7" class="px-6 py-10 text-center text-slate-500">
 								{hasActiveFilters
 									? 'No customers match your filters.'
 									: 'No customers yet. Add your first customer to get started.'}
@@ -282,6 +403,38 @@
 											{customer.default_discount_percentage.toFixed(2)}% discount
 										</div>
 									{/if}
+								</td>
+								<td class="px-6 py-4 whitespace-nowrap">
+									<div class="flex items-center gap-2">
+										<span
+											title={customer.maropost_sync_error ?? ''}
+											class="inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-medium ring-1 ring-inset {syncBadgeClass(customer.maropost_sync_status)}"
+										>
+											{MAROPOST_SYNC_STATUS_LABELS[customer.maropost_sync_status]}
+										</span>
+										{#if customer.maropost_sync_status === 'failed'}
+											<form
+												method="POST"
+												action="?/retrySync"
+												use:enhance={() => {
+													retryingCustomerId = customer.id;
+													return async ({ update }) => {
+														retryingCustomerId = null;
+														await update();
+													};
+												}}
+											>
+												<input type="hidden" name="customerId" value={customer.id} />
+												<button
+													type="submit"
+													disabled={retryingCustomerId === customer.id}
+													class="rounded-md border border-red-200 bg-white px-2 py-1 text-xs font-semibold text-red-700 transition-colors hover:bg-red-50 disabled:opacity-60"
+												>
+													{retryingCustomerId === customer.id ? 'Retrying...' : 'Retry'}
+												</button>
+											</form>
+										{/if}
+									</div>
 								</td>
 								<td class="px-6 py-4 text-right whitespace-nowrap">
 									<div class="inline-flex items-center gap-2">
@@ -406,3 +559,10 @@
 		</div>
 	</div>
 {/if}
+
+<MaropostCustomerLookupModal
+	open={lookupModalOpen}
+	isMaropostConfigured={data.isMaropostConfigured}
+	onClose={() => (lookupModalOpen = false)}
+	onImported={handleMaropostImported}
+/>

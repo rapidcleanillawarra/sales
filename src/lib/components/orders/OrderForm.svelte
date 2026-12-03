@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { enhance } from '$app/forms';
+	import { beforeNavigate } from '$app/navigation';
 	import { calculateOrderTotals } from '#lib/orders/calculations.ts';
 	import {
 		DEFAULT_TAX_RATE,
@@ -7,6 +8,7 @@
 		USER_GROUP_OPTIONS,
 		applyCustomerToOrderFormValues,
 		applyShippingAddressToOrderFormValues,
+		createEmptyOrderFormValues,
 		createEmptyOrderLine,
 		type CustomerSearchOption,
 		type OrderFormValues,
@@ -14,6 +16,12 @@
 		type OrderStatus,
 		type OrderType
 	} from '#lib/orders/constants.ts';
+	import {
+		clearOrderDraft,
+		hasOrderDraftContent,
+		loadOrderDraft,
+		saveOrderDraft
+	} from '#lib/orders/draft-storage.ts';
 	import AddressDetailsSection from './AddressDetailsSection.svelte';
 	import CustomerPickerSection from './CustomerPickerSection.svelte';
 	import OrderLinesSection from './OrderLinesSection.svelte';
@@ -27,6 +35,7 @@
 		fieldErrors?: Record<string, string>;
 		formError?: string | null;
 		cancelHref?: string;
+		draftStorageKey?: string | null;
 	}
 
 	let {
@@ -36,7 +45,8 @@
 		initialCustomer = null,
 		fieldErrors = {},
 		formError = null,
-		cancelHref = '/admin/orders'
+		cancelHref = '/admin/orders',
+		draftStorageKey = null
 	}: Props = $props();
 
 	let selectedCustomer = $state<CustomerSearchOption | null>(null);
@@ -99,6 +109,14 @@
 	let lines = $state<OrderLineDraft[]>([createEmptyOrderLine('line-1')]);
 
 	let submitting = $state(false);
+	let draftHydrated = $state(false);
+	let draftRestored = $state(false);
+	let draftSavedAt = $state<string | null>(null);
+	let confirmClearDraft = $state(false);
+
+	let suppressDraftSave = false;
+	let draftSaveTimer: ReturnType<typeof setTimeout> | undefined;
+	let pendingDraft: { values: OrderFormValues; customer: CustomerSearchOption | null } | null = null;
 
 	function applyFormValues(values: OrderFormValues) {
 		customerId = values.customer_id;
@@ -160,12 +178,88 @@
 				: [createEmptyOrderLine('line-1')];
 	}
 
+	function flushPendingDraftSave() {
+		if (draftSaveTimer) {
+			clearTimeout(draftSaveTimer);
+			draftSaveTimer = undefined;
+		}
+		if (!draftStorageKey || mode !== 'create' || suppressDraftSave || !pendingDraft) {
+			pendingDraft = null;
+			return;
+		}
+		const payload = pendingDraft;
+		pendingDraft = null;
+		const saved = saveOrderDraft(draftStorageKey, payload.values, payload.customer);
+		if (saved) {
+			draftSavedAt = saved.updatedAt;
+		} else {
+			draftSavedAt = null;
+			draftRestored = false;
+			confirmClearDraft = false;
+		}
+	}
+
+	function handleClearDraft() {
+		if (draftSaveTimer) {
+			clearTimeout(draftSaveTimer);
+			draftSaveTimer = undefined;
+		}
+		pendingDraft = null;
+		if (draftStorageKey) {
+			clearOrderDraft(draftStorageKey);
+		}
+		selectedCustomer = null;
+		applyFormValues(createEmptyOrderFormValues());
+		draftRestored = false;
+		draftSavedAt = null;
+		confirmClearDraft = false;
+	}
+
 	let lastSyncedValues: OrderFormValues | null = null;
 	let lastSyncedCustomer: CustomerSearchOption | null | undefined = undefined;
 
 	$effect(() => {
 		const nextValues = initialValues;
 		const nextCustomer = initialCustomer;
+
+		if (!draftHydrated) {
+			lastSyncedValues = nextValues;
+			lastSyncedCustomer = nextCustomer;
+
+			const hasServerError = Boolean(formError || Object.keys(fieldErrors).length > 0);
+			if (mode === 'create' && draftStorageKey && !hasServerError) {
+				const saved = loadOrderDraft(draftStorageKey);
+				if (saved && hasOrderDraftContent(saved.values)) {
+					if (nextCustomer) {
+						const merged = applyCustomerToOrderFormValues(saved.values, nextCustomer);
+						selectedCustomer = nextCustomer;
+						applyFormValues(merged);
+					} else {
+						selectedCustomer = saved.selectedCustomer;
+						applyFormValues(saved.values);
+					}
+					draftRestored = true;
+					draftSavedAt = saved.updatedAt;
+				} else {
+					if (nextCustomer) {
+						selectedCustomer = nextCustomer;
+					} else if (!nextValues.customer_id) {
+						selectedCustomer = null;
+					}
+					applyFormValues(nextValues);
+				}
+			} else {
+				if (nextCustomer) {
+					selectedCustomer = nextCustomer;
+				} else if (!nextValues.customer_id) {
+					selectedCustomer = null;
+				}
+				applyFormValues(nextValues);
+			}
+
+			draftHydrated = true;
+			return;
+		}
 
 		if (nextCustomer !== lastSyncedCustomer) {
 			lastSyncedCustomer = nextCustomer;
@@ -298,6 +392,81 @@
 
 	const serializedLines = $derived(JSON.stringify(lines));
 
+	$effect(() => {
+		if (mode !== 'create' || !draftStorageKey || !draftHydrated) return;
+
+		// Read every field synchronously (including serializedLines for deep line edits)
+		// before scheduling the debounced localStorage write.
+		const snapshot = snapshotCurrentValues();
+		void serializedLines;
+
+		const valuesSnapshot: OrderFormValues = {
+			...snapshot,
+			lines: snapshot.lines.map((line) => ({ ...$state.snapshot(line) }))
+		};
+		const customerSnapshot = $state.snapshot(selectedCustomer);
+
+		if (suppressDraftSave) return;
+
+		if (!hasOrderDraftContent(valuesSnapshot)) {
+			if (draftSaveTimer) {
+				clearTimeout(draftSaveTimer);
+				draftSaveTimer = undefined;
+			}
+			pendingDraft = null;
+			clearOrderDraft(draftStorageKey);
+			draftSavedAt = null;
+			draftRestored = false;
+			confirmClearDraft = false;
+			return;
+		}
+
+		pendingDraft = { values: valuesSnapshot, customer: customerSnapshot };
+		if (draftSaveTimer) {
+			clearTimeout(draftSaveTimer);
+		}
+		draftSaveTimer = setTimeout(() => {
+			flushPendingDraftSave();
+		}, 200);
+
+		return () => {
+			if (draftSaveTimer) {
+				clearTimeout(draftSaveTimer);
+				draftSaveTimer = undefined;
+			}
+		};
+	});
+
+	beforeNavigate(() => {
+		flushPendingDraftSave();
+	});
+
+	$effect(() => {
+		if (mode !== 'create' || !draftStorageKey || typeof window === 'undefined') return;
+
+		const handleUnload = () => {
+			flushPendingDraftSave();
+		};
+
+		window.addEventListener('pagehide', handleUnload);
+		window.addEventListener('beforeunload', handleUnload);
+
+		return () => {
+			window.removeEventListener('pagehide', handleUnload);
+			window.removeEventListener('beforeunload', handleUnload);
+			flushPendingDraftSave();
+		};
+	});
+
+	function formatDraftTime(iso: string): string {
+		const date = new Date(iso);
+		if (Number.isNaN(date.getTime())) return '';
+		return date.toLocaleTimeString('en-AU', {
+			hour: 'numeric',
+			minute: '2-digit'
+		});
+	}
+
 	const totals = $derived(
 		calculateOrderTotals(lines, {
 			taxInclusive,
@@ -327,8 +496,24 @@
 	class="space-y-6"
 	use:enhance={() => {
 		submitting = true;
-		return async ({ update }) => {
+		return async ({ result, update }) => {
 			submitting = false;
+			if (
+				mode === 'create' &&
+				draftStorageKey &&
+				(result.type === 'redirect' || result.type === 'success')
+			) {
+				suppressDraftSave = true;
+				if (draftSaveTimer) {
+					clearTimeout(draftSaveTimer);
+					draftSaveTimer = undefined;
+				}
+				pendingDraft = null;
+				clearOrderDraft(draftStorageKey);
+				draftSavedAt = null;
+				draftRestored = false;
+				confirmClearDraft = false;
+			}
 			await update({ reset: false });
 		};
 	}}
@@ -346,6 +531,60 @@
 	{#if formError}
 		<div class="rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-700" role="alert">
 			{formError}
+		</div>
+	{/if}
+
+	{#if mode === 'create' && draftStorageKey && (draftSavedAt || draftRestored)}
+		<div
+			role="status"
+			class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-200 bg-emerald-50/80 px-4 py-3 text-xs text-emerald-950"
+		>
+			<div class="space-y-0.5">
+				<div class="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+					<span class="font-semibold">
+						{draftRestored ? 'Draft restored from this browser' : 'Draft auto-saved locally'}
+					</span>
+					{#if draftSavedAt}
+						{@const savedTime = formatDraftTime(draftSavedAt)}
+						{#if savedTime}
+							<span class="text-emerald-800">· Last saved at {savedTime}</span>
+						{/if}
+					{/if}
+				</div>
+				{#if draftRestored && creatingNewCustomer && !newCustomerPassword}
+					<p class="text-amber-800">
+						New customer password is not saved locally for security—re-enter or generate a
+						password before saving.
+					</p>
+				{/if}
+			</div>
+
+			<div class="flex items-center gap-2">
+				{#if confirmClearDraft}
+					<button
+						type="button"
+						onclick={handleClearDraft}
+						class="rounded-lg bg-red-600 px-2.5 py-1 text-xs font-semibold text-white transition-colors hover:bg-red-700"
+					>
+						Confirm clear
+					</button>
+					<button
+						type="button"
+						onclick={() => (confirmClearDraft = false)}
+						class="rounded-lg border border-emerald-300 bg-white px-2.5 py-1 text-xs font-medium text-emerald-900 transition-colors hover:bg-emerald-100"
+					>
+						Keep
+					</button>
+				{:else}
+					<button
+						type="button"
+						onclick={() => (confirmClearDraft = true)}
+						class="rounded-lg border border-emerald-300 bg-white px-2.5 py-1 text-xs font-medium text-emerald-900 transition-colors hover:bg-emerald-100"
+					>
+						Clear draft
+					</button>
+				{/if}
+			</div>
 		</div>
 	{/if}
 

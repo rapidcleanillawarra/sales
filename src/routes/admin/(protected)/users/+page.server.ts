@@ -1,32 +1,117 @@
+import type { SupabaseClient, User } from '@supabase/supabase-js';
 import { fail } from '@sveltejs/kit';
 import { isAppRole, type AppRole } from '#lib/auth/rbac.ts';
+import type { Database } from '#lib/database.types.ts';
 import { requireRole } from '#lib/server/auth.ts';
+import {
+	USER_DEACTIVATE_BAN_DURATION,
+	getSupabaseAdminClient,
+	isUserBanned,
+	listAllAuthUsers
+} from '#lib/server/supabase-admin.ts';
 import type { Actions, PageServerLoad } from './$types';
+
+export type UserManagementActionName =
+	| 'setRole'
+	| 'createUser'
+	| 'changePassword'
+	| 'sendResetEmail'
+	| 'setStatus';
 
 export interface AdminUserRow {
 	id: string;
 	email: string;
 	full_name: string | null;
 	role: AppRole | null;
+	is_active: boolean;
+	banned_until: string | null;
+	last_sign_in_at: string | null;
 	created_at: string;
+}
+
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const MIN_PASSWORD_LENGTH = 8;
+const MAX_PASSWORD_LENGTH = 128;
+const MAX_FULL_NAME_LENGTH = 120;
+
+async function hasAnotherActiveSuperadmin(
+	supabase: SupabaseClient<Database>,
+	adminClient: SupabaseClient<Database> | null,
+	targetUserId: string
+): Promise<{ ok: boolean; error: string | null }> {
+	const { data: superadminRows, error: rolesError } = await supabase
+		.from('user_roles')
+		.select('user_id')
+		.eq('role', 'superadmin');
+
+	if (rolesError) {
+		return { ok: false, error: rolesError.message };
+	}
+
+	const otherSuperadminIds = (superadminRows ?? [])
+		.map((row) => row.user_id)
+		.filter((id) => id !== targetUserId);
+
+	if (otherSuperadminIds.length === 0) {
+		return { ok: false, error: null };
+	}
+
+	if (!adminClient) {
+		return { ok: true, error: null };
+	}
+
+	const { users: authUsers, error: authError } = await listAllAuthUsers(adminClient);
+	if (authError) {
+		return { ok: false, error: authError };
+	}
+
+	const authUserById = new Map(authUsers.map((authUser) => [authUser.id, authUser]));
+	const hasActiveOther = otherSuperadminIds.some((id) => {
+		const authUser = authUserById.get(id);
+		return authUser ? !isUserBanned(authUser.banned_until) : true;
+	});
+
+	return { ok: hasActiveOther, error: null };
+}
+
+function validatePasswordInput(
+	password: string,
+	confirmPassword?: string
+): string | null {
+	if (password.length < MIN_PASSWORD_LENGTH) {
+		return `Password must be at least ${MIN_PASSWORD_LENGTH} characters long.`;
+	}
+	if (password.length > MAX_PASSWORD_LENGTH) {
+		return `Password cannot exceed ${MAX_PASSWORD_LENGTH} characters.`;
+	}
+	if (confirmPassword !== undefined && password !== confirmPassword) {
+		return 'Passwords do not match.';
+	}
+	return null;
 }
 
 export const load: PageServerLoad = async ({ locals, url }) => {
 	const { user } = await requireRole(locals, url, ['superadmin']);
 	const supabase = locals.supabase!;
+	const adminClient = getSupabaseAdminClient();
+	const adminApiConfigured = adminClient !== null;
 
-	const [profilesRes, rolesRes] = await Promise.all([
+	const [profilesRes, rolesRes, authRes] = await Promise.all([
 		supabase
 			.from('profiles')
 			.select('id, email, full_name, created_at')
 			.order('created_at', { ascending: true }),
-		supabase.from('user_roles').select('user_id, role')
+		supabase.from('user_roles').select('user_id, role'),
+		adminClient
+			? listAllAuthUsers(adminClient)
+			: Promise.resolve({ users: [] as User[], error: null })
 	]);
 
 	if (profilesRes.error || rolesRes.error) {
 		return {
 			users: [] as AdminUserRow[],
 			currentUserId: user.id,
+			adminApiConfigured,
 			loadError: profilesRes.error?.message ?? rolesRes.error?.message ?? 'Failed to load users.'
 		};
 	}
@@ -34,37 +119,64 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 	const roleByUserId = new Map<string, AppRole>(
 		(rolesRes.data ?? []).map((entry) => [entry.user_id, entry.role])
 	);
+	const profileById = new Map((profilesRes.data ?? []).map((profile) => [profile.id, profile]));
+	const authUserById = new Map(authRes.users.map((authUser) => [authUser.id, authUser]));
 
-	const users: AdminUserRow[] = (profilesRes.data ?? []).map((profile) => ({
-		id: profile.id,
-		email: profile.email,
-		full_name: profile.full_name,
-		role: roleByUserId.get(profile.id) ?? null,
-		created_at: profile.created_at
-	}));
+	const allUserIds = new Set<string>([
+		...(profilesRes.data ?? []).map((profile) => profile.id),
+		...authRes.users.map((authUser) => authUser.id)
+	]);
+
+	const users: AdminUserRow[] = [];
+	for (const id of allUserIds) {
+		const profile = profileById.get(id);
+		const authUser = authUserById.get(id);
+		const metadataName =
+			typeof authUser?.user_metadata?.full_name === 'string' &&
+			authUser.user_metadata.full_name.trim()
+				? authUser.user_metadata.full_name.trim()
+				: null;
+		const bannedUntil = authUser?.banned_until ?? null;
+
+		users.push({
+			id,
+			email: profile?.email || authUser?.email || '',
+			full_name: profile?.full_name ?? metadataName,
+			role: roleByUserId.get(id) ?? null,
+			is_active: !isUserBanned(bannedUntil),
+			banned_until: bannedUntil,
+			last_sign_in_at: authUser?.last_sign_in_at ?? null,
+			created_at: profile?.created_at ?? authUser?.created_at ?? ''
+		});
+	}
+
+	users.sort((a, b) => a.created_at.localeCompare(b.created_at));
 
 	return {
 		users,
 		currentUserId: user.id,
-		loadError: null
+		adminApiConfigured,
+		loadError: authRes.error ? `Auth status unavailable: ${authRes.error}` : null
 	};
 };
 
 export const actions: Actions = {
 	setRole: async ({ request, locals, url }) => {
+		const action: UserManagementActionName = 'setRole';
 		await requireRole(locals, url, ['superadmin']);
 		const supabase = locals.supabase!;
+		const adminClient = getSupabaseAdminClient();
 
 		const formData = await request.formData();
 		const userId = String(formData.get('userId') ?? '').trim();
 		const roleValue = String(formData.get('role') ?? '').trim();
 
 		if (!userId) {
-			return fail(400, { error: 'Missing user ID.' });
+			return fail(400, { action, error: 'Missing user ID.' });
 		}
 
 		if (roleValue !== 'none' && !isAppRole(roleValue)) {
-			return fail(400, { error: 'Invalid role selected.' });
+			return fail(400, { action, error: 'Invalid role selected.' });
 		}
 
 		if (roleValue !== 'superadmin') {
@@ -75,21 +187,19 @@ export const actions: Actions = {
 				.maybeSingle();
 
 			if (targetRoleError) {
-				return fail(500, { error: targetRoleError.message });
+				return fail(500, { action, error: targetRoleError.message });
 			}
 
 			if (targetRoleRow?.role === 'superadmin') {
-				const { count, error: countError } = await supabase
-					.from('user_roles')
-					.select('user_id', { count: 'exact', head: true })
-					.eq('role', 'superadmin');
-
-				if (countError) {
-					return fail(500, { error: countError.message });
+				const check = await hasAnotherActiveSuperadmin(supabase, adminClient, userId);
+				if (check.error) {
+					return fail(500, { action, error: check.error });
 				}
-
-				if ((count ?? 0) <= 1) {
-					return fail(400, { error: 'Cannot remove or demote the last superadmin.' });
+				if (!check.ok) {
+					return fail(400, {
+						action,
+						error: 'Cannot remove or demote the last active superadmin.'
+					});
 				}
 			}
 		}
@@ -101,7 +211,7 @@ export const actions: Actions = {
 				.eq('user_id', userId);
 
 			if (deleteError) {
-				return fail(500, { error: deleteError.message });
+				return fail(500, { action, error: deleteError.message });
 			}
 		} else {
 			const { error: upsertError } = await supabase
@@ -109,12 +219,290 @@ export const actions: Actions = {
 				.upsert({ user_id: userId, role: roleValue }, { onConflict: 'user_id' });
 
 			if (upsertError) {
-				return fail(500, { error: upsertError.message });
+				return fail(500, { action, error: upsertError.message });
 			}
 		}
 
 		return {
 			success: true,
+			action,
+			message: 'User role updated successfully.',
+			updatedUserId: userId
+		};
+	},
+
+	createUser: async ({ request, locals, url }) => {
+		const action: UserManagementActionName = 'createUser';
+		await requireRole(locals, url, ['superadmin']);
+		const adminClient = getSupabaseAdminClient();
+
+		if (!adminClient) {
+			return fail(503, {
+				action,
+				error: 'SUPABASE_SECRET_KEY is not configured on the server.'
+			});
+		}
+
+		const formData = await request.formData();
+		const email = String(formData.get('email') ?? '').trim().toLowerCase();
+		const fullName = String(formData.get('fullName') ?? '').trim();
+		const password = String(formData.get('password') ?? '');
+		const roleValue = String(formData.get('role') ?? 'sales').trim();
+
+		if (!email || !EMAIL_PATTERN.test(email)) {
+			return fail(400, { action, error: 'Please enter a valid email address.' });
+		}
+
+		if (fullName.length > MAX_FULL_NAME_LENGTH) {
+			return fail(400, {
+				action,
+				error: `Full name cannot exceed ${MAX_FULL_NAME_LENGTH} characters.`
+			});
+		}
+
+		const passwordError = validatePasswordInput(password);
+		if (passwordError) {
+			return fail(400, { action, error: passwordError });
+		}
+
+		if (roleValue !== 'none' && !isAppRole(roleValue)) {
+			return fail(400, { action, error: 'Invalid role selected.' });
+		}
+
+		const { data: createdData, error: createError } = await adminClient.auth.admin.createUser({
+			email,
+			password,
+			email_confirm: true,
+			user_metadata: fullName ? { full_name: fullName } : undefined
+		});
+
+		if (createError || !createdData?.user) {
+			return fail(400, {
+				action,
+				error: createError?.message ?? 'Failed to create user.'
+			});
+		}
+
+		const createdUser = createdData.user;
+		const resolvedEmail = createdUser.email ?? email;
+
+		const { error: profileError } = await adminClient.from('profiles').upsert(
+			{
+				id: createdUser.id,
+				email: resolvedEmail,
+				full_name: fullName || null
+			},
+			{ onConflict: 'id' }
+		);
+
+		if (profileError) {
+			return fail(500, {
+				action,
+				error: `User created, but saving profile failed: ${profileError.message}`
+			});
+		}
+
+		if (roleValue !== 'none') {
+			const { error: roleError } = await adminClient
+				.from('user_roles')
+				.upsert({ user_id: createdUser.id, role: roleValue }, { onConflict: 'user_id' });
+
+			if (roleError) {
+				return fail(500, {
+					action,
+					error: `User created, but assigning role failed: ${roleError.message}`
+				});
+			}
+		}
+
+		return {
+			success: true,
+			action,
+			message: `User ${resolvedEmail} created successfully.`,
+			updatedUserId: createdUser.id
+		};
+	},
+
+	changePassword: async ({ request, locals, url }) => {
+		const action: UserManagementActionName = 'changePassword';
+		await requireRole(locals, url, ['superadmin']);
+		const adminClient = getSupabaseAdminClient();
+
+		if (!adminClient) {
+			return fail(503, {
+				action,
+				error: 'SUPABASE_SECRET_KEY is not configured on the server.'
+			});
+		}
+
+		const formData = await request.formData();
+		const userId = String(formData.get('userId') ?? '').trim();
+		const password = String(formData.get('password') ?? '');
+		const confirmPassword = String(formData.get('confirmPassword') ?? '');
+
+		if (!userId) {
+			return fail(400, { action, error: 'Missing user ID.' });
+		}
+
+		const passwordError = validatePasswordInput(password, confirmPassword);
+		if (passwordError) {
+			return fail(400, { action, error: passwordError });
+		}
+
+		const { error: updateError } = await adminClient.auth.admin.updateUserById(userId, {
+			password
+		});
+
+		if (updateError) {
+			return fail(400, { action, error: updateError.message });
+		}
+
+		return {
+			success: true,
+			action,
+			message: 'User password updated successfully.',
+			updatedUserId: userId
+		};
+	},
+
+	sendResetEmail: async ({ request, locals, url }) => {
+		const action: UserManagementActionName = 'sendResetEmail';
+		await requireRole(locals, url, ['superadmin']);
+		const supabase = locals.supabase!;
+		const adminClient = getSupabaseAdminClient();
+
+		const formData = await request.formData();
+		const userId = String(formData.get('userId') ?? '').trim();
+
+		if (!userId) {
+			return fail(400, { action, error: 'Missing user ID.' });
+		}
+
+		let email: string | null = null;
+
+		if (adminClient) {
+			const { data: userRes, error: userError } = await adminClient.auth.admin.getUserById(userId);
+			if (userError || !userRes?.user) {
+				return fail(404, {
+					action,
+					error: userError?.message ?? 'User account not found.'
+				});
+			}
+			if (isUserBanned(userRes.user.banned_until)) {
+				return fail(400, {
+					action,
+					error: 'Cannot send a password reset email to a deactivated user. Activate the user first.'
+				});
+			}
+			email = userRes.user.email ?? null;
+		}
+
+		if (!email) {
+			const { data: profile, error: profileError } = await supabase
+				.from('profiles')
+				.select('email')
+				.eq('id', userId)
+				.maybeSingle();
+
+			if (profileError) {
+				return fail(500, { action, error: profileError.message });
+			}
+			email = profile?.email ?? null;
+		}
+
+		if (!email) {
+			return fail(400, { action, error: 'User email address not found.' });
+		}
+
+		const redirectTo = `${url.origin}/auth/callback?next=/admin/reset-password`;
+		const { error: resetError } = await supabase.auth.resetPasswordForEmail(email, {
+			redirectTo
+		});
+
+		if (resetError) {
+			return fail(400, { action, error: resetError.message });
+		}
+
+		return {
+			success: true,
+			action,
+			message: `Password reset email sent to ${email}.`,
+			updatedUserId: userId
+		};
+	},
+
+	setStatus: async ({ request, locals, url }) => {
+		const action: UserManagementActionName = 'setStatus';
+		const { user: currentUser } = await requireRole(locals, url, ['superadmin']);
+		const supabase = locals.supabase!;
+		const adminClient = getSupabaseAdminClient();
+
+		if (!adminClient) {
+			return fail(503, {
+				action,
+				error: 'SUPABASE_SECRET_KEY is not configured on the server.'
+			});
+		}
+
+		const formData = await request.formData();
+		const userId = String(formData.get('userId') ?? '').trim();
+		const status = String(formData.get('status') ?? '').trim();
+
+		if (!userId) {
+			return fail(400, { action, error: 'Missing user ID.' });
+		}
+
+		if (status !== 'active' && status !== 'inactive') {
+			return fail(400, { action, error: 'Invalid status value.' });
+		}
+
+		if (status === 'inactive') {
+			if (userId === currentUser.id) {
+				return fail(400, {
+					action,
+					error: 'You cannot deactivate your own account.'
+				});
+			}
+
+			const { data: targetRoleRow, error: targetRoleError } = await supabase
+				.from('user_roles')
+				.select('role')
+				.eq('user_id', userId)
+				.maybeSingle();
+
+			if (targetRoleError) {
+				return fail(500, { action, error: targetRoleError.message });
+			}
+
+			if (targetRoleRow?.role === 'superadmin') {
+				const check = await hasAnotherActiveSuperadmin(supabase, adminClient, userId);
+				if (check.error) {
+					return fail(500, { action, error: check.error });
+				}
+				if (!check.ok) {
+					return fail(400, {
+						action,
+						error: 'Cannot deactivate the last active superadmin.'
+					});
+				}
+			}
+		}
+
+		const { error: updateError } = await adminClient.auth.admin.updateUserById(userId, {
+			ban_duration: status === 'inactive' ? USER_DEACTIVATE_BAN_DURATION : 'none'
+		});
+
+		if (updateError) {
+			return fail(400, { action, error: updateError.message });
+		}
+
+		return {
+			success: true,
+			action,
+			message:
+				status === 'inactive'
+					? 'User deactivated successfully.'
+					: 'User activated successfully.',
 			updatedUserId: userId
 		};
 	}

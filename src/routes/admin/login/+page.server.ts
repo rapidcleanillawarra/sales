@@ -12,7 +12,8 @@ function sanitizeRedirect(value: string | null): string {
 export const load: PageServerLoad = async ({ url }) => {
 	return {
 		redirectTo: sanitizeRedirect(url.searchParams.get('redirectTo')),
-		authError: url.searchParams.get('error')
+		authError: url.searchParams.get('error'),
+		resetSuccess: url.searchParams.get('reset') === 'success'
 	};
 };
 
@@ -43,9 +44,13 @@ export const actions: Actions = {
 		});
 
 		if (error) {
+			const isBannedError =
+				error.code === 'user_banned' || /banned/i.test(error.message ?? '');
 			return fail(400, {
 				email,
-				error: error.message
+				error: isBannedError
+					? 'This account has been deactivated. Please contact an administrator.'
+					: error.message
 			});
 		}
 

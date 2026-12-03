@@ -7,9 +7,11 @@
 
 	const errorMessage = $derived(
 		form?.error ??
-			(data.authError === 'auth_callback_failed'
-				? 'Authentication callback failed. Please try signing in again.'
-				: null)
+			(data.authError === 'account_deactivated'
+				? 'Your account has been deactivated. Please contact an administrator.'
+				: data.authError === 'auth_callback_failed'
+					? 'Authentication callback failed. Please try signing in again.'
+					: null)
 	);
 </script>
 
@@ -44,6 +46,15 @@
 					<code class="rounded bg-amber-100 px-1 py-0.5 text-xs break-all">PUBLIC_SUPABASE_URL</code> and
 					<code class="rounded bg-amber-100 px-1 py-0.5 text-xs break-all">PUBLIC_SUPABASE_ANON_KEY</code>.
 				</p>
+			</div>
+		{/if}
+
+		{#if data.resetSuccess && !errorMessage}
+			<div
+				class="mb-6 rounded-lg border border-emerald-200 bg-emerald-50 p-3.5 text-sm text-emerald-800"
+				role="status"
+			>
+				Your password has been updated. Sign in with your new password.
 			</div>
 		{/if}
 

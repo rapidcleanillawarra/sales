@@ -1,5 +1,5 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
-import type { AccountManagerOption } from '#lib/customers/constants.ts';
+import type { AccountManagerOption, MaropostSyncStatus } from '#lib/customers/constants.ts';
 import type { ValidatedCustomerPayload } from '#lib/customers/validation.ts';
 import type { Database } from '#lib/database.types.ts';
 import { hashCustomerPassword } from './password.ts';
@@ -66,14 +66,16 @@ export type CustomerMutationResult =
 export async function createCustomerWithAddresses(
 	supabase: SupabaseClient<Database>,
 	userId: string,
-	payload: ValidatedCustomerPayload
+	payload: ValidatedCustomerPayload,
+	options?: { initialSyncStatus?: MaropostSyncStatus }
 ): Promise<CustomerMutationResult> {
 	const { data: createdCustomer, error: insertError } = await supabase
 		.from('customers')
 		.insert({
 			...buildCustomerWriteFields(payload),
 			default_shipping_address_id: null,
-			created_by: userId
+			created_by: userId,
+			maropost_sync_status: options?.initialSyncStatus ?? 'local_only'
 		})
 		.select('id')
 		.single();

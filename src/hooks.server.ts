@@ -4,6 +4,7 @@ import { error, redirect } from '@sveltejs/kit';
 import type { Handle } from '@sveltejs/kit/hooks';
 import { canAccessAdmin, isSuperAdmin, type AppRole } from '#lib/auth/rbac.ts';
 import type { Database } from '#lib/database.types.ts';
+import { isUserBanned } from '#lib/server/supabase-admin.ts';
 import { getSupabaseConfig } from '#lib/supabase/config.ts';
 
 export const handle: Handle = async ({ event, resolve }) => {
@@ -29,7 +30,12 @@ export const handle: Handle = async ({ event, resolve }) => {
 	}
 
 	let cachedSessionResult:
-		| Promise<{ session: Session | null; user: User | null; role: AppRole | null }>
+		| Promise<{
+				session: Session | null;
+				user: User | null;
+				role: AppRole | null;
+				deactivated?: boolean;
+		  }>
 		| undefined;
 
 	event.locals.safeGetSession = () => {
@@ -59,6 +65,15 @@ export const handle: Handle = async ({ event, resolve }) => {
 				return { session: null, user: null, role: null };
 			}
 
+			if (isUserBanned(user.banned_until)) {
+				try {
+					await event.locals.supabase.auth.signOut({ scope: 'local' });
+				} catch {
+					// Ignore signOut errors when clearing a deactivated session
+				}
+				return { session: null, user: null, role: null, deactivated: true };
+			}
+
 			const { data: roleRow } = await event.locals.supabase
 				.from('user_roles')
 				.select('role')
@@ -80,6 +95,7 @@ export const handle: Handle = async ({ event, resolve }) => {
 	const isLoginPath = pathname === '/admin/login';
 	const isLogoutPath = pathname === '/admin/logout';
 	const isUnauthorizedPath = pathname === '/admin/unauthorized';
+	const isResetPasswordPath = pathname === '/admin/reset-password';
 	const isUsersPath = pathname === '/admin/users' || pathname.startsWith('/admin/users/');
 	const isProductsPath =
 		pathname === '/admin/products' || pathname.startsWith('/admin/products/');
@@ -88,7 +104,7 @@ export const handle: Handle = async ({ event, resolve }) => {
 	const isSuperAdminOnlyPath = isUsersPath || isProductsPath || isSettingsPath;
 
 	if (isAdminPath && !isLogoutPath) {
-		const { session, user, role } = await event.locals.safeGetSession();
+		const { session, user, role, deactivated } = await event.locals.safeGetSession();
 
 		if (isLoginPath) {
 			if (session && user) {
@@ -96,13 +112,20 @@ export const handle: Handle = async ({ event, resolve }) => {
 			}
 		} else if (isUnauthorizedPath) {
 			if (!session || !user) {
-				redirect(303, '/admin/login');
+				redirect(303, deactivated ? '/admin/login?error=account_deactivated' : '/admin/login');
 			}
 			if (canAccessAdmin(role)) {
 				redirect(303, '/admin');
 			}
+		} else if (isResetPasswordPath) {
+			if (!session || !user) {
+				redirect(303, deactivated ? '/admin/login?error=account_deactivated' : '/admin/login');
+			}
 		} else {
 			if (!session || !user) {
+				if (deactivated) {
+					redirect(303, '/admin/login?error=account_deactivated');
+				}
 				const redirectTo = encodeURIComponent(pathname + event.url.search);
 				redirect(303, `/admin/login?redirectTo=${redirectTo}`);
 			}

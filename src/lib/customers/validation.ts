@@ -93,7 +93,11 @@ function checkMaxLength(
 	}
 }
 
-export function parseAndValidateCustomerForm(formData: FormData): CustomerValidationResult {
+export function parseAndValidateCustomerForm(
+	formData: FormData,
+	options?: { maxUsernameLength?: number }
+): CustomerValidationResult {
+	const maxUsernameLength = options?.maxUsernameLength ?? CUSTOMER_FIELD_LIMITS.username;
 	const fieldErrors: Record<string, string> = {};
 
 	const username = readString(formData, 'username');
@@ -199,7 +203,7 @@ export function parseAndValidateCustomerForm(formData: FormData): CustomerValida
 	} else if (/\s/.test(username)) {
 		fieldErrors.username = 'Username cannot contain spaces.';
 	} else {
-		checkMaxLength(fieldErrors, 'username', username, CUSTOMER_FIELD_LIMITS.username, 'Username');
+		checkMaxLength(fieldErrors, 'username', username, maxUsernameLength, 'Username');
 	}
 
 	if (password.length > CUSTOMER_FIELD_LIMITS.password) {

@@ -1,6 +1,9 @@
 <script lang="ts">
 	import CustomerForm from '#lib/components/customers/CustomerForm.svelte';
-	import { createEmptyCustomerFormValues } from '#lib/customers/constants.ts';
+	import {
+		MAROPOST_USERNAME_MAX_LENGTH,
+		createEmptyCustomerFormValues
+	} from '#lib/customers/constants.ts';
 	import type { PageProps } from './$types';
 
 	let { data, form }: PageProps = $props();
@@ -27,9 +30,20 @@
 		</p>
 	</div>
 
+	{#if !data.isMaropostConfigured}
+		<div class="rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900" role="alert">
+			Maropost API credentials are not configured. New customers will save to the local database and be marked <strong>Sync Failed</strong> until configured.
+		</div>
+	{:else}
+		<div class="rounded-lg border border-slate-200 bg-white px-4 py-3 text-xs text-slate-600 shadow-xs">
+			Newly created customers are saved to the local database and automatically pushed to Maropost (<code class="rounded bg-slate-100 px-1 py-0.5">AddCustomer</code>).
+		</div>
+	{/if}
+
 	<CustomerForm
 		mode="create"
 		{initialValues}
+		usernameMaxLength={MAROPOST_USERNAME_MAX_LENGTH}
 		accountManagers={data.accountManagers}
 		fieldErrors={form?.fieldErrors ?? {}}
 		formError={form?.error ?? null}

@@ -12,6 +12,10 @@
 		type OrderLineDraft,
 		type ProductSearchOption
 	} from '#lib/orders/constants.ts';
+	import {
+		hydrateImportedLines,
+		parseImportLinesText
+	} from '#lib/orders/import-lines.ts';
 
 	interface Props {
 		mode?: 'create' | 'edit';
@@ -42,9 +46,27 @@
 	let requestSeq = 0;
 	let failedImageUrls = $state<Record<string, boolean>>({});
 
+	let inlineTarget = $state<{ clientKey: string; field: 'sku' | 'name' } | null>(null);
+	let inlineAnchorEl: HTMLInputElement | null = null;
+	let inlineDropdownEl: HTMLDivElement | undefined = $state();
+	let inlineDropdownStyle = $state('');
+	let inlineResults = $state<ProductSearchOption[]>([]);
+	let inlineSearching = $state(false);
+	let inlineError = $state<string | null>(null);
+	let inlineActiveIndex = $state(-1);
+	let inlineDebounceTimer: ReturnType<typeof setTimeout> | undefined;
+	let inlineRequestSeq = 0;
+
 	let importModalOpen = $state(false);
 	let importText = $state('');
 	let importError = $state<string | null>(null);
+	let importing = $state(false);
+	let importSummary = $state<{
+		importedCount: number;
+		matchedCount: number;
+		unmatchedSkus: string[];
+		lookupWarning: string | null;
+	} | null>(null);
 
 	function isLineBlank(line: OrderLineDraft): boolean {
 		return (
@@ -136,15 +158,170 @@
 		}
 	}
 
+	function closeInlineDropdown() {
+		inlineTarget = null;
+		inlineAnchorEl = null;
+		inlineActiveIndex = -1;
+		inlineError = null;
+		inlineSearching = false;
+	}
+
+	function positionInlineDropdown() {
+		if (!inlineAnchorEl || typeof window === 'undefined') return;
+		const rect = inlineAnchorEl.getBoundingClientRect();
+		const width = Math.min(Math.max(rect.width, 320), window.innerWidth - 16);
+		const left = Math.max(8, Math.min(rect.left, window.innerWidth - width - 8));
+		const spaceBelow = window.innerHeight - rect.bottom - 12;
+		const spaceAbove = rect.top - 12;
+
+		if (spaceBelow >= 220 || spaceBelow >= spaceAbove) {
+			const top = rect.bottom + 6;
+			const maxHeight = Math.max(160, Math.min(320, spaceBelow));
+			inlineDropdownStyle = `top: ${top}px; left: ${left}px; width: ${width}px; max-height: ${maxHeight}px;`;
+		} else {
+			const bottom = window.innerHeight - rect.top + 6;
+			const maxHeight = Math.max(160, Math.min(320, spaceAbove));
+			inlineDropdownStyle = `bottom: ${bottom}px; left: ${left}px; width: ${width}px; max-height: ${maxHeight}px;`;
+		}
+	}
+
+	async function fetchInlineProducts(query: string) {
+		const seq = ++inlineRequestSeq;
+		inlineSearching = true;
+		inlineError = null;
+		try {
+			const res = await fetch(`/admin/orders/api/products?q=${encodeURIComponent(query)}`);
+			if (!res.ok) {
+				throw new Error('Failed to search products.');
+			}
+			const payload = (await res.json()) as { products?: ProductSearchOption[] };
+			if (seq !== inlineRequestSeq) return;
+			inlineResults = payload.products ?? [];
+			inlineActiveIndex = inlineResults.length > 0 ? 0 : -1;
+		} catch (err) {
+			if (seq !== inlineRequestSeq) return;
+			inlineError = err instanceof Error ? err.message : 'Unable to load products.';
+			inlineResults = [];
+			inlineActiveIndex = -1;
+		} finally {
+			if (seq === inlineRequestSeq) {
+				inlineSearching = false;
+			}
+		}
+	}
+
+	function openInlineSearch(
+		clientKey: string,
+		field: 'sku' | 'name',
+		inputEl: HTMLInputElement,
+		query: string
+	) {
+		inlineTarget = { clientKey, field };
+		inlineAnchorEl = inputEl;
+		inlineSearching = true;
+		inlineError = null;
+		positionInlineDropdown();
+		if (inlineDebounceTimer) clearTimeout(inlineDebounceTimer);
+		inlineDebounceTimer = setTimeout(() => {
+			void fetchInlineProducts(query.trim());
+		}, 220);
+	}
+
+	function applyProductToLine(clientKey: string, product: ProductSearchOption) {
+		lines = lines.map((item) => {
+			if (item.clientKey !== clientKey) return item;
+			return {
+				...item,
+				sku: product.sku.slice(0, ORDER_FIELD_LIMITS.sku),
+				name: (product.model || product.sku).slice(0, ORDER_FIELD_LIMITS.line_name),
+				unit_price: Number(product.default_price ?? 0).toFixed(2),
+				tax_free: Boolean(product.tax_free),
+				image_url: product.image_url ?? null
+			};
+		});
+		closeInlineDropdown();
+	}
+
+	function handleInlineKeydown(
+		e: KeyboardEvent,
+		clientKey: string,
+		field: 'sku' | 'name',
+		currentQuery: string
+	) {
+		const isCurrentTarget =
+			inlineTarget?.clientKey === clientKey && inlineTarget?.field === field;
+
+		if (e.key === 'Escape') {
+			if (isCurrentTarget) {
+				closeInlineDropdown();
+			}
+			return;
+		}
+
+		if (e.key === 'ArrowDown') {
+			e.preventDefault();
+			if (!isCurrentTarget) {
+				openInlineSearch(
+					clientKey,
+					field,
+					e.currentTarget as HTMLInputElement,
+					currentQuery
+				);
+			} else if (inlineResults.length > 0) {
+				inlineActiveIndex = (inlineActiveIndex + 1) % inlineResults.length;
+			}
+			return;
+		}
+
+		if (e.key === 'ArrowUp') {
+			if (isCurrentTarget && inlineResults.length > 0) {
+				e.preventDefault();
+				inlineActiveIndex = (inlineActiveIndex - 1 + inlineResults.length) % inlineResults.length;
+			}
+			return;
+		}
+
+		if (e.key === 'Enter') {
+			e.preventDefault();
+			if (isCurrentTarget && inlineActiveIndex >= 0 && inlineResults[inlineActiveIndex]) {
+				applyProductToLine(clientKey, inlineResults[inlineActiveIndex]);
+			} else {
+				closeInlineDropdown();
+			}
+		}
+	}
+
 	function handleDocumentClick(e: MouseEvent) {
-		if (searchContainerEl && !searchContainerEl.contains(e.target as Node)) {
+		const target = e.target as Node;
+		if (searchContainerEl && !searchContainerEl.contains(target)) {
 			dropdownOpen = false;
+		}
+		if (
+			inlineTarget &&
+			(!inlineAnchorEl || !inlineAnchorEl.contains(target)) &&
+			(!inlineDropdownEl || !inlineDropdownEl.contains(target))
+		) {
+			closeInlineDropdown();
 		}
 	}
 
 	$effect(() => {
+		if (!inlineTarget) return;
+
+		const handleReposition = () => positionInlineDropdown();
+		window.addEventListener('scroll', handleReposition, true);
+		window.addEventListener('resize', handleReposition);
+
+		return () => {
+			window.removeEventListener('scroll', handleReposition, true);
+			window.removeEventListener('resize', handleReposition);
+		};
+	});
+
+	$effect(() => {
 		return () => {
 			if (debounceTimer) clearTimeout(debounceTimer);
+			if (inlineDebounceTimer) clearTimeout(inlineDebounceTimer);
 		};
 	});
 
@@ -238,31 +415,6 @@
 		lines = [createEmptyOrderLine()];
 	}
 
-	function parseCsvRow(row: string, delimiter: string): string[] {
-		const cells: string[] = [];
-		let current = '';
-		let inQuotes = false;
-
-		for (let i = 0; i < row.length; i++) {
-			const char = row[i];
-			if (char === '"') {
-				if (inQuotes && row[i + 1] === '"') {
-					current += '"';
-					i++;
-				} else {
-					inQuotes = !inQuotes;
-				}
-			} else if (char === delimiter && !inQuotes) {
-				cells.push(current.trim());
-				current = '';
-			} else {
-				current += char;
-			}
-		}
-		cells.push(current.trim());
-		return cells;
-	}
-
 	function handleImportFile(e: Event) {
 		const input = e.currentTarget as HTMLInputElement;
 		const file = input.files?.[0];
@@ -278,56 +430,53 @@
 		input.value = '';
 	}
 
-	function handleApplyImport() {
-		const rawRows = importText
-			.split(/\r?\n/)
-			.map((r) => r.trim())
-			.filter(Boolean);
+	async function handleApplyImport() {
+		if (importing) return;
 
-		if (rawRows.length === 0) {
-			importError = 'Paste at least one line or upload a CSV file to import.';
+		const parsedRows = parseImportLinesText(importText);
+		if (parsedRows.length === 0) {
+			importError =
+				'Paste at least one valid row or upload a CSV file (e.g. SKU, Qty or SKU, Name, Qty, Price, Disc%, Note).';
 			return;
 		}
 
-		const imported: OrderLineDraft[] = [];
+		importing = true;
+		importError = null;
+		let catalogProducts: ProductSearchOption[] = [];
+		let lookupWarning: string | null = null;
 
-		for (let i = 0; i < rawRows.length; i++) {
-			const raw = rawRows[i];
-			const delimiter = raw.includes('\t') ? '\t' : ',';
-			const cols = parseCsvRow(raw, delimiter);
-
-			if (i === 0 && cols[0]?.toLowerCase() === 'sku' && cols[1]?.toLowerCase() === 'name') {
-				continue;
+		const skusToLookup = [...new Set(parsedRows.map((row) => row.sku).filter(Boolean))];
+		if (skusToLookup.length > 0) {
+			try {
+				const res = await fetch('/admin/orders/api/products', {
+					method: 'POST',
+					headers: { 'Content-Type': 'application/json' },
+					body: JSON.stringify({ skus: skusToLookup })
+				});
+				if (!res.ok) {
+					throw new Error(`Catalog lookup failed (HTTP ${res.status}).`);
+				}
+				const payload = (await res.json()) as { products?: ProductSearchOption[] };
+				catalogProducts = payload.products ?? [];
+			} catch (err) {
+				lookupWarning =
+					err instanceof Error
+						? `${err.message} Lines were imported without catalog hydration.`
+						: 'Could not reach product catalog. Lines were imported as entered.';
 			}
-
-			const sku = (cols[0] ?? '').slice(0, ORDER_FIELD_LIMITS.sku);
-			const name = (cols[1] ?? '').slice(0, ORDER_FIELD_LIMITS.line_name);
-			const qtyVal = cols[2] !== undefined && cols[2] !== '' ? Number(cols[2]) : 1;
-			const priceVal = cols[3] !== undefined && cols[3] !== '' ? Number(cols[3]) : 0;
-			const discVal = cols[4] !== undefined && cols[4] !== '' ? Number(cols[4]) : 0;
-			const noteVal = (cols[5] ?? '').slice(0, ORDER_FIELD_LIMITS.line_note);
-
-			if (!sku && !name) continue;
-
-			const line = createEmptyOrderLine();
-			line.sku = sku;
-			line.name = name || sku;
-			line.qty = String(Number.isFinite(qtyVal) && qtyVal >= 0 ? Math.floor(qtyVal) : 1);
-			line.unit_price = (Number.isFinite(priceVal) && priceVal >= 0 ? priceVal : 0).toFixed(2);
-			line.discount_percent = (
-				Number.isFinite(discVal) && discVal >= 0 && discVal <= 100 ? discVal : 0
-			).toFixed(2);
-			line.line_note = noteVal;
-			imported.push(line);
 		}
 
-		if (imported.length === 0) {
-			importError = 'No valid product lines found. Format: SKU, Name, Qty, Price, Disc%, Note';
-			return;
-		}
-
+		const hydrated = hydrateImportedLines(parsedRows, catalogProducts);
 		const existingNonBlank = lines.filter((l) => !isLineBlank(l));
-		lines = [...existingNonBlank, ...imported];
+		lines = [...existingNonBlank, ...hydrated.lines];
+		importSummary = {
+			importedCount: hydrated.lines.length,
+			matchedCount: hydrated.matchedCount,
+			unmatchedSkus: hydrated.unmatchedSkus,
+			lookupWarning
+		};
+
+		importing = false;
 		importText = '';
 		importError = null;
 		importModalOpen = false;
@@ -350,6 +499,13 @@
 </script>
 
 <svelte:document onclick={handleDocumentClick} />
+<svelte:window
+	onkeydown={(e) => {
+		if (e.key === 'Escape' && importModalOpen && !importing) {
+			importModalOpen = false;
+		}
+	}}
+/>
 
 <section
 	class="rounded-2xl border border-slate-200 bg-white shadow-xs"
@@ -570,6 +726,45 @@
 			</div>
 		{/if}
 
+		{#if importSummary}
+			<div
+				role="status"
+				class="mb-4 flex items-start justify-between gap-3 rounded-xl border px-3.5 py-2.5 text-xs {importSummary.unmatchedSkus.length > 0 || importSummary.lookupWarning
+					? 'border-amber-200 bg-amber-50 text-amber-900'
+					: 'border-emerald-200 bg-emerald-50 text-emerald-900'}"
+			>
+				<div class="space-y-0.5">
+					<p class="font-semibold">
+						Imported {importSummary.importedCount} line{importSummary.importedCount === 1 ? '' : 's'}
+						{#if importSummary.matchedCount > 0}
+							({importSummary.matchedCount} matched from catalog)
+						{/if}
+					</p>
+					{#if importSummary.lookupWarning}
+						<p>{importSummary.lookupWarning}</p>
+					{:else if importSummary.unmatchedSkus.length > 0}
+						<p>
+							Unmatched SKU{importSummary.unmatchedSkus.length === 1 ? '' : 's'} (imported as entered):
+							<span class="font-mono font-medium">
+								{importSummary.unmatchedSkus.slice(0, 8).join(', ')}
+								{#if importSummary.unmatchedSkus.length > 8}
+									+{importSummary.unmatchedSkus.length - 8} more
+								{/if}
+							</span>
+						</p>
+					{/if}
+				</div>
+				<button
+					type="button"
+					onclick={() => (importSummary = null)}
+					aria-label="Dismiss import summary"
+					class="rounded p-0.5 opacity-70 hover:opacity-100"
+				>
+					&times;
+				</button>
+			</div>
+		{/if}
+
 		<!-- Desktop Table -->
 		<div class="hidden overflow-x-auto md:block">
 			<table class="min-w-full border-collapse text-left text-sm">
@@ -643,6 +838,14 @@
 									type="text"
 									maxlength={ORDER_FIELD_LIMITS.sku}
 									bind:value={line.sku}
+									oninput={(e) =>
+										openInlineSearch(
+											line.clientKey,
+											'sku',
+											e.currentTarget,
+											e.currentTarget.value
+										)}
+									onkeydown={(e) => handleInlineKeydown(e, line.clientKey, 'sku', line.sku)}
 									aria-label="SKU"
 									placeholder="SKU"
 									class="block w-full rounded-lg border border-transparent bg-transparent px-2 py-1 text-sm font-medium text-slate-700 placeholder:text-slate-400 hover:border-slate-200 focus:border-green-700 focus:bg-white focus:outline-none"
@@ -655,6 +858,14 @@
 										type="text"
 										maxlength={ORDER_FIELD_LIMITS.line_name}
 										bind:value={line.name}
+										oninput={(e) =>
+											openInlineSearch(
+												line.clientKey,
+												'name',
+												e.currentTarget,
+												e.currentTarget.value
+											)}
+										onkeydown={(e) => handleInlineKeydown(e, line.clientKey, 'name', line.name)}
 										aria-label="Product name"
 										placeholder="Product name"
 										class="block w-full rounded-md border border-transparent bg-transparent px-2 py-0.5 text-sm font-semibold text-slate-900 placeholder:font-normal placeholder:text-slate-400 hover:border-slate-200 focus:border-green-700 focus:bg-white focus:outline-none"
@@ -819,6 +1030,14 @@
 								type="text"
 								maxlength={ORDER_FIELD_LIMITS.sku}
 								bind:value={line.sku}
+								oninput={(e) =>
+									openInlineSearch(
+										line.clientKey,
+										'sku',
+										e.currentTarget,
+										e.currentTarget.value
+									)}
+								onkeydown={(e) => handleInlineKeydown(e, line.clientKey, 'sku', line.sku)}
 								class="mt-1 block w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-sm"
 							/>
 						</label>
@@ -841,6 +1060,14 @@
 								type="text"
 								maxlength={ORDER_FIELD_LIMITS.line_name}
 								bind:value={line.name}
+								oninput={(e) =>
+									openInlineSearch(
+										line.clientKey,
+										'name',
+										e.currentTarget,
+										e.currentTarget.value
+									)}
+								onkeydown={(e) => handleInlineKeydown(e, line.clientKey, 'name', line.name)}
 								class="mt-1 block w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-sm font-medium"
 							/>
 						</label>
@@ -986,11 +1213,118 @@
 	</div>
 </section>
 
+{#if inlineTarget}
+	<div
+		bind:this={inlineDropdownEl}
+		role="listbox"
+		aria-label="Matching products"
+		style={inlineDropdownStyle}
+		class="fixed z-40 flex flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xl"
+	>
+		<div class="overflow-y-auto">
+			{#if inlineError}
+				<div class="px-4 py-3 text-xs text-red-600">{inlineError}</div>
+			{:else if inlineSearching && inlineResults.length === 0}
+				<div role="status" class="flex items-center gap-2.5 px-4 py-3.5 text-xs font-medium text-slate-600">
+					<svg class="h-4 w-4 shrink-0 animate-spin text-green-700" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+						<circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="3"></circle>
+						<path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v3a5 5 0 00-5 5H4z"></path>
+					</svg>
+					<span>Searching products...</span>
+				</div>
+			{:else if inlineResults.length === 0}
+				<div class="px-4 py-3 text-xs text-slate-500">
+					No matching active products found. Keep typing to use a custom value.
+				</div>
+			{:else}
+				{#if inlineSearching}
+					<div
+						role="status"
+						class="flex items-center gap-2 border-b border-green-100 bg-green-50/70 px-3.5 py-2 text-xs font-medium text-green-800"
+					>
+						<svg class="h-3.5 w-3.5 shrink-0 animate-spin" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+							<circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="3"></circle>
+							<path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v3a5 5 0 00-5 5H4z"></path>
+						</svg>
+						<span>Searching products...</span>
+					</div>
+				{/if}
+				<div class={inlineSearching ? 'pointer-events-none opacity-50 transition-opacity' : ''}>
+					{#each inlineResults as product, idx (product.id)}
+						<button
+							type="button"
+							role="option"
+							aria-selected={inlineActiveIndex === idx}
+							onmousedown={(e) => e.preventDefault()}
+							onmouseenter={() => (inlineActiveIndex = idx)}
+							onclick={() => {
+								if (inlineTarget) {
+									applyProductToLine(inlineTarget.clientKey, product);
+								}
+							}}
+							class="flex w-full items-center gap-3 border-b border-slate-100 px-3.5 py-2.5 text-left transition-colors last:border-b-0 {inlineActiveIndex === idx
+								? 'bg-green-50'
+								: 'hover:bg-slate-50'}"
+						>
+							{#if product.image_url && !failedImageUrls[product.image_url]}
+								<img
+									src={product.image_url}
+									alt={product.model || product.sku}
+									onerror={() => {
+										if (product.image_url) failedImageUrls[product.image_url] = true;
+									}}
+									class="h-9 w-9 shrink-0 rounded-lg border border-slate-200 bg-white object-contain p-0.5"
+								/>
+							{:else}
+								<div
+									class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-slate-50 text-slate-400"
+									aria-hidden="true"
+								>
+									<svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6">
+										<path
+											stroke-linecap="round"
+											stroke-linejoin="round"
+											d="M21 7.5l-9-5.25L3 7.5m18 0l-9 5.25m9-5.25v9l-9 5.25M3 7.5l9 5.25M3 7.5v9l9 5.25m0-9v9"
+										/>
+									</svg>
+								</div>
+							{/if}
+
+							<div class="min-w-0 flex-1">
+								<div class="flex flex-wrap items-center gap-2">
+									<span class="font-mono text-xs font-bold text-slate-900">{product.sku}</span>
+									{#if product.tax_free}
+										<span class="rounded bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800 ring-1 ring-amber-600/20 ring-inset">
+											Tax Free
+										</span>
+									{/if}
+								</div>
+								<p class="truncate text-xs font-medium text-slate-700">
+									{product.model || product.sku}
+								</p>
+							</div>
+
+							<span class="shrink-0 text-xs font-semibold tabular-nums text-slate-900">
+								{formatCurrency(product.default_price, 2)}
+							</span>
+						</button>
+					{/each}
+				</div>
+			{/if}
+		</div>
+
+		<div class="border-t border-slate-100 bg-slate-50 px-3 py-1.5 text-[11px] text-slate-500">
+			Select a product to update this line, or keep typing for a custom entry.
+		</div>
+	</div>
+{/if}
+
 {#if importModalOpen}
 	<div class="fixed inset-0 z-50 flex items-center justify-center p-4">
 		<button
 			type="button"
 			aria-label="Close import modal"
+			disabled={importing}
 			onclick={() => (importModalOpen = false)}
 			class="fixed inset-0 bg-slate-900/50 backdrop-blur-[1px]"
 		></button>
@@ -1007,16 +1341,20 @@
 				</h3>
 				<button
 					type="button"
+					disabled={importing}
 					onclick={() => (importModalOpen = false)}
 					aria-label="Close"
-					class="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+					class="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 disabled:opacity-50"
 				>
 					&times;
 				</button>
 			</div>
 
 			<p class="mt-1 text-xs text-slate-500">
-				Paste CSV or tab-separated rows (<code class="rounded bg-slate-100 px-1 py-0.5">SKU, Name, Qty, Price, Disc%, Note</code>) or upload a CSV file.
+				Paste CSV or tab-separated rows with or without headers (e.g.
+				<code class="rounded bg-slate-100 px-1 py-0.5">SKU, Qty</code> or
+				<code class="rounded bg-slate-100 px-1 py-0.5">SKU, Name, Qty, Price, Disc%, Note</code>).
+				Matching active SKUs automatically fill name, price, tax-free status, and image.
 			</p>
 
 			{#if importError}
@@ -1030,7 +1368,8 @@
 					<span class="sr-only">Upload CSV file</span>
 					<input
 						type="file"
-						accept=".csv,.txt,text/csv"
+						accept=".csv,.txt,.tsv,text/csv,text/tab-separated-values"
+						disabled={importing}
 						onchange={handleImportFile}
 						class="block w-full text-xs text-slate-600 file:mr-3 file:rounded-lg file:border file:border-slate-300 file:bg-slate-50 file:px-3 file:py-1.5 file:text-xs file:font-medium file:text-slate-700 hover:file:bg-slate-100"
 					/>
@@ -1038,26 +1377,37 @@
 
 				<textarea
 					rows="6"
+					disabled={importing}
 					bind:value={importText}
-					placeholder={"ULTRA-NEU-5L, RapidClean Ultra Neutral Cleaner, 2, 101.31, 0, 5 Litre\nULTRA-SPK-5L, RapidClean Ultra Sparkle, 1, 74.88, 5, 5 Litre"}
-					class="block w-full rounded-xl border border-slate-300 bg-white p-3 font-mono text-xs text-slate-900 focus:border-green-700 focus:ring-2 focus:ring-green-600/15 focus:outline-none"
+					placeholder={"SKU, Qty\n140420, 2\n140430, 1\n\nOr: SKU, Name, Qty, Price, Disc%, Note"}
+					class="block w-full rounded-xl border border-slate-300 bg-white p-3 font-mono text-xs text-slate-900 focus:border-green-700 focus:ring-2 focus:ring-green-600/15 focus:outline-none disabled:opacity-60"
 				></textarea>
 			</div>
 
 			<div class="mt-4 flex items-center justify-end gap-2">
 				<button
 					type="button"
+					disabled={importing}
 					onclick={() => (importModalOpen = false)}
-					class="min-h-10 rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
+					class="min-h-10 rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-60"
 				>
 					Cancel
 				</button>
 				<button
 					type="button"
+					disabled={importing}
 					onclick={handleApplyImport}
-					class="min-h-10 rounded-lg bg-green-700 px-4 py-2 text-sm font-semibold text-white hover:bg-green-800"
+					class="inline-flex min-h-10 items-center justify-center gap-2 rounded-lg bg-green-700 px-4 py-2 text-sm font-semibold text-white hover:bg-green-800 disabled:cursor-not-allowed disabled:opacity-70"
 				>
-					Import Lines
+					{#if importing}
+						<svg class="h-4 w-4 animate-spin" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+							<circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="3"></circle>
+							<path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v3a5 5 0 00-5 5H4z"></path>
+						</svg>
+						<span>Importing...</span>
+					{:else}
+						<span>Import Lines</span>
+					{/if}
 				</button>
 			</div>
 		</div>

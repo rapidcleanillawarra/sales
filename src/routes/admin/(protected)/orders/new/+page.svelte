@@ -1,11 +1,13 @@
 <script lang="ts">
 	import OrderForm from '#lib/components/orders/OrderForm.svelte';
+	import { buildOrderDraftStorageKey } from '#lib/orders/draft-storage.ts';
 	import type { PageProps } from './$types';
 
 	let { data, form }: PageProps = $props();
 
 	const initialValues = $derived(form?.values ?? data.initialValues);
 	const initialCustomer = $derived(data.initialCustomer);
+	const draftStorageKey = $derived(buildOrderDraftStorageKey(data.user?.id));
 </script>
 
 <svelte:head>
@@ -31,5 +33,6 @@
 		fieldErrors={form?.fieldErrors ?? {}}
 		formError={form?.error ?? null}
 		cancelHref="/admin/orders"
+		{draftStorageKey}
 	/>
 </div>

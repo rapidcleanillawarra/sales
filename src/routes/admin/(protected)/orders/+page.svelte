@@ -6,6 +6,13 @@
 		buildOrderCustomerDisplayName,
 		formatCurrency
 	} from '#lib/orders/constants.ts';
+	import {
+		buildOrderDraftStorageKey,
+		clearOrderDraft,
+		countDraftNonBlankLines,
+		loadOrderDraft,
+		type SavedOrderDraft
+	} from '#lib/orders/draft-storage.ts';
 	import type { PageProps } from './$types';
 
 	type OrderRow = PageProps['data']['orders'][number];
@@ -14,6 +21,45 @@
 
 	let orderPendingDelete = $state<OrderRow | null>(null);
 	let deleting = $state(false);
+	let savedDraft = $state<SavedOrderDraft | null>(null);
+	let confirmDiscardDraft = $state(false);
+
+	const draftStorageKey = $derived(buildOrderDraftStorageKey(data.user?.id));
+
+	$effect(() => {
+		if (typeof window === 'undefined') return;
+		const key = draftStorageKey;
+		savedDraft = loadOrderDraft(key);
+		confirmDiscardDraft = false;
+
+		function handleStorage(event: StorageEvent) {
+			if (event.key !== key && event.key !== null) return;
+			savedDraft = loadOrderDraft(key);
+			confirmDiscardDraft = false;
+		}
+
+		window.addEventListener('storage', handleStorage);
+		return () => {
+			window.removeEventListener('storage', handleStorage);
+		};
+	});
+
+	function handleDiscardDraft() {
+		clearOrderDraft(draftStorageKey);
+		savedDraft = null;
+		confirmDiscardDraft = false;
+	}
+
+	function formatDraftDateTime(iso: string): string {
+		const date = new Date(iso);
+		if (Number.isNaN(date.getTime())) return '';
+		return date.toLocaleString('en-AU', {
+			day: '2-digit',
+			month: 'short',
+			hour: 'numeric',
+			minute: '2-digit'
+		});
+	}
 
 	const totalPages = $derived(Math.max(1, Math.ceil(data.totalCount / data.pageSize)));
 	const hasActiveFilters = $derived(
@@ -111,6 +157,62 @@
 	{:else if form?.deleted || data.deleted}
 		<div class="rounded-lg border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-800" role="status">
 			Order deleted successfully.
+		</div>
+	{/if}
+
+	{#if savedDraft}
+		{@const draftCustomer = buildOrderCustomerDisplayName(savedDraft.values)}
+		{@const draftLinesCount = countDraftNonBlankLines(savedDraft.values)}
+		{@const draftSavedTime = formatDraftDateTime(savedDraft.updatedAt)}
+		<div
+			role="status"
+			class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50/90 px-4 py-3.5 text-sm text-amber-950 shadow-xs"
+		>
+			<div class="space-y-0.5">
+				<p class="font-semibold">
+					Unsaved {savedDraft.values.order_type} draft in progress
+				</p>
+				<p class="text-xs text-amber-900">
+					{draftCustomer} · {draftLinesCount} line{draftLinesCount === 1 ? '' : 's'}
+					{#if draftSavedTime}
+						· Saved {draftSavedTime}
+					{/if}
+				</p>
+			</div>
+
+			<div class="flex flex-wrap items-center gap-2">
+				<a
+					href="/admin/orders/new"
+					class="inline-flex min-h-9 items-center justify-center rounded-lg bg-slate-900 px-3.5 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-slate-800"
+				>
+					Resume Draft
+				</a>
+
+				{#if confirmDiscardDraft}
+					<button
+						type="button"
+						onclick={handleDiscardDraft}
+						class="inline-flex min-h-9 items-center justify-center rounded-lg bg-red-600 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-red-700"
+					>
+						Confirm discard
+					</button>
+					<button
+						type="button"
+						onclick={() => (confirmDiscardDraft = false)}
+						class="inline-flex min-h-9 items-center justify-center rounded-lg border border-amber-300 bg-white px-3 py-1.5 text-xs font-medium text-amber-950 transition-colors hover:bg-amber-100"
+					>
+						Cancel
+					</button>
+				{:else}
+					<button
+						type="button"
+						onclick={() => (confirmDiscardDraft = true)}
+						class="inline-flex min-h-9 items-center justify-center rounded-lg border border-amber-300 bg-white px-3 py-1.5 text-xs font-medium text-amber-950 transition-colors hover:bg-amber-100"
+					>
+						Discard
+					</button>
+				{/if}
+			</div>
 		</div>
 	{/if}
 

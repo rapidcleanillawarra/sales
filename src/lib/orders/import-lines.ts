@@ -1,0 +1,365 @@
+import {
+	ORDER_FIELD_LIMITS,
+	createEmptyOrderLine,
+	type OrderLineDraft,
+	type ProductSearchOption
+} from './constants.ts';
+
+export interface ParsedImportRow {
+	sku: string;
+	name: string;
+	qty: number;
+	bko: number;
+	unitPrice: number;
+	discountPercent: number;
+	taxFree: boolean;
+	note: string;
+	hasExplicitName: boolean;
+	hasExplicitPrice: boolean;
+	hasExplicitTaxFree: boolean;
+}
+
+export interface ImportHydrationResult {
+	lines: OrderLineDraft[];
+	matchedCount: number;
+	unmatchedSkus: string[];
+}
+
+type ImportColumnKey =
+	| 'sku'
+	| 'name'
+	| 'qty'
+	| 'bko'
+	| 'price'
+	| 'discount'
+	| 'note'
+	| 'tax_free';
+
+const HEADER_ALIAS_MAP: Record<string, ImportColumnKey> = {
+	sku: 'sku',
+	item: 'sku',
+	'item code': 'sku',
+	code: 'sku',
+	'product code': 'sku',
+	part: 'sku',
+	'part number': 'sku',
+	name: 'name',
+	model: 'name',
+	product: 'name',
+	'product name': 'name',
+	description: 'name',
+	title: 'name',
+	qty: 'qty',
+	quantity: 'qty',
+	bko: 'bko',
+	backorder: 'bko',
+	'back order': 'bko',
+	price: 'price',
+	'unit price': 'price',
+	rate: 'price',
+	disc: 'discount',
+	'disc%': 'discount',
+	discount: 'discount',
+	'discount%': 'discount',
+	'discount percent': 'discount',
+	note: 'note',
+	notes: 'note',
+	size: 'note',
+	'line note': 'note',
+	'tax free': 'tax_free',
+	tf: 'tax_free',
+	tax_free: 'tax_free',
+	taxfree: 'tax_free'
+};
+
+export function parseCsvRow(row: string, delimiter: string): string[] {
+	const cells: string[] = [];
+	let current = '';
+	let inQuotes = false;
+
+	for (let i = 0; i < row.length; i++) {
+		const char = row[i];
+		if (char === '"') {
+			if (inQuotes && row[i + 1] === '"') {
+				current += '"';
+				i++;
+			} else {
+				inQuotes = !inQuotes;
+			}
+		} else if (char === delimiter && !inQuotes) {
+			cells.push(current.trim());
+			current = '';
+		} else {
+			current += char;
+		}
+	}
+	cells.push(current.trim());
+	return cells;
+}
+
+export function parseNumericCell(raw: string): number | null {
+	const trimmed = raw.trim();
+	if (!trimmed) return null;
+	const cleaned = trimmed
+		.replace(/^(?:AUD|USD|NZD)\s*/i, '')
+		.replace(/[$%,\s]/g, '');
+	if (!cleaned || !/^-?\d+(\.\d+)?$/.test(cleaned)) return null;
+	const parsed = Number(cleaned);
+	return Number.isFinite(parsed) ? parsed : null;
+}
+
+function parseBooleanCell(raw: string): boolean | null {
+	const normalized = raw.trim().toLowerCase();
+	if (!normalized) return null;
+	if (['true', '1', 'yes', 'y', 'tf'].includes(normalized)) return true;
+	if (['false', '0', 'no', 'n'].includes(normalized)) return false;
+	return null;
+}
+
+function detectDelimiter(rawRows: string[]): string {
+	for (const row of rawRows) {
+		if (row.includes('\t')) return '\t';
+		if (row.includes(',')) return ',';
+		if (row.includes(';')) return ';';
+	}
+	return ',';
+}
+
+function normalizeHeaderName(cell: string): string {
+	return cell.trim().toLowerCase().replace(/[_-]+/g, ' ').replace(/\s+/g, ' ');
+}
+
+function detectHeaderMapping(cells: string[]): Map<ImportColumnKey, number> | null {
+	const mapping = new Map<ImportColumnKey, number>();
+
+	for (let i = 0; i < cells.length; i++) {
+		const normalized = normalizeHeaderName(cells[i]);
+		const key = HEADER_ALIAS_MAP[normalized] ?? HEADER_ALIAS_MAP[cells[i].trim().toLowerCase()];
+		if (key && !mapping.has(key)) {
+			mapping.set(key, i);
+		}
+	}
+
+	if (mapping.has('sku') || (mapping.size >= 2 && mapping.has('name'))) {
+		return mapping;
+	}
+
+	return null;
+}
+
+function buildRowFromHeader(
+	cols: string[],
+	headerMap: Map<ImportColumnKey, number>
+): ParsedImportRow | null {
+	const get = (key: ImportColumnKey): string => {
+		const idx = headerMap.get(key);
+		return idx !== undefined ? (cols[idx] ?? '').trim() : '';
+	};
+
+	const sku = get('sku').slice(0, ORDER_FIELD_LIMITS.sku);
+	const name = get('name').slice(0, ORDER_FIELD_LIMITS.line_name);
+	if (!sku && !name) return null;
+
+	const qtyParsed = parseNumericCell(get('qty'));
+	const bkoParsed = parseNumericCell(get('bko'));
+	const priceRaw = get('price');
+	const priceParsed = parseNumericCell(priceRaw);
+	const discParsed = parseNumericCell(get('discount'));
+	const taxFreeParsed = parseBooleanCell(get('tax_free'));
+	const note = get('note').slice(0, ORDER_FIELD_LIMITS.line_note);
+
+	return {
+		sku,
+		name,
+		qty: qtyParsed !== null && qtyParsed >= 0 ? Math.floor(qtyParsed) : 1,
+		bko: bkoParsed !== null && bkoParsed >= 0 ? Math.floor(bkoParsed) : 0,
+		unitPrice: priceParsed !== null && priceParsed >= 0 ? priceParsed : 0,
+		discountPercent:
+			discParsed !== null && discParsed >= 0 && discParsed <= 100 ? discParsed : 0,
+		taxFree: taxFreeParsed ?? false,
+		note,
+		hasExplicitName: name.length > 0,
+		hasExplicitPrice: priceRaw.length > 0 && priceParsed !== null && priceParsed >= 0,
+		hasExplicitTaxFree: taxFreeParsed !== null
+	};
+}
+
+function buildRowWithoutHeader(cols: string[]): ParsedImportRow | null {
+	const col0 = (cols[0] ?? '').trim();
+	const col1 = (cols[1] ?? '').trim();
+	if (!col0 && !col1) return null;
+
+	if (cols.length === 1) {
+		return {
+			sku: col0.slice(0, ORDER_FIELD_LIMITS.sku),
+			name: '',
+			qty: 1,
+			bko: 0,
+			unitPrice: 0,
+			discountPercent: 0,
+			taxFree: false,
+			note: '',
+			hasExplicitName: false,
+			hasExplicitPrice: false,
+			hasExplicitTaxFree: false
+		};
+	}
+
+	const col1Num = parseNumericCell(col1);
+	const isSkuQtyFirst = col1Num !== null && col1Num >= 0;
+
+	if (cols.length === 2) {
+		if (isSkuQtyFirst) {
+			return {
+				sku: col0.slice(0, ORDER_FIELD_LIMITS.sku),
+				name: '',
+				qty: Math.floor(col1Num),
+				bko: 0,
+				unitPrice: 0,
+				discountPercent: 0,
+				taxFree: false,
+				note: '',
+				hasExplicitName: false,
+				hasExplicitPrice: false,
+				hasExplicitTaxFree: false
+			};
+		}
+
+		const name = col1.slice(0, ORDER_FIELD_LIMITS.line_name);
+		return {
+			sku: col0.slice(0, ORDER_FIELD_LIMITS.sku),
+			name,
+			qty: 1,
+			bko: 0,
+			unitPrice: 0,
+			discountPercent: 0,
+			taxFree: false,
+			note: '',
+			hasExplicitName: name.length > 0,
+			hasExplicitPrice: false,
+			hasExplicitTaxFree: false
+		};
+	}
+
+	if (isSkuQtyFirst) {
+		const priceRaw = (cols[2] ?? '').trim();
+		const priceParsed = parseNumericCell(priceRaw);
+		const discParsed = parseNumericCell(cols[3] ?? '');
+		const note = (cols[4] ?? '').trim().slice(0, ORDER_FIELD_LIMITS.line_note);
+
+		return {
+			sku: col0.slice(0, ORDER_FIELD_LIMITS.sku),
+			name: '',
+			qty: Math.floor(col1Num),
+			bko: 0,
+			unitPrice: priceParsed !== null && priceParsed >= 0 ? priceParsed : 0,
+			discountPercent:
+				discParsed !== null && discParsed >= 0 && discParsed <= 100 ? discParsed : 0,
+			taxFree: false,
+			note,
+			hasExplicitName: false,
+			hasExplicitPrice: priceRaw.length > 0 && priceParsed !== null && priceParsed >= 0,
+			hasExplicitTaxFree: false
+		};
+	}
+
+	const name = col1.slice(0, ORDER_FIELD_LIMITS.line_name);
+	const qtyParsed = parseNumericCell(cols[2] ?? '');
+	const priceRaw = (cols[3] ?? '').trim();
+	const priceParsed = parseNumericCell(priceRaw);
+	const discParsed = parseNumericCell(cols[4] ?? '');
+	const note = (cols[5] ?? '').trim().slice(0, ORDER_FIELD_LIMITS.line_note);
+
+	return {
+		sku: col0.slice(0, ORDER_FIELD_LIMITS.sku),
+		name,
+		qty: qtyParsed !== null && qtyParsed >= 0 ? Math.floor(qtyParsed) : 1,
+		bko: 0,
+		unitPrice: priceParsed !== null && priceParsed >= 0 ? priceParsed : 0,
+		discountPercent:
+			discParsed !== null && discParsed >= 0 && discParsed <= 100 ? discParsed : 0,
+		taxFree: false,
+		note,
+		hasExplicitName: name.length > 0,
+		hasExplicitPrice: priceRaw.length > 0 && priceParsed !== null && priceParsed >= 0,
+		hasExplicitTaxFree: false
+	};
+}
+
+export function parseImportLinesText(rawText: string): ParsedImportRow[] {
+	const cleaned = rawText.replace(/^\uFEFF/, '');
+	const rawRows = cleaned
+		.split(/\r?\n/)
+		.map((r) => r.trim())
+		.filter(Boolean);
+
+	if (rawRows.length === 0) return [];
+
+	const delimiter = detectDelimiter(rawRows);
+	const firstCols = parseCsvRow(rawRows[0], delimiter);
+	const headerMap = detectHeaderMapping(firstCols);
+	const startIdx = headerMap ? 1 : 0;
+
+	const parsed: ParsedImportRow[] = [];
+	for (let i = startIdx; i < rawRows.length; i++) {
+		const cols = parseCsvRow(rawRows[i], delimiter);
+		const row = headerMap ? buildRowFromHeader(cols, headerMap) : buildRowWithoutHeader(cols);
+		if (row) {
+			parsed.push(row);
+		}
+	}
+
+	return parsed;
+}
+
+export function hydrateImportedLines(
+	rows: ParsedImportRow[],
+	catalogProducts: ProductSearchOption[]
+): ImportHydrationResult {
+	const catalogBySku = new Map<string, ProductSearchOption>();
+	for (const product of catalogProducts) {
+		catalogBySku.set(product.sku.trim().toLowerCase(), product);
+	}
+
+	const lines: OrderLineDraft[] = [];
+	const unmatchedSeen = new Set<string>();
+	const unmatchedSkus: string[] = [];
+	let matchedCount = 0;
+
+	for (const row of rows) {
+		const product = row.sku ? catalogBySku.get(row.sku.toLowerCase()) : undefined;
+
+		if (product) {
+			matchedCount += 1;
+		} else if (row.sku) {
+			const lower = row.sku.toLowerCase();
+			if (!unmatchedSeen.has(lower)) {
+				unmatchedSeen.add(lower);
+				unmatchedSkus.push(row.sku);
+			}
+		}
+
+		const line = createEmptyOrderLine();
+		line.sku = (product ? product.sku : row.sku).slice(0, ORDER_FIELD_LIMITS.sku);
+		line.name = (
+			row.hasExplicitName ? row.name : (product?.model || product?.sku || row.sku)
+		).slice(0, ORDER_FIELD_LIMITS.line_name);
+		line.qty = String(row.qty);
+		line.bko = row.bko > 0 ? String(row.bko) : '';
+		line.unit_price = (
+			row.hasExplicitPrice ? row.unitPrice : Number(product?.default_price ?? 0)
+		).toFixed(2);
+		line.discount_percent = row.discountPercent.toFixed(2);
+		line.tax_free = row.hasExplicitTaxFree ? row.taxFree : Boolean(product?.tax_free);
+		line.image_url = product?.image_url ?? null;
+		line.line_note = row.note;
+
+		lines.push(line);
+	}
+
+	return {
+		lines,
+		matchedCount,
+		unmatchedSkus
+	};
+}

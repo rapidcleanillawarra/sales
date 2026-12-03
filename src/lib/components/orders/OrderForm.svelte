@@ -373,6 +373,7 @@
 		{mode}
 		bind:lines
 		bind:taxInclusive
+		{taxRate}
 		lineError={fieldErrors.lines ?? null}
 	/>
 

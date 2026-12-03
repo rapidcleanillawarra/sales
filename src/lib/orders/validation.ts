@@ -614,8 +614,7 @@ export function parseAndValidateOrderForm(formData: FormData): OrderValidationRe
 		const isCompletelyBlank =
 			!draft.sku &&
 			!draft.name &&
-			draft.qty === '' &&
-			draft.bko === '' &&
+			(draft.bko === '' || bkoNum === 0) &&
 			(draft.unit_price === '' || priceNum === 0);
 
 		if (isCompletelyBlank) {

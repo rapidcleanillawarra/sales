@@ -198,6 +198,8 @@ function formatMaropostErrorMessage(action: string, details: MaropostMessageEntr
 	return `Maropost ${action} returned an error response.`;
 }
 
+const DEFAULT_MAROPOST_TIMEOUT_MS = 25_000;
+
 export async function maropostRequest<
 	TResponse extends MaropostBaseResponse = MaropostBaseResponse
 >(
@@ -219,12 +221,32 @@ export async function maropostRequest<
 		headers['Netoapi-Username'] = config.username;
 	}
 
-	const response = await fetchFn(config.url, {
-		method: 'POST',
-		headers,
-		body: JSON.stringify(payload),
-		signal: options.signal
-	});
+	const signal =
+		options.signal ??
+		(typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+			? AbortSignal.timeout(DEFAULT_MAROPOST_TIMEOUT_MS)
+			: undefined);
+
+	let response: Response;
+	try {
+		response = await fetchFn(config.url, {
+			method: 'POST',
+			headers,
+			body: JSON.stringify(payload),
+			signal
+		});
+	} catch (err) {
+		if (err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError')) {
+			throw new MaropostApiError(
+				`Maropost ${action} timed out after ${DEFAULT_MAROPOST_TIMEOUT_MS / 1000}s.`,
+				{ action, status: 504 }
+			);
+		}
+		throw new MaropostApiError(
+			`Maropost ${action} network error: ${err instanceof Error ? err.message : 'Unknown error'}`,
+			{ action, status: 502 }
+		);
+	}
 
 	const rawText = await response.text();
 	let data: TResponse;

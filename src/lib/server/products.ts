@@ -121,6 +121,15 @@ export async function startProductSyncRun(
 	supabase: SupabaseClient<Database>,
 	userId: string
 ): Promise<{ id: string }> {
+	await supabase
+		.from('product_sync_runs')
+		.update({
+			status: 'cancelled',
+			error_message: 'Superseded by a new sync run.',
+			finished_at: new Date().toISOString()
+		})
+		.eq('status', 'running');
+
 	const { data, error } = await supabase
 		.from('product_sync_runs')
 		.insert({

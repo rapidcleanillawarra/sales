@@ -7,11 +7,17 @@
 	let { data, children }: LayoutProps = $props();
 
 	let mobileMenuOpen = $state(false);
+	let settingsMenuOverride = $state<boolean | null>(null);
 	const superadmin = $derived(isSuperAdmin(data.role));
 	const pathname = $derived(page.url.pathname);
+	const isSettingsActive = $derived(pathname.startsWith('/admin/settings'));
+	const settingsMenuOpen = $derived(settingsMenuOverride ?? isSettingsActive);
 
 	afterNavigate(() => {
 		mobileMenuOpen = false;
+		if (page.url.pathname.startsWith('/admin/settings')) {
+			settingsMenuOverride = null;
+		}
 	});
 
 	$effect(() => {
@@ -76,6 +82,44 @@
 		>
 			Users &amp; Roles
 		</a>
+
+		<div>
+			<button
+				type="button"
+				aria-expanded={settingsMenuOpen}
+				onclick={() => (settingsMenuOverride = !settingsMenuOpen)}
+				class="flex w-full items-center justify-between rounded-lg px-3 text-left transition-colors {mobile ? 'min-h-11 py-2.5' : 'py-2'} {isSettingsActive
+					? 'bg-slate-100 text-slate-900'
+					: 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'}"
+			>
+				<span>Settings</span>
+				<svg
+					class="h-4 w-4 shrink-0 transition-transform {settingsMenuOpen ? 'rotate-180' : ''}"
+					viewBox="0 0 20 20"
+					fill="currentColor"
+					aria-hidden="true"
+				>
+					<path
+						fill-rule="evenodd"
+						d="M5.23 7.21a.75.75 0 011.06.02L10 11.168l3.71-3.938a.75.75 0 111.08 1.04l-4.25 4.5a.75.75 0 01-1.08 0l-4.25-4.5a.75.75 0 01.02-1.06z"
+						clip-rule="evenodd"
+					/>
+				</svg>
+			</button>
+
+			{#if settingsMenuOpen}
+				<div class="mt-1 ml-3 space-y-1 border-l border-slate-200 pl-3">
+					<a
+						href="/admin/settings/neto-maropost"
+						class="flex items-center rounded-lg px-3 transition-colors {mobile ? 'min-h-11 py-2.5' : 'py-2'} {pathname.startsWith('/admin/settings/neto-maropost')
+							? 'bg-slate-100 text-slate-900'
+							: 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'}"
+					>
+						Neto Maropost connection
+					</a>
+				</div>
+			{/if}
+		</div>
 	{/if}
 
 	<a

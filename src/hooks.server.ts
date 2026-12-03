@@ -83,7 +83,9 @@ export const handle: Handle = async ({ event, resolve }) => {
 	const isUsersPath = pathname === '/admin/users' || pathname.startsWith('/admin/users/');
 	const isProductsPath =
 		pathname === '/admin/products' || pathname.startsWith('/admin/products/');
-	const isSuperAdminOnlyPath = isUsersPath || isProductsPath;
+	const isSettingsPath =
+		pathname === '/admin/settings' || pathname.startsWith('/admin/settings/');
+	const isSuperAdminOnlyPath = isUsersPath || isProductsPath || isSettingsPath;
 
 	if (isAdminPath && !isLogoutPath) {
 		const { session, user, role } = await event.locals.safeGetSession();

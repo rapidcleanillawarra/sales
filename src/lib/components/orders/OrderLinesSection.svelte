@@ -62,6 +62,7 @@
 		| 'model'
 		| 'is_active'
 		| 'default_price'
+		| 'default_purchase_price'
 		| 'tax_free'
 		| 'image_url';
 

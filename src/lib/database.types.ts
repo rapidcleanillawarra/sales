@@ -516,6 +516,7 @@ export type Database = {
         Row: {
           created_at: string
           default_price: number
+          default_purchase_price: number
           id: number
           image_url: string | null
           is_active: boolean
@@ -531,6 +532,7 @@ export type Database = {
         Insert: {
           created_at?: string
           default_price?: number
+          default_purchase_price?: number
           id?: never
           image_url?: string | null
           is_active?: boolean
@@ -545,6 +547,7 @@ export type Database = {
         Update: {
           created_at?: string
           default_price?: number
+          default_purchase_price?: number
           id?: never
           image_url?: string | null
           is_active?: boolean

@@ -77,6 +77,7 @@ export interface MaropostItem {
 	Model?: string;
 	Brand?: string;
 	DefaultPrice?: string;
+	DefaultPurchasePrice?: string;
 	RRP?: string;
 	IsActive?: string;
 	TaxFreeItem?: string | boolean;

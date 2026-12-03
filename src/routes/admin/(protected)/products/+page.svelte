@@ -212,6 +212,9 @@
 								<span class="font-semibold tabular-nums text-slate-900">
 									{formatCurrency(Number(product.default_price ?? 0), 2)}
 								</span>
+								<span class="tabular-nums text-slate-500">
+									Cost {formatCurrency(Number(product.default_purchase_price ?? 0), 2)}
+								</span>
 								{#if product.tax_free}
 									<span class="rounded bg-amber-50 px-1.5 py-0.5 text-[11px] font-medium text-amber-800 ring-1 ring-amber-600/20 ring-inset">
 										Tax Free
@@ -235,6 +238,7 @@
 							<th class="px-4 py-3.5">SKU</th>
 							<th class="px-4 py-3.5">Model</th>
 							<th class="px-4 py-3.5 text-right">Default Price</th>
+							<th class="px-4 py-3.5 text-right">Purchase Price</th>
 							<th class="px-4 py-3.5 text-center">Tax Free</th>
 							<th class="px-4 py-3.5">Status</th>
 							<th class="px-4 py-3.5">Last Synced</th>
@@ -275,6 +279,9 @@
 								<td class="px-4 py-3 text-slate-800">{product.model || '—'}</td>
 								<td class="px-4 py-3 text-right font-medium tabular-nums text-slate-900">
 									{formatCurrency(Number(product.default_price ?? 0), 2)}
+								</td>
+								<td class="px-4 py-3 text-right tabular-nums text-slate-600">
+									{formatCurrency(Number(product.default_purchase_price ?? 0), 2)}
 								</td>
 								<td class="px-4 py-3 text-center">
 									{#if product.tax_free}

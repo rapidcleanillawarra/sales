@@ -421,7 +421,7 @@
 					in batches of <span class="font-medium tabular-nums">{data.pageSize}</span> items per page.
 				</p>
 				<div class="flex flex-wrap gap-1.5 pt-1">
-					{#each ['SKU', 'Model', 'IsActive', 'DefaultPrice', 'TaxFreeItem', 'Images', 'InventoryID'] as field (field)}
+					{#each ['SKU', 'Model', 'IsActive', 'DefaultPrice', 'DefaultPurchasePrice', 'TaxFreeItem', 'Images', 'InventoryID'] as field (field)}
 						<span class="inline-flex items-center rounded-md bg-slate-100 px-2 py-0.5 font-mono text-xs text-slate-700">
 							{field}
 						</span>

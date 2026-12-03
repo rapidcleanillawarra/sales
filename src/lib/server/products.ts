@@ -14,6 +14,7 @@ export const MAROPOST_PRODUCT_OUTPUT_SELECTOR = [
 	'Model',
 	'IsActive',
 	'DefaultPrice',
+	'DefaultPurchasePrice',
 	'TaxFreeItem',
 	'Images'
 ] as const;
@@ -112,6 +113,7 @@ export function mapMaropostItemsToRows(
 			model,
 			is_active: item.IsActive === undefined ? true : parseMaropostBoolean(item.IsActive),
 			default_price: parseMaropostPrice(item.DefaultPrice),
+			default_purchase_price: parseMaropostPrice(item.DefaultPurchasePrice),
 			tax_free: parseMaropostBoolean(item.TaxFreeItem),
 			image_url: extractPrimaryImageUrl(item.Images),
 			last_sync_id: syncId,
@@ -483,6 +485,7 @@ export type ProductRefreshField =
 	| 'model'
 	| 'is_active'
 	| 'default_price'
+	| 'default_purchase_price'
 	| 'tax_free'
 	| 'image_url';
 
@@ -559,11 +562,13 @@ export async function refreshProductFromMaropost(params: {
 		model: typeof matched.Model === 'string' ? matched.Model.trim() : '',
 		is_active: matched.IsActive === undefined ? true : parseMaropostBoolean(matched.IsActive),
 		default_price: parseMaropostPrice(matched.DefaultPrice),
+		default_purchase_price: parseMaropostPrice(matched.DefaultPurchasePrice),
 		tax_free: parseMaropostBoolean(matched.TaxFreeItem),
 		image_url: extractPrimaryImageUrl(matched.Images)
 	};
 
-	const selectCols = 'id, maropost_inventory_id, sku, model, is_active, default_price, tax_free, image_url';
+	const selectCols =
+		'id, maropost_inventory_id, sku, model, is_active, default_price, default_purchase_price, tax_free, image_url';
 	let { data: existing, error: existingError } = await readClient
 		.from('products')
 		.select(selectCols)
@@ -601,6 +606,10 @@ export async function refreshProductFromMaropost(params: {
 		if (parseMaropostPrice(existing.default_price) !== incoming.default_price) {
 			changedFields.push('default_price');
 			updatePayload.default_price = incoming.default_price;
+		}
+		if (parseMaropostPrice(existing.default_purchase_price) !== incoming.default_purchase_price) {
+			changedFields.push('default_purchase_price');
+			updatePayload.default_purchase_price = incoming.default_purchase_price;
 		}
 		if (Boolean(existing.tax_free) !== incoming.tax_free) {
 			changedFields.push('tax_free');
@@ -677,6 +686,7 @@ export async function refreshProductFromMaropost(params: {
 				model: incoming.model,
 				is_active: incoming.is_active,
 				default_price: incoming.default_price,
+				default_purchase_price: incoming.default_purchase_price,
 				tax_free: incoming.tax_free,
 				image_url: incoming.image_url,
 				synced_at: syncedAt
@@ -694,7 +704,14 @@ export async function refreshProductFromMaropost(params: {
 		synced: true,
 		found: true,
 		updated: true,
-		changedFields: ['model', 'is_active', 'default_price', 'tax_free', 'image_url'],
+		changedFields: [
+			'model',
+			'is_active',
+			'default_price',
+			'default_purchase_price',
+			'tax_free',
+			'image_url'
+		],
 		product: {
 			id: upsertedRow.id,
 			sku: upsertedRow.sku,

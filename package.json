@@ -12,9 +12,9 @@
 		"build": "vite build",
 		"preview": "wrangler dev .svelte-kit/cloudflare/_worker.js --port 4173",
 		"prepare": "svelte-kit sync || echo ''",
-		"check": "wrangler types --include-main-module=false --check && svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
+		"check": "wrangler types --include-main-module=false --env-file .env.example --check && svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
 		"check:watch": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json --watch",
-		"gen": "wrangler types --include-main-module=false"
+		"gen": "wrangler types --include-main-module=false --env-file .env.example"
 	},
 	"devDependencies": {
 		"@sveltejs/adapter-cloudflare": "^8.0.2",

@@ -3,7 +3,6 @@
 	import {
 		ORDER_FIELD_LIMITS,
 		ORDER_LINE_STATUS_OPTIONS,
-		WAREHOUSE_OPTIONS,
 		createEmptyOrderLine,
 		formatCurrency,
 		type OrderLineDraft
@@ -47,12 +46,6 @@
 			...openNotes,
 			[clientKey]: !openNotes[clientKey]
 		};
-	}
-
-	function warehouseOptionsFor(value: string): string[] {
-		return WAREHOUSE_OPTIONS.includes(value as (typeof WAREHOUSE_OPTIONS)[number])
-			? [...WAREHOUSE_OPTIONS]
-			: [value, ...WAREHOUSE_OPTIONS];
 	}
 </script>
 
@@ -104,10 +97,8 @@
 					<th class="w-20 px-2 py-2.5">BKO</th>
 					<th class="min-w-[140px] px-2 py-2.5">SKU</th>
 					<th class="min-w-[200px] px-2 py-2.5">Name</th>
-					<th class="w-36 px-2 py-2.5">Warehouse</th>
 					<th class="w-32 px-2 py-2.5">Price</th>
 					<th class="w-24 px-2 py-2.5">Disc%</th>
-					<th class="w-28 px-2 py-2.5">Coupon</th>
 					<th class="w-24 px-2 py-2.5 text-right">Total</th>
 					<th class="w-16 px-2 py-2.5 text-center" title="Tax Free">TF</th>
 				</tr>
@@ -208,18 +199,6 @@
 						</td>
 
 						<td class="px-2 py-2.5">
-							<select
-								bind:value={line.warehouse}
-								aria-label="Warehouse"
-								class="block w-full rounded-md border border-slate-300 bg-white px-2 py-1.5 text-sm text-slate-900 focus:border-slate-900 focus:ring-2 focus:ring-slate-900/10 focus:outline-none"
-							>
-								{#each warehouseOptionsFor(line.warehouse) as wh (wh)}
-									<option value={wh}>{wh}</option>
-								{/each}
-							</select>
-						</td>
-
-						<td class="px-2 py-2.5">
 							<div class="flex items-center gap-1">
 								<span class="text-xs text-slate-500">$</span>
 								<input
@@ -263,20 +242,6 @@
 							</div>
 						</td>
 
-						<td class="px-2 py-2.5">
-							<div class="flex items-center gap-1">
-								<span class="text-xs text-slate-500">$</span>
-								<input
-									type="number"
-									min="0"
-									step="0.01"
-									bind:value={line.coupon_discount}
-									aria-label="Coupon discount"
-									class="block min-w-0 flex-1 rounded-md border border-slate-300 bg-white px-2 py-1.5 text-sm tabular-nums text-slate-900 focus:border-slate-900 focus:ring-2 focus:ring-slate-900/10 focus:outline-none"
-								/>
-							</div>
-						</td>
-
 						<td class="px-2 py-2.5 text-right font-medium tabular-nums text-slate-900">
 							{formatCurrency(metrics.lineTotal, 3)}
 						</td>
@@ -294,7 +259,7 @@
 					{#if openNotes[line.clientKey] || line.line_note}
 						<tr class="bg-slate-50/60">
 							<td></td>
-							<td colspan="11" class="px-2 py-2">
+							<td colspan="9" class="px-2 py-2">
 								<div class="flex items-center gap-2">
 									<label for={`note-${line.clientKey}`} class="text-xs font-medium text-slate-500">
 										Line Note:
@@ -341,31 +306,16 @@
 					</div>
 				</div>
 
-				<div class="grid grid-cols-2 gap-2.5">
-					<div>
-						<label class="block text-xs font-medium text-slate-600">
-							SKU
-							<input
-								type="text"
-								maxlength={ORDER_FIELD_LIMITS.sku}
-								bind:value={line.sku}
-								class="mt-1 block w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-sm"
-							/>
-						</label>
-					</div>
-					<div>
-						<label class="block text-xs font-medium text-slate-600">
-							Warehouse
-							<select
-								bind:value={line.warehouse}
-								class="mt-1 block w-full rounded-md border border-slate-300 bg-white px-2 py-1.5 text-sm"
-							>
-								{#each warehouseOptionsFor(line.warehouse) as wh (wh)}
-									<option value={wh}>{wh}</option>
-								{/each}
-							</select>
-						</label>
-					</div>
+				<div>
+					<label class="block text-xs font-medium text-slate-600">
+						SKU
+						<input
+							type="text"
+							maxlength={ORDER_FIELD_LIMITS.sku}
+							bind:value={line.sku}
+							class="mt-1 block w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-sm"
+						/>
+					</label>
 				</div>
 
 				<div>
@@ -413,7 +363,7 @@
 					</label>
 				</div>
 
-				<div class="grid grid-cols-3 items-end gap-2">
+				<div class="grid grid-cols-2 items-end gap-2">
 					<label class="block text-xs font-medium text-slate-600">
 						Disc%
 						<input
@@ -422,16 +372,6 @@
 							max="100"
 							step="0.01"
 							bind:value={line.discount_percent}
-							class="mt-1 block w-full rounded-md border border-slate-300 bg-white px-2 py-1.5 text-sm tabular-nums"
-						/>
-					</label>
-					<label class="block text-xs font-medium text-slate-600">
-						Coupon ($)
-						<input
-							type="number"
-							min="0"
-							step="0.01"
-							bind:value={line.coupon_discount}
 							class="mt-1 block w-full rounded-md border border-slate-300 bg-white px-2 py-1.5 text-sm tabular-nums"
 						/>
 					</label>

@@ -2,7 +2,12 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import type { Database } from '#lib/database.types.ts';
 import type { ProductSearchOption } from '#lib/orders/constants.ts';
 import { sanitizeSearchQuery } from './customers.ts';
-import { getMaropostItems, type MaropostItem, type MaropostItemImage } from './maropost.ts';
+import {
+	getMaropostConfig,
+	getMaropostItems,
+	type MaropostItem,
+	type MaropostItemImage
+} from './maropost.ts';
 
 export const MAROPOST_PRODUCT_OUTPUT_SELECTOR = [
 	'SKU',
@@ -471,4 +476,233 @@ export async function lookupActiveProductsBySkus(
 	}
 
 	return [...byId.values()];
+}
+
+export type ProductRefreshField =
+	| 'maropost_inventory_id'
+	| 'model'
+	| 'is_active'
+	| 'default_price'
+	| 'tax_free'
+	| 'image_url';
+
+export interface ProductRefreshResult {
+	synced: boolean;
+	found: boolean;
+	updated: boolean;
+	changedFields: ProductRefreshField[];
+	product: (ProductSearchOption & { is_active: boolean }) | null;
+	reason?: 'not_configured';
+}
+
+export async function refreshProductFromMaropost(params: {
+	readClient: SupabaseClient<Database>;
+	writeClient: SupabaseClient<Database>;
+	fetch: typeof fetch;
+	sku: string;
+}): Promise<ProductRefreshResult> {
+	const { readClient, writeClient, fetch: fetchFn } = params;
+	const trimmedSku = params.sku.trim().slice(0, 100);
+
+	if (!trimmedSku) {
+		return {
+			synced: false,
+			found: false,
+			updated: false,
+			changedFields: [],
+			product: null
+		};
+	}
+
+	if (!getMaropostConfig().isConfigured) {
+		return {
+			synced: false,
+			found: false,
+			updated: false,
+			changedFields: [],
+			product: null,
+			reason: 'not_configured'
+		};
+	}
+
+	const maropostResponse = await getMaropostItems(
+		{
+			SKU: [trimmedSku],
+			Limit: 5,
+			OutputSelector: ['InventoryID', ...MAROPOST_PRODUCT_OUTPUT_SELECTOR]
+		},
+		{ fetch: fetchFn }
+	);
+
+	const items = maropostResponse.Item ?? [];
+	const lowerSku = trimmedSku.toLowerCase();
+	const matched =
+		items.find((item) => typeof item.SKU === 'string' && item.SKU.trim() === trimmedSku) ??
+		items.find((item) => typeof item.SKU === 'string' && item.SKU.trim().toLowerCase() === lowerSku);
+
+	if (!matched) {
+		return {
+			synced: true,
+			found: false,
+			updated: false,
+			changedFields: [],
+			product: null
+		};
+	}
+
+	const incoming = {
+		sku: (typeof matched.SKU === 'string' ? matched.SKU : trimmedSku).trim().slice(0, 100) || trimmedSku,
+		maropost_inventory_id:
+			matched.InventoryID !== undefined && matched.InventoryID !== null
+				? String(matched.InventoryID).trim() || null
+				: null,
+		model: typeof matched.Model === 'string' ? matched.Model.trim() : '',
+		is_active: matched.IsActive === undefined ? true : parseMaropostBoolean(matched.IsActive),
+		default_price: parseMaropostPrice(matched.DefaultPrice),
+		tax_free: parseMaropostBoolean(matched.TaxFreeItem),
+		image_url: extractPrimaryImageUrl(matched.Images)
+	};
+
+	const selectCols = 'id, maropost_inventory_id, sku, model, is_active, default_price, tax_free, image_url';
+	let { data: existing, error: existingError } = await readClient
+		.from('products')
+		.select(selectCols)
+		.eq('sku', incoming.sku)
+		.maybeSingle();
+
+	if (!existingError && !existing && incoming.sku !== trimmedSku) {
+		const fallbackRes = await readClient
+			.from('products')
+			.select(selectCols)
+			.eq('sku', trimmedSku)
+			.maybeSingle();
+		existing = fallbackRes.data;
+		existingError = fallbackRes.error;
+	}
+
+	if (existingError) {
+		throw new Error(`Failed to load product from catalog: ${existingError.message}`);
+	}
+
+	const syncedAt = new Date().toISOString();
+
+	if (existing) {
+		const changedFields: ProductRefreshField[] = [];
+		const updatePayload: Database['public']['Tables']['products']['Update'] = {};
+
+		if (existing.model !== incoming.model) {
+			changedFields.push('model');
+			updatePayload.model = incoming.model;
+		}
+		if (Boolean(existing.is_active) !== incoming.is_active) {
+			changedFields.push('is_active');
+			updatePayload.is_active = incoming.is_active;
+		}
+		if (parseMaropostPrice(existing.default_price) !== incoming.default_price) {
+			changedFields.push('default_price');
+			updatePayload.default_price = incoming.default_price;
+		}
+		if (Boolean(existing.tax_free) !== incoming.tax_free) {
+			changedFields.push('tax_free');
+			updatePayload.tax_free = incoming.tax_free;
+		}
+		if ((existing.image_url ?? null) !== incoming.image_url) {
+			changedFields.push('image_url');
+			updatePayload.image_url = incoming.image_url;
+		}
+		if (
+			incoming.maropost_inventory_id !== null &&
+			(existing.maropost_inventory_id ?? null) !== incoming.maropost_inventory_id
+		) {
+			changedFields.push('maropost_inventory_id');
+			updatePayload.maropost_inventory_id = incoming.maropost_inventory_id;
+		}
+
+		if (changedFields.length === 0) {
+			return {
+				synced: true,
+				found: true,
+				updated: false,
+				changedFields: [],
+				product: {
+					id: existing.id,
+					sku: existing.sku,
+					model: existing.model,
+					default_price: Number(existing.default_price ?? 0),
+					tax_free: Boolean(existing.tax_free),
+					image_url: existing.image_url ?? null,
+					is_active: Boolean(existing.is_active)
+				}
+			};
+		}
+
+		updatePayload.synced_at = syncedAt;
+
+		const { data: updatedRow, error: updateError } = await writeClient
+			.from('products')
+			.update(updatePayload)
+			.eq('id', existing.id)
+			.select('id, sku, model, default_price, tax_free, image_url, is_active')
+			.maybeSingle();
+
+		if (updateError || !updatedRow) {
+			throw new Error(
+				updateError?.message ?? 'Failed to update product in catalog (no rows affected).'
+			);
+		}
+
+		return {
+			synced: true,
+			found: true,
+			updated: true,
+			changedFields,
+			product: {
+				id: updatedRow.id,
+				sku: updatedRow.sku,
+				model: updatedRow.model,
+				default_price: Number(updatedRow.default_price ?? 0),
+				tax_free: Boolean(updatedRow.tax_free),
+				image_url: updatedRow.image_url ?? null,
+				is_active: Boolean(updatedRow.is_active)
+			}
+		};
+	}
+
+	const { data: upsertedRow, error: upsertError } = await writeClient
+		.from('products')
+		.upsert(
+			{
+				maropost_inventory_id: incoming.maropost_inventory_id,
+				sku: incoming.sku,
+				model: incoming.model,
+				is_active: incoming.is_active,
+				default_price: incoming.default_price,
+				tax_free: incoming.tax_free,
+				image_url: incoming.image_url,
+				synced_at: syncedAt
+			},
+			{ onConflict: 'sku' }
+		)
+		.select('id, sku, model, default_price, tax_free, image_url, is_active')
+		.single();
+
+	if (upsertError || !upsertedRow) {
+		throw new Error(upsertError?.message ?? 'Failed to save product to catalog.');
+	}
+
+	return {
+		synced: true,
+		found: true,
+		updated: true,
+		changedFields: ['model', 'is_active', 'default_price', 'tax_free', 'image_url'],
+		product: {
+			id: upsertedRow.id,
+			sku: upsertedRow.sku,
+			model: upsertedRow.model,
+			default_price: Number(upsertedRow.default_price ?? 0),
+			tax_free: Boolean(upsertedRow.tax_free),
+			image_url: upsertedRow.image_url ?? null,
+			is_active: Boolean(upsertedRow.is_active)
+		}
+	};
 }

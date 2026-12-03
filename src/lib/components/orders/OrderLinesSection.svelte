@@ -57,6 +57,31 @@
 	let inlineDebounceTimer: ReturnType<typeof setTimeout> | undefined;
 	let inlineRequestSeq = 0;
 
+	type ProductRefreshField =
+		| 'maropost_inventory_id'
+		| 'model'
+		| 'is_active'
+		| 'default_price'
+		| 'tax_free'
+		| 'image_url';
+
+	interface ProductRefreshResponse {
+		synced?: boolean;
+		found?: boolean;
+		updated?: boolean;
+		changedFields?: ProductRefreshField[];
+		product?: (ProductSearchOption & { is_active: boolean }) | null;
+		reason?: string;
+	}
+
+	interface LineSelectionBaseline {
+		sku: string;
+		name: string;
+		unit_price: string;
+		tax_free: boolean;
+		image_url: string | null;
+	}
+
 	let importModalOpen = $state(false);
 	let importText = $state('');
 	let importError = $state<string | null>(null);
@@ -67,6 +92,170 @@
 		unmatchedSkus: string[];
 		lookupWarning: string | null;
 	} | null>(null);
+
+	let refreshingLineKeys = $state<Record<string, boolean>>({});
+	let refreshNotice = $state<{ tone: 'info' | 'warning'; message: string } | null>(null);
+	const lineRefreshSeq = new Map<string, number>();
+	const inFlightSkuRefreshes = new Map<string, Promise<ProductRefreshResponse | null>>();
+	let destroyed = false;
+
+	function setLineRefreshing(clientKey: string, active: boolean) {
+		if (active) {
+			refreshingLineKeys = { ...refreshingLineKeys, [clientKey]: true };
+		} else if (clientKey in refreshingLineKeys) {
+			const { [clientKey]: _removed, ...rest } = refreshingLineKeys;
+			refreshingLineKeys = rest;
+		}
+	}
+
+	function formatChangedFieldsLabel(fields: ProductRefreshField[]): string {
+		const labels = fields
+			.map((field) => {
+				switch (field) {
+					case 'default_price':
+						return 'price';
+					case 'model':
+						return 'name';
+					case 'tax_free':
+						return 'tax-free status';
+					case 'image_url':
+						return 'image';
+					case 'is_active':
+						return 'active status';
+					default:
+						return null;
+				}
+			})
+			.filter((label): label is NonNullable<typeof label> => Boolean(label));
+
+		return labels.length > 0 ? labels.join(', ') : 'catalog metadata';
+	}
+
+	function updateCachedSearchOption(fresh: ProductSearchOption & { is_active: boolean }) {
+		const freshSkuLower = fresh.sku.trim().toLowerCase();
+		const patchList = (list: ProductSearchOption[]): ProductSearchOption[] => {
+			if (!fresh.is_active) {
+				return list.filter((item) => item.sku.trim().toLowerCase() !== freshSkuLower);
+			}
+			return list.map((item) =>
+				item.sku.trim().toLowerCase() === freshSkuLower
+					? {
+							...item,
+							id: fresh.id,
+							sku: fresh.sku,
+							model: fresh.model,
+							default_price: fresh.default_price,
+							tax_free: fresh.tax_free,
+							image_url: fresh.image_url
+						}
+					: item
+			);
+		};
+
+		searchResults = patchList(searchResults);
+		inlineResults = patchList(inlineResults);
+	}
+
+	function requestProductRefresh(sku: string): Promise<ProductRefreshResponse | null> {
+		const key = sku.trim().toLowerCase();
+		if (!key) return Promise.resolve(null);
+
+		const existing = inFlightSkuRefreshes.get(key);
+		if (existing) {
+			return existing;
+		}
+
+		const promise = (async (): Promise<ProductRefreshResponse | null> => {
+			try {
+				const res = await fetch('/admin/orders/api/products/refresh', {
+					method: 'POST',
+					headers: { 'Content-Type': 'application/json' },
+					body: JSON.stringify({ sku })
+				});
+				if (!res.ok) return null;
+				return (await res.json()) as ProductRefreshResponse;
+			} catch {
+				return null;
+			} finally {
+				inFlightSkuRefreshes.delete(key);
+			}
+		})();
+
+		inFlightSkuRefreshes.set(key, promise);
+		return promise;
+	}
+
+	async function triggerBackgroundProductRefresh(
+		clientKey: string,
+		baseline: LineSelectionBaseline
+	) {
+		if (!baseline.sku.trim()) return;
+
+		const seq = (lineRefreshSeq.get(clientKey) ?? 0) + 1;
+		lineRefreshSeq.set(clientKey, seq);
+		setLineRefreshing(clientKey, true);
+
+		try {
+			const result = await requestProductRefresh(baseline.sku);
+			if (destroyed || !result || lineRefreshSeq.get(clientKey) !== seq) {
+				return;
+			}
+
+			if (result.product) {
+				updateCachedSearchOption(result.product);
+			}
+
+			if (!result.updated || !result.product) {
+				return;
+			}
+
+			const freshSku = result.product.sku.slice(0, ORDER_FIELD_LIMITS.sku);
+			const freshName = (result.product.model || result.product.sku).slice(
+				0,
+				ORDER_FIELD_LIMITS.line_name
+			);
+			const freshPrice = Number(result.product.default_price ?? 0).toFixed(2);
+			const freshTaxFree = Boolean(result.product.tax_free);
+			const freshImageUrl = result.product.image_url ?? null;
+
+			const baselineSkuLower = baseline.sku.trim().toLowerCase();
+			let lineMatched = false;
+
+			lines = lines.map((item) => {
+				if (item.clientKey !== clientKey) return item;
+				if (item.sku.trim().toLowerCase() !== baselineSkuLower) return item;
+				lineMatched = true;
+
+				return {
+					...item,
+					sku: item.sku === baseline.sku ? freshSku : item.sku,
+					name: item.name === baseline.name ? freshName : item.name,
+					unit_price: item.unit_price === baseline.unit_price ? freshPrice : item.unit_price,
+					tax_free: item.tax_free === baseline.tax_free ? freshTaxFree : item.tax_free,
+					image_url: item.image_url === baseline.image_url ? freshImageUrl : item.image_url
+				};
+			});
+
+			if (lineMatched) {
+				if (!result.product.is_active) {
+					refreshNotice = {
+						tone: 'warning',
+						message: `${freshSku} was marked inactive in Maropost and updated in the product catalog.`
+					};
+				} else {
+					const changedLabel = formatChangedFieldsLabel(result.changedFields ?? []);
+					refreshNotice = {
+						tone: 'info',
+						message: `Updated ${freshSku} from Maropost (${changedLabel}) and saved to product catalog.`
+					};
+				}
+			}
+		} finally {
+			if (!destroyed && lineRefreshSeq.get(clientKey) === seq) {
+				setLineRefreshing(clientKey, false);
+			}
+		}
+	}
 
 	function isLineBlank(line: OrderLineDraft): boolean {
 		return (
@@ -117,7 +306,9 @@
 		populated.image_url = product.image_url ?? null;
 		populated.qty = '1';
 
+		let targetClientKey = populated.clientKey;
 		if (lines.length === 1 && isLineBlank(lines[0])) {
+			targetClientKey = lines[0].clientKey;
 			lines = [
 				{
 					...lines[0],
@@ -136,6 +327,14 @@
 		quickAddQuery = '';
 		dropdownOpen = false;
 		activeIndex = -1;
+
+		void triggerBackgroundProductRefresh(targetClientKey, {
+			sku: populated.sku,
+			name: populated.name,
+			unit_price: populated.unit_price,
+			tax_free: populated.tax_free,
+			image_url: populated.image_url
+		});
 	}
 
 	function handleSearchInput(e: Event) {
@@ -228,18 +427,27 @@
 	}
 
 	function applyProductToLine(clientKey: string, product: ProductSearchOption) {
+		const baseline: LineSelectionBaseline = {
+			sku: product.sku.slice(0, ORDER_FIELD_LIMITS.sku),
+			name: (product.model || product.sku).slice(0, ORDER_FIELD_LIMITS.line_name),
+			unit_price: Number(product.default_price ?? 0).toFixed(2),
+			tax_free: Boolean(product.tax_free),
+			image_url: product.image_url ?? null
+		};
+
 		lines = lines.map((item) => {
 			if (item.clientKey !== clientKey) return item;
 			return {
 				...item,
-				sku: product.sku.slice(0, ORDER_FIELD_LIMITS.sku),
-				name: (product.model || product.sku).slice(0, ORDER_FIELD_LIMITS.line_name),
-				unit_price: Number(product.default_price ?? 0).toFixed(2),
-				tax_free: Boolean(product.tax_free),
-				image_url: product.image_url ?? null
+				sku: baseline.sku,
+				name: baseline.name,
+				unit_price: baseline.unit_price,
+				tax_free: baseline.tax_free,
+				image_url: baseline.image_url
 			};
 		});
 		closeInlineDropdown();
+		void triggerBackgroundProductRefresh(clientKey, baseline);
 	}
 
 	function handleInlineKeydown(
@@ -320,6 +528,7 @@
 
 	$effect(() => {
 		return () => {
+			destroyed = true;
 			if (debounceTimer) clearTimeout(debounceTimer);
 			if (inlineDebounceTimer) clearTimeout(inlineDebounceTimer);
 		};
@@ -404,6 +613,8 @@
 	}
 
 	function removeLine(clientKey: string) {
+		lineRefreshSeq.set(clientKey, (lineRefreshSeq.get(clientKey) ?? 0) + 1);
+		setLineRefreshing(clientKey, false);
 		if (lines.length <= 1) {
 			lines = [createEmptyOrderLine()];
 			return;
@@ -412,6 +623,8 @@
 	}
 
 	function clearAllLines() {
+		lineRefreshSeq.clear();
+		refreshingLineKeys = {};
 		lines = [createEmptyOrderLine()];
 	}
 
@@ -765,6 +978,26 @@
 			</div>
 		{/if}
 
+		{#if refreshNotice}
+			<div
+				role="status"
+				class="mb-4 flex items-center justify-between gap-3 rounded-xl border px-3.5 py-2.5 text-xs {refreshNotice.tone ===
+				'warning'
+					? 'border-amber-200 bg-amber-50 text-amber-900'
+					: 'border-emerald-200 bg-emerald-50 text-emerald-900'}"
+			>
+				<p class="font-medium">{refreshNotice.message}</p>
+				<button
+					type="button"
+					onclick={() => (refreshNotice = null)}
+					aria-label="Dismiss Maropost refresh notice"
+					class="rounded p-0.5 opacity-70 hover:opacity-100"
+				>
+					&times;
+				</button>
+			</div>
+		{/if}
+
 		<!-- Desktop Table -->
 		<div class="hidden overflow-x-auto md:block">
 			<table class="min-w-full border-collapse text-left text-sm">
@@ -778,6 +1011,7 @@
 						<th class="w-32 px-2 py-2.5 text-center">Qty</th>
 						<th class="w-32 px-2 py-2.5 text-center">Price</th>
 						<th class="w-28 px-2 py-2.5 text-center">Disc%</th>
+						<th class="w-28 px-3 py-2.5 text-right">Gross Profit</th>
 						<th class="w-28 px-3 py-2.5 text-right">Total</th>
 						<th class="w-12 px-2 py-2.5 text-center" title="Tax Free">TF</th>
 						<th class="w-11 rounded-r-lg px-2 py-2.5"></th>
@@ -834,22 +1068,36 @@
 							</td>
 
 							<td class="px-3 py-3">
-								<input
-									type="text"
-									maxlength={ORDER_FIELD_LIMITS.sku}
-									bind:value={line.sku}
-									oninput={(e) =>
-										openInlineSearch(
-											line.clientKey,
-											'sku',
-											e.currentTarget,
-											e.currentTarget.value
-										)}
-									onkeydown={(e) => handleInlineKeydown(e, line.clientKey, 'sku', line.sku)}
-									aria-label="SKU"
-									placeholder="SKU"
-									class="block w-full rounded-lg border border-transparent bg-transparent px-2 py-1 text-sm font-medium text-slate-700 placeholder:text-slate-400 hover:border-slate-200 focus:border-green-700 focus:bg-white focus:outline-none"
-								/>
+								<div class="flex items-center gap-1">
+									<input
+										type="text"
+										maxlength={ORDER_FIELD_LIMITS.sku}
+										bind:value={line.sku}
+										oninput={(e) =>
+											openInlineSearch(
+												line.clientKey,
+												'sku',
+												e.currentTarget,
+												e.currentTarget.value
+											)}
+										onkeydown={(e) => handleInlineKeydown(e, line.clientKey, 'sku', line.sku)}
+										aria-label="SKU"
+										placeholder="SKU"
+										class="block min-w-0 flex-1 rounded-lg border border-transparent bg-transparent px-2 py-1 text-sm font-medium text-slate-700 placeholder:text-slate-400 hover:border-slate-200 focus:border-green-700 focus:bg-white focus:outline-none"
+									/>
+									{#if refreshingLineKeys[line.clientKey]}
+										<span
+											title="Checking Maropost for updates..."
+											aria-label="Checking Maropost for updates"
+											class="inline-flex shrink-0 items-center text-green-700"
+										>
+											<svg class="h-3.5 w-3.5 animate-spin" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+												<circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="3"></circle>
+												<path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v3a5 5 0 00-5 5H4z"></path>
+											</svg>
+										</span>
+									{/if}
+								</div>
 							</td>
 
 							<td class="px-3 py-3">
@@ -942,6 +1190,13 @@
 								</div>
 							</td>
 
+							<td
+								class="px-3 py-3 text-right text-sm tabular-nums text-slate-400"
+								title="Gross profit calculation coming soon"
+							>
+								&mdash;
+							</td>
+
 							<td class="px-3 py-3 text-right font-bold tabular-nums text-slate-900">
 								{formatCurrency(metrics.lineTotal, 2)}
 							</td>
@@ -988,6 +1243,18 @@
 							<span class="inline-flex h-6 min-w-6 items-center justify-center rounded-md bg-green-50 px-1.5 text-xs font-bold text-green-800">
 								#{idx + 1}
 							</span>
+							{#if refreshingLineKeys[line.clientKey]}
+								<span
+									title="Checking Maropost for updates..."
+									aria-label="Checking Maropost for updates"
+									class="inline-flex items-center text-green-700"
+								>
+									<svg class="h-3.5 w-3.5 animate-spin" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+										<circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="3"></circle>
+										<path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v3a5 5 0 00-5 5H4z"></path>
+									</svg>
+								</span>
+							{/if}
 							{#if line.image_url && !failedImageUrls[line.image_url]}
 								<img
 									src={line.image_url}
@@ -1124,7 +1391,7 @@
 						</label>
 					</div>
 
-					<div class="grid grid-cols-2 items-end gap-2.5">
+					<div class="grid grid-cols-3 items-end gap-2.5">
 						<label class="block text-xs font-medium text-slate-600">
 							Disc%
 							<input
@@ -1136,7 +1403,13 @@
 								class="mt-1 block w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-right text-sm tabular-nums"
 							/>
 						</label>
-						<label class="inline-flex min-h-9 items-center gap-2 text-xs font-medium text-slate-700">
+						<div class="block text-xs font-medium text-slate-600" title="Gross profit calculation coming soon">
+							<span>Gross Profit</span>
+							<div class="mt-1 flex min-h-[34px] items-center justify-end rounded-lg border border-slate-200/80 bg-slate-100/70 px-2.5 text-sm tabular-nums text-slate-400">
+								&mdash;
+							</div>
+						</div>
+						<label class="inline-flex min-h-9 items-center justify-end gap-2 text-xs font-medium text-slate-700">
 							<input
 								type="checkbox"
 								bind:checked={line.tax_free}

@@ -5,6 +5,7 @@
 	let { data, form }: PageProps = $props();
 
 	const initialValues = $derived(form?.values ?? data.initialValues);
+	const initialCustomer = $derived(data.initialCustomer);
 </script>
 
 <svelte:head>
@@ -26,7 +27,7 @@
 	<OrderForm
 		mode="create"
 		{initialValues}
-		initialCustomer={data.initialCustomer}
+		{initialCustomer}
 		fieldErrors={form?.fieldErrors ?? {}}
 		formError={form?.error ?? null}
 		cancelHref="/admin/orders"

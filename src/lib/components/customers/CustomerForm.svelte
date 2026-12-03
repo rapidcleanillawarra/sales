@@ -72,34 +72,40 @@
 	let addressModalOpen = $state(false);
 	let editingAddress = $state<ShippingAddressDraft | null>(null);
 
+	let lastSyncedValues: CustomerFormValues | null = null;
+
 	// Sync local editable state whenever initialValues prop updates (e.g. page load or server validation return)
 	$effect(() => {
-		username = initialValues.username;
-		password = initialValues.password;
-		company = initialValues.company;
-		firstName = initialValues.first_name;
-		middleName = initialValues.middle_name;
-		lastName = initialValues.last_name;
-		email = initialValues.email;
-		secondaryEmails = initialValues.secondary_emails;
-		phone = initialValues.phone;
-		fax = initialValues.fax;
-		abnAcn = initialValues.abn_acn;
-		userGroup = initialValues.user_group || USER_GROUP_OPTIONS[0];
-		accountManagerId = initialValues.account_manager_id;
-		internalNote = initialValues.internal_note;
-		billingStreetAddress = initialValues.billing_street_address;
-		billingStreetAddress2 = initialValues.billing_street_address_2;
-		billingCountry = initialValues.billing_country || 'Australia';
-		billingPostalCode = initialValues.billing_postal_code;
-		billingSuburbCity = initialValues.billing_suburb_city;
-		billingState = initialValues.billing_state;
+		const nextValues = initialValues;
+		if (nextValues === lastSyncedValues) return;
+		lastSyncedValues = nextValues;
+
+		username = nextValues.username;
+		password = nextValues.password;
+		company = nextValues.company;
+		firstName = nextValues.first_name;
+		middleName = nextValues.middle_name;
+		lastName = nextValues.last_name;
+		email = nextValues.email;
+		secondaryEmails = nextValues.secondary_emails;
+		phone = nextValues.phone;
+		fax = nextValues.fax;
+		abnAcn = nextValues.abn_acn;
+		userGroup = nextValues.user_group || USER_GROUP_OPTIONS[0];
+		accountManagerId = nextValues.account_manager_id;
+		internalNote = nextValues.internal_note;
+		billingStreetAddress = nextValues.billing_street_address;
+		billingStreetAddress2 = nextValues.billing_street_address_2;
+		billingCountry = nextValues.billing_country || 'Australia';
+		billingPostalCode = nextValues.billing_postal_code;
+		billingSuburbCity = nextValues.billing_suburb_city;
+		billingState = nextValues.billing_state;
 		defaultDocumentTemplate =
-			initialValues.default_document_template || DOCUMENT_TEMPLATE_OPTIONS[0];
-		defaultInvoiceTerms = initialValues.default_invoice_terms || INVOICE_TERMS_OPTIONS[0];
-		defaultDiscountPercentage = initialValues.default_discount_percentage || '0.00';
-		defaultShippingAddressKey = initialValues.defaultShippingAddressKey;
-		shippingAddresses = initialValues.shippingAddresses.map((addr) => ({ ...addr }));
+			nextValues.default_document_template || DOCUMENT_TEMPLATE_OPTIONS[0];
+		defaultInvoiceTerms = nextValues.default_invoice_terms || INVOICE_TERMS_OPTIONS[0];
+		defaultDiscountPercentage = nextValues.default_discount_percentage || '0.00';
+		defaultShippingAddressKey = nextValues.defaultShippingAddressKey;
+		shippingAddresses = nextValues.shippingAddresses.map((addr) => ({ ...addr }));
 	});
 
 	const userGroupOptions = $derived(

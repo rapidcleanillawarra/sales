@@ -3,14 +3,20 @@
 	import type { LayoutProps } from './$types';
 
 	let { data, children }: LayoutProps = $props();
+	const supabase = $derived(data.supabase);
 
 	$effect(() => {
-		if (!data.supabase) return;
+		if (!supabase) return;
+
+		let lastInvalidatedExpiresAt: number | null | undefined = undefined;
 
 		const {
 			data: { subscription }
-		} = data.supabase.auth.onAuthStateChange((_, newSession) => {
-			if (newSession?.expires_at !== data.session?.expires_at) {
+		} = supabase.auth.onAuthStateChange((_, newSession) => {
+			const nextExpiresAt = newSession?.expires_at ?? null;
+			const serverExpiresAt = data.session?.expires_at ?? null;
+			if (nextExpiresAt !== serverExpiresAt && nextExpiresAt !== lastInvalidatedExpiresAt) {
+				lastInvalidatedExpiresAt = nextExpiresAt;
 				invalidate('supabase:auth');
 			}
 		});

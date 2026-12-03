@@ -160,13 +160,29 @@
 				: [createEmptyOrderLine('line-1')];
 	}
 
+	let lastSyncedValues: OrderFormValues | null = null;
+	let lastSyncedCustomer: CustomerSearchOption | null | undefined = undefined;
+
 	$effect(() => {
-		if (initialCustomer) {
-			selectedCustomer = initialCustomer;
-		} else if (!initialValues.customer_id) {
-			selectedCustomer = null;
+		const nextValues = initialValues;
+		const nextCustomer = initialCustomer;
+
+		if (nextCustomer !== lastSyncedCustomer) {
+			lastSyncedCustomer = nextCustomer;
+			if (nextCustomer) {
+				selectedCustomer = nextCustomer;
+			} else if (!nextValues.customer_id) {
+				selectedCustomer = null;
+			}
 		}
-		applyFormValues(initialValues);
+
+		if (nextValues !== lastSyncedValues) {
+			lastSyncedValues = nextValues;
+			if (!nextCustomer && !nextValues.customer_id) {
+				selectedCustomer = null;
+			}
+			applyFormValues(nextValues);
+		}
 	});
 
 	function snapshotCurrentValues(): OrderFormValues {

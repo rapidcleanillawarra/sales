@@ -14,6 +14,7 @@
 			? (form.values as OrderFormValues)
 			: data.initialValues
 	);
+	const initialCustomer = $derived(data.initialCustomer);
 
 	const fieldErrors: Record<string, string> = $derived(
 		form && 'fieldErrors' in form && form.fieldErrors
@@ -80,7 +81,7 @@
 		mode="edit"
 		action="?/update"
 		{initialValues}
-		initialCustomer={data.initialCustomer}
+		{initialCustomer}
 		{fieldErrors}
 		formError={form?.error ?? null}
 		cancelHref="/admin/orders"

@@ -90,6 +90,24 @@ function validatePasswordInput(
 	return null;
 }
 
+const TRANSIENT_FETCH_ERROR_PATTERN =
+	/fetch failed|network|econnreset|etimedout|socket|timeout/i;
+
+async function retryTransientPostgrest<T extends { error: { message: string } | null }>(
+	operation: () => PromiseLike<T>,
+	maxAttempts = 3
+): Promise<T> {
+	let lastResult = await operation();
+	for (let attempt = 1; attempt < maxAttempts; attempt++) {
+		if (!lastResult.error || !TRANSIENT_FETCH_ERROR_PATTERN.test(lastResult.error.message)) {
+			return lastResult;
+		}
+		await new Promise((resolve) => setTimeout(resolve, attempt * 250));
+		lastResult = await operation();
+	}
+	return lastResult;
+}
+
 export const load: PageServerLoad = async ({ locals, url }) => {
 	const { user } = await requireRole(locals, url, ['superadmin']);
 	const supabase = locals.supabase!;
@@ -286,33 +304,40 @@ export const actions: Actions = {
 		const createdUser = createdData.user;
 		const resolvedEmail = createdUser.email ?? email;
 
-		const { error: profileError } = await adminClient.from('profiles').upsert(
-			{
-				id: createdUser.id,
-				email: resolvedEmail,
-				full_name: fullName || null
-			},
-			{ onConflict: 'id' }
-		);
+		const [profileRes, roleRes] = await Promise.all([
+			retryTransientPostgrest(() =>
+				adminClient.from('profiles').upsert(
+					{
+						id: createdUser.id,
+						email: resolvedEmail,
+						full_name: fullName || null
+					},
+					{ onConflict: 'id' }
+				)
+			),
+			roleValue !== 'none'
+				? retryTransientPostgrest(() =>
+						adminClient
+							.from('user_roles')
+							.upsert({ user_id: createdUser.id, role: roleValue }, { onConflict: 'user_id' })
+					)
+				: Promise.resolve({ error: null })
+		]);
 
-		if (profileError) {
+		if (profileRes.error) {
 			return fail(500, {
 				action,
-				error: `User created, but saving profile failed: ${profileError.message}`
+				userCreated: true,
+				error: `User ${resolvedEmail} was created, but saving profile failed: ${profileRes.error.message}. Close this dialog to verify them in the users table.`
 			});
 		}
 
-		if (roleValue !== 'none') {
-			const { error: roleError } = await adminClient
-				.from('user_roles')
-				.upsert({ user_id: createdUser.id, role: roleValue }, { onConflict: 'user_id' });
-
-			if (roleError) {
-				return fail(500, {
-					action,
-					error: `User created, but assigning role failed: ${roleError.message}`
-				});
-			}
+		if (roleRes.error) {
+			return fail(500, {
+				action,
+				userCreated: true,
+				error: `User ${resolvedEmail} was created, but assigning the role failed: ${roleRes.error.message}. Close this dialog and assign their role from the users table.`
+			});
 		}
 
 		return {

@@ -150,7 +150,15 @@
 					submitting = true;
 					return async ({ result, update }) => {
 						submitting = false;
-						await update();
+						const userCreated =
+							result.type === 'failure' &&
+							Boolean(
+								result.data &&
+									typeof result.data === 'object' &&
+									'userCreated' in result.data &&
+									result.data.userCreated
+							);
+						await update({ refreshAll: result.type === 'success' || userCreated });
 						if (result.type === 'success') {
 							resetFields();
 							onClose();

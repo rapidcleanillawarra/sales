@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
+import { USER_GROUP_OPTIONS } from '../src/lib/customers/constants.ts';
+import { SHIPPING_OPTION_OPTIONS } from '../src/lib/orders/constants.ts';
 import { parseAndValidateOrderForm } from '../src/lib/orders/validation.ts';
 
 function buildValidOrderFormData(overrides: Record<string, string> = {}): FormData {
@@ -98,5 +100,71 @@ describe('order address details validation', () => {
 		if (result.ok) return;
 
 		assert.equal(result.fieldErrors.billing_email, 'Enter a valid Billing Email Address.');
+	});
+});
+
+describe('order shipping option validation', () => {
+	it('restricts shipping dropdown options to North, South, West, Local, and Special Shipping', () => {
+		assert.deepEqual(
+			[...SHIPPING_OPTION_OPTIONS],
+			['North', 'South', 'West', 'Local', 'Special Shipping']
+		);
+	});
+
+	it('accepts each allowed shipping option', () => {
+		for (const option of SHIPPING_OPTION_OPTIONS) {
+			const fd = buildValidOrderFormData({ shipping_option: option });
+			const result = parseAndValidateOrderForm(fd);
+			assert.equal(result.ok, true);
+			if (!result.ok) return;
+
+			assert.equal(result.data.shipping_option, option);
+			assert.equal(result.values.shipping_option, option);
+		}
+	});
+
+	it('defaults missing or unknown shipping options to North and normalizes legacy Special Shipping', () => {
+		const missingResult = parseAndValidateOrderForm(buildValidOrderFormData());
+		assert.equal(missingResult.ok, true);
+		if (missingResult.ok) {
+			assert.equal(missingResult.data.shipping_option, 'North');
+		}
+
+		const unknownResult = parseAndValidateOrderForm(
+			buildValidOrderFormData({ shipping_option: 'Express Shipping' })
+		);
+		assert.equal(unknownResult.ok, true);
+		if (unknownResult.ok) {
+			assert.equal(unknownResult.data.shipping_option, 'North');
+		}
+
+		const legacySpecialResult = parseAndValidateOrderForm(
+			buildValidOrderFormData({ shipping_option: 'Special Shipping | FREE (Same Day)' })
+		);
+		assert.equal(legacySpecialResult.ok, true);
+		if (legacySpecialResult.ok) {
+			assert.equal(legacySpecialResult.data.shipping_option, 'Special Shipping');
+		}
+	});
+});
+
+describe('inline new customer validation', () => {
+	it('defaults new_customer_is_active to true, user group to default, and internal note to null when omitted', () => {
+		const fd = buildValidOrderFormData({
+			create_new_customer: 'true',
+			new_customer_username: 'janedoe123',
+			new_customer_password: 'Password12!'
+		});
+
+		const result = parseAndValidateOrderForm(fd);
+		assert.equal(result.ok, true);
+		if (!result.ok) return;
+
+		assert.equal(result.data.create_new_customer, true);
+		assert.equal(result.data.new_customer_username, 'janedoe123');
+		assert.equal(result.data.new_customer_password, 'Password12!');
+		assert.equal(result.data.new_customer_is_active, true);
+		assert.equal(result.data.new_customer_user_group, USER_GROUP_OPTIONS[0]);
+		assert.equal(result.data.new_customer_internal_note, null);
 	});
 });

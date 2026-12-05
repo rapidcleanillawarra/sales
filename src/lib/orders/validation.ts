@@ -11,15 +11,16 @@ import {
 	ORDER_STATUS_OPTIONS,
 	ORDER_TYPE_OPTIONS,
 	SALES_CHANNEL_OPTIONS,
-	SHIPPING_OPTION_OPTIONS,
 	WAREHOUSE_OPTIONS,
 	createEmptyOrderLine,
+	normalizeShippingOption,
 	type OrderFormValues,
 	type OrderLineDiscountType,
 	type OrderLineDraft,
 	type OrderLineStatus,
 	type OrderStatus,
-	type OrderType
+	type OrderType,
+	type ShippingOption
 } from './constants.ts';
 
 export interface ValidatedOrderLine {
@@ -89,13 +90,7 @@ export interface ValidatedOrderPayload {
 	internal_notes: string | null;
 	tax_inclusive: boolean;
 	tax_rate: number;
-	shipping_weight: number;
-	shipping_option: string;
-	shipping_discount_amount: number;
-	shipping_discount_percent: number;
-	shipping_cost: number;
-	tax_free_shipping: boolean;
-	signature_required: boolean;
+	shipping_option: ShippingOption;
 	surcharge_percent: number;
 	lines: ValidatedOrderLine[];
 }
@@ -183,9 +178,10 @@ export function parseAndValidateOrderForm(formData: FormData): OrderValidationRe
 	const new_customer_internal_note = readRawString(formData, 'new_customer_internal_note').trim();
 	const new_customer_user_group =
 		readString(formData, 'new_customer_user_group') || USER_GROUP_OPTIONS[0];
-	const new_customer_is_active = create_new_customer
-		? readCheckbox(formData, 'new_customer_is_active')
-		: true;
+	const new_customer_is_active =
+		create_new_customer && formData.has('new_customer_is_active')
+			? readCheckbox(formData, 'new_customer_is_active')
+			: true;
 
 	const sales_channel = readString(formData, 'sales_channel') || SALES_CHANNEL_OPTIONS[0];
 	const rawOrderType = readString(formData, 'order_type') || 'Sales Order';
@@ -235,13 +231,7 @@ export function parseAndValidateOrderForm(formData: FormData): OrderValidationRe
 
 	const tax_inclusive = readCheckbox(formData, 'tax_inclusive');
 	const taxRateRaw = readString(formData, 'tax_rate') || DEFAULT_TAX_RATE.toFixed(3);
-	const shippingWeightRaw = readString(formData, 'shipping_weight') || '0.0000';
-	const shipping_option = readString(formData, 'shipping_option') || SHIPPING_OPTION_OPTIONS[0];
-	const shippingDiscountAmountRaw = readString(formData, 'shipping_discount_amount') || '0.00';
-	const shippingDiscountPercentRaw = readString(formData, 'shipping_discount_percent') || '0';
-	const shippingCostRaw = readString(formData, 'shipping_cost') || '0';
-	const tax_free_shipping = readCheckbox(formData, 'tax_free_shipping');
-	const signature_required = readCheckbox(formData, 'signature_required');
+	const shipping_option = normalizeShippingOption(readString(formData, 'shipping_option'));
 	const surchargePercentRaw = readString(formData, 'surcharge_percent') || '0.00';
 	const amountPaidRaw = readString(formData, 'amount_paid') || '0.00';
 
@@ -365,13 +355,7 @@ export function parseAndValidateOrderForm(formData: FormData): OrderValidationRe
 		internal_notes,
 		tax_inclusive,
 		tax_rate: taxRateRaw,
-		shipping_weight: shippingWeightRaw,
 		shipping_option,
-		shipping_discount_amount: shippingDiscountAmountRaw,
-		shipping_discount_percent: shippingDiscountPercentRaw,
-		shipping_cost: shippingCostRaw,
-		tax_free_shipping,
-		signature_required,
 		surcharge_percent: surchargePercentRaw,
 		amount_paid: amountPaidRaw,
 		lines: parsedDraftLines.length > 0 ? parsedDraftLines : [createEmptyOrderLine('line-1')]
@@ -624,26 +608,6 @@ export function parseAndValidateOrderForm(formData: FormData): OrderValidationRe
 		fieldErrors.tax_rate = 'Tax Rate must be between 0 and 100.';
 	}
 
-	const shippingWeightParsed = parseFiniteNonNegative(shippingWeightRaw, 0);
-	if (!shippingWeightParsed.valid) {
-		fieldErrors.shipping_weight = 'Shipping Weight must be 0 or greater.';
-	}
-
-	const shippingCostParsed = parseFiniteNonNegative(shippingCostRaw, 0);
-	if (!shippingCostParsed.valid) {
-		fieldErrors.shipping_cost = 'Shipping Cost must be 0 or greater.';
-	}
-
-	const shippingDiscountAmountParsed = parseFiniteNonNegative(shippingDiscountAmountRaw, 0);
-	if (!shippingDiscountAmountParsed.valid) {
-		fieldErrors.shipping_discount_amount = 'Shipping Discount must be 0 or greater.';
-	}
-
-	const shippingDiscountPercentParsed = parseFiniteNonNegative(shippingDiscountPercentRaw, 0);
-	if (!shippingDiscountPercentParsed.valid || shippingDiscountPercentParsed.value > 100) {
-		fieldErrors.shipping_discount_percent = 'Shipping Discount % must be between 0 and 100.';
-	}
-
 	const surchargePercentParsed = parseFiniteNonNegative(surchargePercentRaw, 0);
 	if (!surchargePercentParsed.valid || surchargePercentParsed.value > 100) {
 		fieldErrors.surcharge_percent = 'Surcharge % must be between 0 and 100.';
@@ -816,13 +780,7 @@ export function parseAndValidateOrderForm(formData: FormData): OrderValidationRe
 			internal_notes: nullIfEmpty(internal_notes),
 			tax_inclusive,
 			tax_rate: roundTo(taxRateParsed.value, 3),
-			shipping_weight: roundTo(shippingWeightParsed.value, 4),
 			shipping_option,
-			shipping_discount_amount: roundTo(shippingDiscountAmountParsed.value, 2),
-			shipping_discount_percent: roundTo(shippingDiscountPercentParsed.value, 2),
-			shipping_cost: roundTo(shippingCostParsed.value, 2),
-			tax_free_shipping,
-			signature_required,
 			surcharge_percent: roundTo(surchargePercentParsed.value, 2),
 			lines: validatedLines
 		}

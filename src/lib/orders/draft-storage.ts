@@ -2,6 +2,7 @@ import {
 	ORDER_LINE_STATUS_OPTIONS,
 	ORDER_STATUS_OPTIONS,
 	ORDER_TYPE_OPTIONS,
+	SHIPPING_OPTION_OPTIONS,
 	WAREHOUSE_OPTIONS,
 	createClientKey,
 	createEmptyOrderFormValues,
@@ -12,7 +13,8 @@ import {
 	type OrderLineDraft,
 	type OrderLineStatus,
 	type OrderStatus,
-	type OrderType
+	type OrderType,
+	type ShippingOption
 } from './constants.ts';
 
 export const ORDER_DRAFT_STORAGE_PREFIX = 'sales-admin:order-draft:new';
@@ -167,6 +169,13 @@ function sanitizeOrderFormValues(raw: unknown): OrderFormValues | null {
 		? (statusRaw as OrderStatus)
 		: defaults.status;
 
+	const shippingOptionRaw = readString(raw.shipping_option, defaults.shipping_option);
+	const shipping_option: ShippingOption = SHIPPING_OPTION_OPTIONS.includes(
+		shippingOptionRaw as ShippingOption
+	)
+		? (shippingOptionRaw as ShippingOption)
+		: defaults.shipping_option;
+
 	const usedKeys = new Set<string>();
 	const lines: OrderLineDraft[] =
 		Array.isArray(raw.lines) && raw.lines.length > 0
@@ -237,20 +246,7 @@ function sanitizeOrderFormValues(raw: unknown): OrderFormValues | null {
 		internal_notes: readString(raw.internal_notes, defaults.internal_notes),
 		tax_inclusive: readBoolean(raw.tax_inclusive, defaults.tax_inclusive),
 		tax_rate: readString(raw.tax_rate, defaults.tax_rate),
-		shipping_weight: readString(raw.shipping_weight, defaults.shipping_weight),
-		shipping_option:
-			readString(raw.shipping_option, defaults.shipping_option) || defaults.shipping_option,
-		shipping_discount_amount: readString(
-			raw.shipping_discount_amount,
-			defaults.shipping_discount_amount
-		),
-		shipping_discount_percent: readString(
-			raw.shipping_discount_percent,
-			defaults.shipping_discount_percent
-		),
-		shipping_cost: readString(raw.shipping_cost, defaults.shipping_cost),
-		tax_free_shipping: readBoolean(raw.tax_free_shipping, defaults.tax_free_shipping),
-		signature_required: readBoolean(raw.signature_required, defaults.signature_required),
+		shipping_option,
 		surcharge_percent: readString(raw.surcharge_percent, defaults.surcharge_percent),
 		amount_paid: readString(raw.amount_paid, defaults.amount_paid),
 		lines

@@ -1,10 +1,12 @@
 <script lang="ts">
 	import { enhance } from '$app/forms';
 	import { beforeNavigate } from '$app/navigation';
+	import { generateCustomerPassword } from '#lib/customers/password-generator.ts';
 	import { calculateOrderTotals } from '#lib/orders/calculations.ts';
 	import {
 		DEFAULT_TAX_RATE,
 		ORDER_STATUS_OPTIONS,
+		SHIPPING_OPTION_OPTIONS,
 		USER_GROUP_OPTIONS,
 		applyCustomerToOrderFormValues,
 		applyShippingAddressToOrderFormValues,
@@ -14,7 +16,8 @@
 		type OrderFormValues,
 		type OrderLineDraft,
 		type OrderStatus,
-		type OrderType
+		type OrderType,
+		type ShippingOption
 	} from '#lib/orders/constants.ts';
 	import {
 		clearOrderDraft,
@@ -97,13 +100,7 @@
 	let internalNotes = $state('');
 	let taxInclusive = $state(false);
 	let taxRate = $state(DEFAULT_TAX_RATE.toFixed(3));
-	let shippingWeight = $state('0.0000');
-	let shippingOption = $state('Special Shipping | FREE (Same Day)');
-	let shippingDiscountAmount = $state('0.00');
-	let shippingDiscountPercent = $state('0');
-	let shippingCost = $state('0');
-	let taxFreeShipping = $state(false);
-	let signatureRequired = $state(true);
+	let shippingOption = $state<ShippingOption>(SHIPPING_OPTION_OPTIONS[0]);
 	let surchargePercent = $state('0.00');
 	let amountPaid = $state('0.00');
 	let lines = $state<OrderLineDraft[]>([createEmptyOrderLine('line-1')]);
@@ -163,13 +160,7 @@
 		internalNotes = values.internal_notes;
 		taxInclusive = values.tax_inclusive;
 		taxRate = values.tax_rate;
-		shippingWeight = values.shipping_weight;
 		shippingOption = values.shipping_option;
-		shippingDiscountAmount = values.shipping_discount_amount;
-		shippingDiscountPercent = values.shipping_discount_percent;
-		shippingCost = values.shipping_cost;
-		taxFreeShipping = values.tax_free_shipping;
-		signatureRequired = values.signature_required;
 		surchargePercent = values.surcharge_percent;
 		amountPaid = values.amount_paid;
 		lines =
@@ -276,6 +267,13 @@
 				selectedCustomer = null;
 			}
 			applyFormValues(nextValues);
+			if (
+				nextValues.create_new_customer &&
+				!nextValues.new_customer_password &&
+				!fieldErrors.new_customer_password
+			) {
+				newCustomerPassword = generateCustomerPassword();
+			}
 		}
 	});
 
@@ -325,13 +323,7 @@
 			internal_notes: internalNotes,
 			tax_inclusive: taxInclusive,
 			tax_rate: taxRate,
-			shipping_weight: shippingWeight,
 			shipping_option: shippingOption,
-			shipping_discount_amount: shippingDiscountAmount,
-			shipping_discount_percent: shippingDiscountPercent,
-			shipping_cost: shippingCost,
-			tax_free_shipping: taxFreeShipping,
-			signature_required: signatureRequired,
 			surcharge_percent: surchargePercent,
 			amount_paid: amountPaid,
 			lines
@@ -471,9 +463,9 @@
 		calculateOrderTotals(lines, {
 			taxInclusive,
 			taxRate,
-			shippingCost,
-			shippingDiscountAmount,
-			taxFreeShipping,
+			shippingCost: 0,
+			shippingDiscountAmount: 0,
+			taxFreeShipping: false,
 			surchargePercent,
 			amountPaid
 		})
@@ -615,9 +607,13 @@
 		{creatingNewCustomer}
 		bind:newCustomerUsername
 		bind:newCustomerPassword
-		bind:newCustomerInternalNote
-		bind:newCustomerUserGroup
-		bind:newCustomerIsActive
+		bind:billingFirstName
+		bind:billingLastName
+		bind:billingPhone
+		bind:billingEmail
+		bind:shippingFirstName
+		bind:shippingLastName
+		bind:shippingPhone
 		{fieldErrors}
 		onSelectCustomer={handleSelectCustomer}
 		onClearCustomer={handleClearCustomer}
@@ -676,16 +672,9 @@
 	<OrderShippingAndTotalsSection
 		bind:customerInstructions
 		bind:internalNotes
-		bind:shippingWeight
 		bind:shippingOption
-		bind:shippingDiscountAmount
-		bind:shippingDiscountPercent
-		bind:shippingCost
-		bind:taxFreeShipping
-		bind:signatureRequired
 		bind:surchargePercent
 		{totals}
-		{fieldErrors}
 	/>
 
 	<div class="flex flex-col-reverse gap-3 border-t border-slate-200 pt-5 sm:flex-row sm:items-center sm:justify-end">

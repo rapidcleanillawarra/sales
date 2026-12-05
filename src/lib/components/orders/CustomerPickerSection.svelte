@@ -1,11 +1,13 @@
 <script lang="ts">
+	import { untrack } from 'svelte';
 	import {
 		CUSTOMER_FIELD_LIMITS,
-		USER_GROUP_OPTIONS,
 		formatCustomerDisplayName
 	} from '#lib/customers/constants.ts';
 	import {
-		generateRandomPassword,
+		buildNameBasedUsername,
+		generateCustomerPassword,
+		generateRandomDigits,
 		generateRandomUsername
 	} from '#lib/customers/password-generator.ts';
 	import { ORDER_FIELD_LIMITS, type CustomerSearchOption } from '#lib/orders/constants.ts';
@@ -15,9 +17,13 @@
 		creatingNewCustomer: boolean;
 		newCustomerUsername: string;
 		newCustomerPassword: string;
-		newCustomerInternalNote: string;
-		newCustomerUserGroup: string;
-		newCustomerIsActive: boolean;
+		billingFirstName: string;
+		billingLastName: string;
+		billingPhone: string;
+		billingEmail: string;
+		shippingFirstName: string;
+		shippingLastName: string;
+		shippingPhone: string;
 		fieldErrors?: Record<string, string>;
 		onSelectCustomer: (customer: CustomerSearchOption) => void;
 		onClearCustomer: () => void;
@@ -29,9 +35,13 @@
 		creatingNewCustomer,
 		newCustomerUsername = $bindable(),
 		newCustomerPassword = $bindable(),
-		newCustomerInternalNote = $bindable(),
-		newCustomerUserGroup = $bindable(),
-		newCustomerIsActive = $bindable(),
+		billingFirstName = $bindable(),
+		billingLastName = $bindable(),
+		billingPhone = $bindable(),
+		billingEmail = $bindable(),
+		shippingFirstName = $bindable(),
+		shippingLastName = $bindable(),
+		shippingPhone = $bindable(),
 		fieldErrors = {},
 		onSelectCustomer,
 		onClearCustomer,
@@ -50,19 +60,56 @@
 
 	let showPassword = $state(false);
 	let passwordCopied = $state(false);
+	let usernameManuallyEdited = $state(false);
+	let usernameSuffix = $state('');
+	let prevCreatingNewCustomer = false;
 
-	const userGroupOptions = $derived(
-		USER_GROUP_OPTIONS.includes(newCustomerUserGroup as (typeof USER_GROUP_OPTIONS)[number])
-			? [...USER_GROUP_OPTIONS]
-			: [newCustomerUserGroup, ...USER_GROUP_OPTIONS]
-	);
+	$effect(() => {
+		if (creatingNewCustomer && !prevCreatingNewCustomer) {
+			const currentUsername = untrack(() => newCustomerUsername);
+			const currentPassword = untrack(() => newCustomerPassword);
+			usernameSuffix = generateRandomDigits(4);
+			usernameManuallyEdited = currentUsername.trim().length > 0;
+			if (!currentPassword) {
+				newCustomerPassword = generateCustomerPassword();
+				passwordCopied = false;
+			}
+		} else if (!creatingNewCustomer && prevCreatingNewCustomer) {
+			usernameManuallyEdited = false;
+			usernameSuffix = '';
+			showPassword = false;
+			passwordCopied = false;
+		}
+		prevCreatingNewCustomer = creatingNewCustomer;
+	});
+
+	$effect(() => {
+		if (!creatingNewCustomer || usernameManuallyEdited) return;
+		const suffix = usernameSuffix || (usernameSuffix = generateRandomDigits(4));
+		newCustomerUsername = buildNameBasedUsername(billingFirstName, billingLastName, suffix);
+	});
 
 	function handleGenerateUsername() {
-		newCustomerUsername = generateRandomUsername(15);
+		const nextSuffix = generateRandomDigits(4);
+		usernameSuffix = nextSuffix;
+		const derived = buildNameBasedUsername(billingFirstName, billingLastName, nextSuffix);
+		if (derived) {
+			usernameManuallyEdited = false;
+			newCustomerUsername = derived;
+		} else {
+			usernameManuallyEdited = true;
+			newCustomerUsername = generateRandomUsername(15).toLowerCase();
+		}
+	}
+
+	function handleCopyBillingRequiredToShipping() {
+		shippingFirstName = billingFirstName;
+		shippingLastName = billingLastName;
+		shippingPhone = billingPhone;
 	}
 
 	function handleGeneratePassword() {
-		newCustomerPassword = generateRandomPassword(16);
+		newCustomerPassword = generateCustomerPassword();
 		showPassword = true;
 		passwordCopied = false;
 	}
@@ -398,190 +445,356 @@
 			</div>
 
 			<div class="p-5 sm:p-6">
+				<input type="hidden" name="new_customer_is_active" value="true" />
+
+				<!-- Required Billing & Shipping Contact Fields (synced with Address Details below) -->
 				<div class="grid gap-6 lg:grid-cols-2 lg:divide-x lg:divide-slate-200">
-					<!-- Left Column: Username, Password, Internal Notes -->
+					<!-- Billing Address Required Fields -->
 					<div class="space-y-4 text-sm lg:pr-8">
+						<div class="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-green-100/70 px-3 py-1.5 text-xs font-bold text-green-950">
+							<div class="flex items-center gap-2">
+								<svg class="h-4 w-4 text-green-800" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+									<path stroke-linecap="round" stroke-linejoin="round" d="M19.5 14.25v-2.625a3.375 3.375 0 00-3.375-3.375h-1.5A1.125 1.125 0 0113.5 7.125v-1.5a3.375 3.375 0 00-3.375-3.375H8.25m0 12.75h7.5m-7.5 3H12M10.5 2.25H5.625c-.621 0-1.125.504-1.125 1.125v17.25c0 .621.504 1.125 1.125 1.125h12.75c.621 0 1.125-.504 1.125-1.125V11.25a9 9 0 00-9-9z" />
+								</svg>
+								<span>Billing Address</span>
+							</div>
+							<span class="inline-flex items-center rounded-full bg-green-200/70 px-2 py-0.5 text-[11px] font-semibold text-green-900">
+								Invoice / Accounts
+							</span>
+						</div>
+
 						<div class="grid items-start gap-2 sm:grid-cols-12 sm:gap-3">
-							<label for="new-customer-username" class="flex items-center gap-2.5 pt-1 text-xs font-semibold text-slate-800 sm:col-span-4">
+							<label for="new-customer-billing-first-name" class="flex items-center gap-2.5 pt-1 text-xs font-semibold text-slate-800 sm:col-span-4">
 								<span class="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-green-50 text-green-700 ring-1 ring-green-100" aria-hidden="true">
 									<svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
 										<path stroke-linecap="round" stroke-linejoin="round" d="M15.75 6a3.75 3.75 0 11-7.5 0 3.75 3.75 0 017.5 0zM4.501 20.118a7.5 7.5 0 0114.998 0A17.933 17.933 0 0112 21.75c-2.676 0-5.216-.584-7.499-1.632z" />
 									</svg>
 								</span>
-								<span>Username <span class="text-red-600">*</span></span>
+								<span>Name <span class="text-red-600">*</span></span>
 							</label>
 							<div class="sm:col-span-8">
-								<div class="flex gap-1.5">
-									<input
-										id="new-customer-username"
-										name="new_customer_username"
-										type="text"
-										required
-										maxlength={CUSTOMER_FIELD_LIMITS.username}
-										bind:value={newCustomerUsername}
-										placeholder="Enter username"
-										autocomplete="off"
-										class="block min-w-0 flex-1 rounded-xl border bg-white px-3.5 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-green-700 focus:ring-2 focus:ring-green-600/15 focus:outline-none {fieldErrors.new_customer_username
-											? 'border-red-400'
-											: 'border-slate-300'}"
-									/>
-									<button
-										type="button"
-										onclick={handleGenerateUsername}
-										title="Generate random username"
-										aria-label="Generate random username"
-										class="inline-flex h-9.5 w-9.5 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-slate-50 text-slate-600 transition-colors hover:bg-green-50 hover:text-green-700"
-									>
-										<svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-											<path stroke-linecap="round" stroke-linejoin="round" d="M16 3h5v5M4 20L21 3M21 16v5h-5M15 15l6 6M4 4l5 5" />
-										</svg>
-									</button>
-								</div>
-								{#if fieldErrors.new_customer_username}
-									<p class="mt-1 text-xs text-red-600">{fieldErrors.new_customer_username}</p>
-								{/if}
-							</div>
-						</div>
-
-						<div class="grid items-start gap-2 sm:grid-cols-12 sm:gap-3">
-							<label for="new-customer-password" class="flex items-center gap-2.5 pt-1 text-xs font-semibold text-slate-800 sm:col-span-4">
-								<span class="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-green-50 text-green-700 ring-1 ring-green-100" aria-hidden="true">
-									<svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
-										<path stroke-linecap="round" stroke-linejoin="round" d="M16.5 10.5V6.75a4.5 4.5 0 10-9 0v3.75m-.75 11.25h10.5a2.25 2.25 0 002.25-2.25v-6.75a2.25 2.25 0 00-2.25-2.25H6.75a2.25 2.25 0 00-2.25 2.25v6.75a2.25 2.25 0 002.25 2.25z" />
-									</svg>
-								</span>
-								<span>Password <span class="text-red-600">*</span></span>
-							</label>
-							<div class="sm:col-span-8">
-								<div class="flex gap-1.5">
-									<div class="relative flex min-w-0 flex-1">
+								<div class="grid grid-cols-2 gap-2.5">
+									<div>
 										<input
-											id="new-customer-password"
-											name="new_customer_password"
-											type={showPassword ? 'text' : 'password'}
+											id="new-customer-billing-first-name"
+											type="text"
 											required
-											maxlength={CUSTOMER_FIELD_LIMITS.password}
-											bind:value={newCustomerPassword}
-											placeholder="Enter password"
-											autocomplete="new-password"
-											class="block min-w-0 flex-1 rounded-xl border bg-white py-2 pr-10 pl-3.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-green-700 focus:ring-2 focus:ring-green-600/15 focus:outline-none {fieldErrors.new_customer_password
+											maxlength={ORDER_FIELD_LIMITS.first_name}
+											bind:value={billingFirstName}
+											placeholder="First Name"
+											aria-label="New Customer Billing First Name"
+											class="block w-full rounded-xl border bg-white px-3.5 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-green-700 focus:ring-2 focus:ring-green-600/15 focus:outline-none {fieldErrors.billing_first_name
 												? 'border-red-400'
 												: 'border-slate-300'}"
 										/>
-										<button
-											type="button"
-											onclick={() => (showPassword = !showPassword)}
-											aria-label={showPassword ? 'Hide password' : 'Show password'}
-											title={showPassword ? 'Hide password' : 'Show password'}
-											class="absolute inset-y-0 right-1.5 inline-flex items-center justify-center px-2 text-slate-500 transition-colors hover:text-slate-800"
-										>
-											{#if showPassword}
-												<svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-													<path stroke-linecap="round" stroke-linejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
-													<path stroke-linecap="round" stroke-linejoin="round" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z" />
-												</svg>
-											{:else}
-												<svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-													<path stroke-linecap="round" stroke-linejoin="round" d="M3 3l18 18M10.584 10.587a2 2 0 002.828 2.83M9.363 5.365A9.466 9.466 0 0112 5c4.478 0 8.268 2.943 9.543 7a9.97 9.97 0 01-1.563 3.029m-5.858.908a3 3 0 01-4.243-4.243" />
-												</svg>
-											{/if}
-										</button>
+										{#if fieldErrors.billing_first_name}
+											<p class="mt-1 text-xs text-red-600">{fieldErrors.billing_first_name}</p>
+										{/if}
 									</div>
-									{#if newCustomerPassword}
-										<button
-											type="button"
-											onclick={handleCopyPassword}
-											title="Copy password"
-											class="inline-flex h-9.5 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-slate-50 px-2.5 text-xs font-medium text-slate-600 transition-colors hover:bg-green-50 hover:text-green-700"
-										>
-											{passwordCopied ? 'Copied' : 'Copy'}
-										</button>
-									{/if}
-									<button
-										type="button"
-										onclick={handleGeneratePassword}
-										title="Generate random password"
-										aria-label="Generate random password"
-										class="inline-flex h-9.5 w-9.5 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-slate-50 text-slate-600 transition-colors hover:bg-green-50 hover:text-green-700"
-									>
-										<svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-											<path stroke-linecap="round" stroke-linejoin="round" d="M16 3h5v5M4 20L21 3M21 16v5h-5M15 15l6 6M4 4l5 5" />
-										</svg>
-									</button>
+									<div>
+										<input
+											id="new-customer-billing-last-name"
+											type="text"
+											required
+											maxlength={ORDER_FIELD_LIMITS.last_name}
+											bind:value={billingLastName}
+											placeholder="Last Name"
+											aria-label="New Customer Billing Last Name"
+											class="block w-full rounded-xl border bg-white px-3.5 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-green-700 focus:ring-2 focus:ring-green-600/15 focus:outline-none {fieldErrors.billing_last_name
+												? 'border-red-400'
+												: 'border-slate-300'}"
+										/>
+										{#if fieldErrors.billing_last_name}
+											<p class="mt-1 text-xs text-red-600">{fieldErrors.billing_last_name}</p>
+										{/if}
+									</div>
 								</div>
-								{#if fieldErrors.new_customer_password}
-									<p class="mt-1 text-xs text-red-600">{fieldErrors.new_customer_password}</p>
+							</div>
+						</div>
+
+						<div class="grid items-start gap-2 sm:grid-cols-12 sm:gap-3">
+							<label for="new-customer-billing-phone" class="flex items-center gap-2.5 pt-1 text-xs font-semibold text-slate-800 sm:col-span-4">
+								<span class="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-green-50 text-green-700 ring-1 ring-green-100" aria-hidden="true">
+									<svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+										<path stroke-linecap="round" stroke-linejoin="round" d="M2.25 6.75c0 8.284 6.716 15 15 15h2.25a2.25 2.25 0 002.25-2.25v-1.372c0-.516-.351-.966-.852-1.091l-4.423-1.106c-.44-.11-.902.055-1.173.417l-.97 1.293c-.282.376-.769.542-1.21.38a12.035 12.035 0 01-7.143-7.143c-.162-.441.004-.928.38-1.21l1.293-.97c.363-.271.527-.734.417-1.173L6.963 3.102a1.125 1.125 0 00-1.091-.852H4.5A2.25 2.25 0 002.25 4.5v2.25z" />
+									</svg>
+								</span>
+								<span>Phone <span class="text-red-600">*</span></span>
+							</label>
+							<div class="sm:col-span-8">
+								<input
+									id="new-customer-billing-phone"
+									type="tel"
+									required
+									maxlength={ORDER_FIELD_LIMITS.phone}
+									bind:value={billingPhone}
+									placeholder="Phone number"
+									class="block w-full rounded-xl border bg-white px-3.5 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-green-700 focus:ring-2 focus:ring-green-600/15 focus:outline-none {fieldErrors.billing_phone
+										? 'border-red-400'
+										: 'border-slate-300'}"
+								/>
+								{#if fieldErrors.billing_phone}
+									<p class="mt-1 text-xs text-red-600">{fieldErrors.billing_phone}</p>
 								{/if}
 							</div>
 						</div>
 
 						<div class="grid items-start gap-2 sm:grid-cols-12 sm:gap-3">
-							<label for="new-customer-internal-note" class="flex items-center gap-2.5 pt-1 text-xs font-semibold text-slate-800 sm:col-span-4">
+							<label for="new-customer-billing-email" class="flex items-center gap-2.5 pt-1 text-xs font-semibold text-slate-800 sm:col-span-4">
 								<span class="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-green-50 text-green-700 ring-1 ring-green-100" aria-hidden="true">
 									<svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
-										<path stroke-linecap="round" stroke-linejoin="round" d="M19.5 14.25v-2.625a3.375 3.375 0 00-3.375-3.375h-1.5A1.125 1.125 0 0113.5 7.125v-1.5a3.375 3.375 0 00-3.375-3.375H8.25m0 12.75h7.5m-7.5 3H12M10.5 2.25H5.625c-.621 0-1.125.504-1.125 1.125v17.25c0 .621.504 1.125 1.125 1.125h12.75c.621 0 1.125-.504 1.125-1.125V11.25a9 9 0 00-9-9z" />
+										<path stroke-linecap="round" stroke-linejoin="round" d="M21.75 6.75v10.5a2.25 2.25 0 01-2.25 2.25h-15a2.25 2.25 0 01-2.25-2.25V6.75m19.5 0A2.25 2.25 0 0019.5 4.5h-15a2.25 2.25 0 00-2.25 2.25m19.5 0v.243a2.25 2.25 0 01-1.07 1.916l-7.5 4.615a2.25 2.25 0 01-2.36 0L3.32 8.91a2.25 2.25 0 01-1.07-1.916V6.75" />
 									</svg>
 								</span>
-								<span>Internal Notes</span>
+								<span>Email Address <span class="text-red-600">*</span></span>
 							</label>
 							<div class="sm:col-span-8">
-								<textarea
-									id="new-customer-internal-note"
-									name="new_customer_internal_note"
-									rows="4"
-									maxlength={ORDER_FIELD_LIMITS.internal_notes}
-									bind:value={newCustomerInternalNote}
-									placeholder="Add notes (optional)..."
-									class="block w-full rounded-xl border bg-white px-3.5 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-green-700 focus:ring-2 focus:ring-green-600/15 focus:outline-none {fieldErrors.new_customer_internal_note
+								<input
+									id="new-customer-billing-email"
+									type="email"
+									required
+									maxlength={ORDER_FIELD_LIMITS.email}
+									bind:value={billingEmail}
+									placeholder="Email address"
+									class="block w-full rounded-xl border bg-white px-3.5 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-green-700 focus:ring-2 focus:ring-green-600/15 focus:outline-none {fieldErrors.billing_email
 										? 'border-red-400'
 										: 'border-slate-300'}"
-								></textarea>
-								{#if fieldErrors.new_customer_internal_note}
-									<p class="mt-1 text-xs text-red-600">{fieldErrors.new_customer_internal_note}</p>
+								/>
+								{#if fieldErrors.billing_email}
+									<p class="mt-1 text-xs text-red-600">{fieldErrors.billing_email}</p>
 								{/if}
 							</div>
 						</div>
 					</div>
 
-					<!-- Right Column: User Group, Active Customer -->
-					<div class="space-y-5 text-sm lg:pl-8">
-						<div class="grid items-center gap-2 sm:grid-cols-12 sm:gap-3">
-							<label for="new-customer-user-group" class="flex items-center gap-2.5 text-xs font-semibold text-slate-800 sm:col-span-4">
+					<!-- Shipping Address Required Fields -->
+					<div class="space-y-4 text-sm lg:pl-8">
+						<div class="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-green-100/70 px-3 py-1.5 text-xs font-bold text-green-950">
+							<div class="flex items-center gap-2">
+								<svg class="h-4 w-4 text-green-800" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+									<path stroke-linecap="round" stroke-linejoin="round" d="M8.25 18.75a1.5 1.5 0 01-3 0m3 0a1.5 1.5 0 00-3 0m3 0h6m-9 0H3.375a1.125 1.125 0 01-1.125-1.125V14.25m17.25 4.5a1.5 1.5 0 01-3 0m3 0a1.5 1.5 0 00-3 0m3 0h1.125c.621 0 1.129-.504 1.09-1.124a17.902 17.902 0 00-3.213-9.193 2.056 2.056 0 00-1.58-.86H14.25M16.5 18.75h-2.25m0-11.177v-.958c0-.568-.422-1.048-.987-1.106a48.554 48.554 0 00-10.026 0 1.106 1.106 0 00-.987 1.106v7.635m12-6.677v6.677m0 4.5v-4.5m0 0h-12" />
+								</svg>
+								<span>Shipping Address</span>
+							</div>
+							<button
+								type="button"
+								onclick={handleCopyBillingRequiredToShipping}
+								class="inline-flex items-center gap-1.5 rounded-lg border border-green-700/35 bg-white px-2.5 py-0.5 text-[11px] font-semibold text-green-900 transition-colors hover:bg-green-50"
+							>
+								<svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+									<path stroke-linecap="round" stroke-linejoin="round" d="M15.75 17.25v3.375c0 .621-.504 1.125-1.125 1.125h-9.75a1.125 1.125 0 01-1.125-1.125V7.875c0-.621.504-1.125 1.125-1.125H6.75a9.06 9.06 0 011.5.124m7.5 10.376h3.375c.621 0 1.125-.504 1.125-1.125V11.25c0-4.46-3.243-8.161-7.5-8.876a9.06 9.06 0 00-1.5-.124H9.375c-.621 0-1.125.504-1.125 1.125v3.5m7.5 10.375H9.375a1.125 1.125 0 01-1.125-1.125v-9.25m12 6.625v-1.875a3.375 3.375 0 00-3.375-3.375h-1.5a1.125 1.125 0 01-1.125-1.125v-1.5a3.375 3.375 0 00-3.375-3.375H9.75" />
+								</svg>
+								<span>Copy from Billing</span>
+							</button>
+						</div>
+
+						<div class="grid items-start gap-2 sm:grid-cols-12 sm:gap-3">
+							<label for="new-customer-shipping-first-name" class="flex items-center gap-2.5 pt-1 text-xs font-semibold text-slate-800 sm:col-span-4">
 								<span class="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-green-50 text-green-700 ring-1 ring-green-100" aria-hidden="true">
 									<svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
-										<path stroke-linecap="round" stroke-linejoin="round" d="M18 18.72a9.094 9.094 0 003.741-.479 3 3 0 00-4.682-2.72m.94 3.198l.001.031c0 .225-.012.447-.037.666A11.944 11.944 0 0112 21c-2.17 0-4.207-.576-5.963-1.584A6.062 6.062 0 016 18.719m12 0a5.971 5.971 0 00-.941-3.197m0 0A5.995 5.995 0 0012 12.75a5.995 5.995 0 00-5.058 2.772m0 0a3 3 0 00-4.681 2.72 8.986 8.986 0 003.74.477m.94-3.197a5.971 5.971 0 00-.94 3.197M15 6.75a3 3 0 11-6 0 3 3 0 016 0zm6 3a2.25 2.25 0 11-4.5 0 2.25 2.25 0 014.5 0zm-13.5 0a2.25 2.25 0 11-4.5 0 2.25 2.25 0 014.5 0z" />
+										<path stroke-linecap="round" stroke-linejoin="round" d="M15.75 6a3.75 3.75 0 11-7.5 0 3.75 3.75 0 017.5 0zM4.501 20.118a7.5 7.5 0 0114.998 0A17.933 17.933 0 0112 21.75c-2.676 0-5.216-.584-7.499-1.632z" />
 									</svg>
 								</span>
-								<span>User Group</span>
+								<span>Name <span class="text-red-600">*</span></span>
 							</label>
 							<div class="sm:col-span-8">
-								<select
-									id="new-customer-user-group"
-									name="new_customer_user_group"
-									bind:value={newCustomerUserGroup}
-									class="block w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-sm text-slate-900 focus:border-green-700 focus:ring-2 focus:ring-green-600/15 focus:outline-none"
-								>
-									{#each userGroupOptions as groupOption (groupOption)}
-										<option value={groupOption}>{groupOption}</option>
-									{/each}
-								</select>
+								<div class="grid grid-cols-2 gap-2.5">
+									<div>
+										<input
+											id="new-customer-shipping-first-name"
+											type="text"
+											required
+											maxlength={ORDER_FIELD_LIMITS.first_name}
+											bind:value={shippingFirstName}
+											placeholder="First Name"
+											aria-label="New Customer Shipping First Name"
+											class="block w-full rounded-xl border bg-white px-3.5 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-green-700 focus:ring-2 focus:ring-green-600/15 focus:outline-none {fieldErrors.shipping_first_name
+												? 'border-red-400'
+												: 'border-slate-300'}"
+										/>
+										{#if fieldErrors.shipping_first_name}
+											<p class="mt-1 text-xs text-red-600">{fieldErrors.shipping_first_name}</p>
+										{/if}
+									</div>
+									<div>
+										<input
+											id="new-customer-shipping-last-name"
+											type="text"
+											required
+											maxlength={ORDER_FIELD_LIMITS.last_name}
+											bind:value={shippingLastName}
+											placeholder="Last Name"
+											aria-label="New Customer Shipping Last Name"
+											class="block w-full rounded-xl border bg-white px-3.5 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-green-700 focus:ring-2 focus:ring-green-600/15 focus:outline-none {fieldErrors.shipping_last_name
+												? 'border-red-400'
+												: 'border-slate-300'}"
+										/>
+										{#if fieldErrors.shipping_last_name}
+											<p class="mt-1 text-xs text-red-600">{fieldErrors.shipping_last_name}</p>
+										{/if}
+									</div>
+								</div>
 							</div>
 						</div>
 
-						<div class="flex items-start gap-3 pt-1">
-							<input
-								id="new-customer-active"
-								name="new_customer_is_active"
-								type="checkbox"
-								bind:checked={newCustomerIsActive}
-								class="mt-0.5 h-5 w-5 rounded-md border-slate-300 text-green-600 accent-green-600 focus:ring-green-600"
-							/>
-							<label for="new-customer-active" class="cursor-pointer select-none">
-								<span class="block text-sm font-semibold text-slate-900">Active Customer</span>
-								<span class="block text-xs text-slate-500">
-									Customer can log in and place orders.
+						<div class="grid items-start gap-2 sm:grid-cols-12 sm:gap-3">
+							<label for="new-customer-shipping-phone" class="flex items-center gap-2.5 pt-1 text-xs font-semibold text-slate-800 sm:col-span-4">
+								<span class="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-green-50 text-green-700 ring-1 ring-green-100" aria-hidden="true">
+									<svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+										<path stroke-linecap="round" stroke-linejoin="round" d="M2.25 6.75c0 8.284 6.716 15 15 15h2.25a2.25 2.25 0 002.25-2.25v-1.372c0-.516-.351-.966-.852-1.091l-4.423-1.106c-.44-.11-.902.055-1.173.417l-.97 1.293c-.282.376-.769.542-1.21.38a12.035 12.035 0 01-7.143-7.143c-.162-.441.004-.928.38-1.21l1.293-.97c.363-.271.527-.734.417-1.173L6.963 3.102a1.125 1.125 0 00-1.091-.852H4.5A2.25 2.25 0 002.25 4.5v2.25z" />
+									</svg>
 								</span>
+								<span>Phone <span class="text-red-600">*</span></span>
 							</label>
+							<div class="sm:col-span-8">
+								<input
+									id="new-customer-shipping-phone"
+									type="tel"
+									required
+									maxlength={ORDER_FIELD_LIMITS.phone}
+									bind:value={shippingPhone}
+									placeholder="Phone number"
+									class="block w-full rounded-xl border bg-white px-3.5 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-green-700 focus:ring-2 focus:ring-green-600/15 focus:outline-none {fieldErrors.shipping_phone
+										? 'border-red-400'
+										: 'border-slate-300'}"
+								/>
+								{#if fieldErrors.shipping_phone}
+									<p class="mt-1 text-xs text-red-600">{fieldErrors.shipping_phone}</p>
+								{/if}
+							</div>
+						</div>
+					</div>
+				</div>
+
+				<!-- Account Credentials: Username & Password -->
+				<div class="mt-6 border-t border-slate-200 pt-6">
+					<div class="mb-4 flex items-center gap-2 rounded-lg bg-green-100/70 px-3 py-1.5 text-xs font-bold text-green-950">
+						<svg class="h-4 w-4 text-green-800" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+							<path stroke-linecap="round" stroke-linejoin="round" d="M16.5 10.5V6.75a4.5 4.5 0 10-9 0v3.75m-.75 11.25h10.5a2.25 2.25 0 002.25-2.25v-6.75a2.25 2.25 0 00-2.25-2.25H6.75a2.25 2.25 0 00-2.25 2.25v6.75a2.25 2.25 0 002.25 2.25z" />
+						</svg>
+						<span>Account Credentials</span>
+					</div>
+
+					<div class="grid gap-6 lg:grid-cols-2 lg:divide-x lg:divide-slate-200">
+						<!-- Left Column: Username -->
+						<div class="text-sm lg:pr-8">
+							<div class="grid items-start gap-2 sm:grid-cols-12 sm:gap-3">
+								<label for="new-customer-username" class="flex items-center gap-2.5 pt-1 text-xs font-semibold text-slate-800 sm:col-span-4">
+									<span class="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-green-50 text-green-700 ring-1 ring-green-100" aria-hidden="true">
+										<svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+											<path stroke-linecap="round" stroke-linejoin="round" d="M15.75 6a3.75 3.75 0 11-7.5 0 3.75 3.75 0 017.5 0zM4.501 20.118a7.5 7.5 0 0114.998 0A17.933 17.933 0 0112 21.75c-2.676 0-5.216-.584-7.499-1.632z" />
+										</svg>
+									</span>
+									<span>Username <span class="text-red-600">*</span></span>
+								</label>
+								<div class="sm:col-span-8">
+									<div class="flex gap-1.5">
+										<input
+											id="new-customer-username"
+											name="new_customer_username"
+											type="text"
+											required
+											maxlength={CUSTOMER_FIELD_LIMITS.username}
+											bind:value={newCustomerUsername}
+											oninput={() => (usernameManuallyEdited = true)}
+											placeholder="e.g. janedoe4821"
+											autocomplete="off"
+											class="block min-w-0 flex-1 rounded-xl border bg-white px-3.5 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-green-700 focus:ring-2 focus:ring-green-600/15 focus:outline-none {fieldErrors.new_customer_username
+												? 'border-red-400'
+												: 'border-slate-300'}"
+										/>
+										<button
+											type="button"
+											onclick={handleGenerateUsername}
+											title="Generate random username"
+											aria-label="Generate random username"
+											class="inline-flex h-9.5 w-9.5 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-slate-50 text-slate-600 transition-colors hover:bg-green-50 hover:text-green-700"
+										>
+											<svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+												<path stroke-linecap="round" stroke-linejoin="round" d="M16 3h5v5M4 20L21 3M21 16v5h-5M15 15l6 6M4 4l5 5" />
+											</svg>
+										</button>
+									</div>
+									{#if fieldErrors.new_customer_username}
+										<p class="mt-1 text-xs text-red-600">{fieldErrors.new_customer_username}</p>
+									{/if}
+								</div>
+							</div>
+						</div>
+
+						<!-- Right Column: Password -->
+						<div class="text-sm lg:pl-8">
+							<div class="grid items-start gap-2 sm:grid-cols-12 sm:gap-3">
+								<label for="new-customer-password" class="flex items-center gap-2.5 pt-1 text-xs font-semibold text-slate-800 sm:col-span-4">
+									<span class="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-green-50 text-green-700 ring-1 ring-green-100" aria-hidden="true">
+										<svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+											<path stroke-linecap="round" stroke-linejoin="round" d="M16.5 10.5V6.75a4.5 4.5 0 10-9 0v3.75m-.75 11.25h10.5a2.25 2.25 0 002.25-2.25v-6.75a2.25 2.25 0 00-2.25-2.25H6.75a2.25 2.25 0 00-2.25 2.25v6.75a2.25 2.25 0 002.25 2.25z" />
+										</svg>
+									</span>
+									<span>Password <span class="text-red-600">*</span></span>
+								</label>
+								<div class="sm:col-span-8">
+									<div class="flex gap-1.5">
+										<div class="relative flex min-w-0 flex-1">
+											<input
+												id="new-customer-password"
+												name="new_customer_password"
+												type={showPassword ? 'text' : 'password'}
+												required
+												maxlength={CUSTOMER_FIELD_LIMITS.password}
+												bind:value={newCustomerPassword}
+												placeholder="Enter password"
+												autocomplete="new-password"
+												class="block min-w-0 flex-1 rounded-xl border bg-white py-2 pr-10 pl-3.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-green-700 focus:ring-2 focus:ring-green-600/15 focus:outline-none {fieldErrors.new_customer_password
+													? 'border-red-400'
+													: 'border-slate-300'}"
+											/>
+											<button
+												type="button"
+												onclick={() => (showPassword = !showPassword)}
+												aria-label={showPassword ? 'Hide password' : 'Show password'}
+												title={showPassword ? 'Hide password' : 'Show password'}
+												class="absolute inset-y-0 right-1.5 inline-flex items-center justify-center px-2 text-slate-500 transition-colors hover:text-slate-800"
+											>
+												{#if showPassword}
+													<svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+														<path stroke-linecap="round" stroke-linejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
+														<path stroke-linecap="round" stroke-linejoin="round" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z" />
+													</svg>
+												{:else}
+													<svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+														<path stroke-linecap="round" stroke-linejoin="round" d="M3 3l18 18M10.584 10.587a2 2 0 002.828 2.83M9.363 5.365A9.466 9.466 0 0112 5c4.478 0 8.268 2.943 9.543 7a9.97 9.97 0 01-1.563 3.029m-5.858.908a3 3 0 01-4.243-4.243" />
+													</svg>
+												{/if}
+											</button>
+										</div>
+										{#if newCustomerPassword}
+											<button
+												type="button"
+												onclick={handleCopyPassword}
+												title="Copy password"
+												class="inline-flex h-9.5 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-slate-50 px-2.5 text-xs font-medium text-slate-600 transition-colors hover:bg-green-50 hover:text-green-700"
+											>
+												{passwordCopied ? 'Copied' : 'Copy'}
+											</button>
+										{/if}
+										<button
+											type="button"
+											onclick={handleGeneratePassword}
+											title="Generate random password"
+											aria-label="Generate random password"
+											class="inline-flex h-9.5 w-9.5 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-slate-50 text-slate-600 transition-colors hover:bg-green-50 hover:text-green-700"
+										>
+											<svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+												<path stroke-linecap="round" stroke-linejoin="round" d="M16 3h5v5M4 20L21 3M21 16v5h-5M15 15l6 6M4 4l5 5" />
+											</svg>
+										</button>
+									</div>
+									{#if fieldErrors.new_customer_password}
+										<p class="mt-1 text-xs text-red-600">{fieldErrors.new_customer_password}</p>
+									{/if}
+								</div>
+							</div>
 						</div>
 					</div>
 				</div>
@@ -591,8 +804,9 @@
 						<path stroke-linecap="round" stroke-linejoin="round" d="M11.25 11.25l.041-.02a.75.75 0 011.063.852l-.708 2.836a.75.75 0 001.063.853l.041-.021M21 12a9 9 0 11-18 0 9 9 0 0118 0zm-9-3.75h.008v.008H12V8.25z" />
 					</svg>
 					<p>
-						Name, Company, Email Address (required), Phone, Fax, and Billing Address from Address
-						Details below will be saved to this new customer when you save the order.
+						Required billing and shipping contact fields stay synced with Address Details below.
+						Company, Fax, and street address fields from Address Details will also be saved to this
+						new customer when you save the order.
 					</p>
 				</div>
 			</div>

@@ -62,10 +62,11 @@ export const ORDER_LINE_DISCOUNT_TYPES = ['percent', 'amount'] as const;
 export const WAREHOUSE_OPTIONS = ['Rapidclean'] as const;
 
 export const SHIPPING_OPTION_OPTIONS = [
-	'Special Shipping | FREE (Same Day)',
-	'Standard Shipping',
-	'Express Shipping',
-	'Local Pickup'
+	'North',
+	'South',
+	'West',
+	'Local',
+	'Special Shipping'
 ] as const;
 
 export const DEFAULT_TAX_RATE = 10;
@@ -74,6 +75,18 @@ export type OrderType = (typeof ORDER_TYPE_OPTIONS)[number];
 export type OrderStatus = (typeof ORDER_STATUS_OPTIONS)[number];
 export type OrderLineStatus = (typeof ORDER_LINE_STATUS_OPTIONS)[number];
 export type OrderLineDiscountType = (typeof ORDER_LINE_DISCOUNT_TYPES)[number];
+export type ShippingOption = (typeof SHIPPING_OPTION_OPTIONS)[number];
+
+export function normalizeShippingOption(raw: string | null | undefined): ShippingOption {
+	const trimmed = (raw ?? '').trim();
+	if (SHIPPING_OPTION_OPTIONS.includes(trimmed as ShippingOption)) {
+		return trimmed as ShippingOption;
+	}
+	if (trimmed.startsWith('Special Shipping')) {
+		return 'Special Shipping';
+	}
+	return SHIPPING_OPTION_OPTIONS[0];
+}
 
 export interface OrderLineDraft {
 	clientKey: string;
@@ -189,13 +202,7 @@ export interface OrderFormValues {
 	internal_notes: string;
 	tax_inclusive: boolean;
 	tax_rate: string;
-	shipping_weight: string;
-	shipping_option: string;
-	shipping_discount_amount: string;
-	shipping_discount_percent: string;
-	shipping_cost: string;
-	tax_free_shipping: boolean;
-	signature_required: boolean;
+	shipping_option: ShippingOption;
 	surcharge_percent: string;
 	amount_paid: string;
 	lines: OrderLineDraft[];
@@ -299,13 +306,7 @@ export function createEmptyOrderFormValues(): OrderFormValues {
 		internal_notes: '',
 		tax_inclusive: false,
 		tax_rate: DEFAULT_TAX_RATE.toFixed(3),
-		shipping_weight: '0.0000',
 		shipping_option: SHIPPING_OPTION_OPTIONS[0],
-		shipping_discount_amount: '0.00',
-		shipping_discount_percent: '0',
-		shipping_cost: '0',
-		tax_free_shipping: false,
-		signature_required: true,
 		surcharge_percent: '0.00',
 		amount_paid: '0.00',
 		lines: [createEmptyOrderLine('line-1')]

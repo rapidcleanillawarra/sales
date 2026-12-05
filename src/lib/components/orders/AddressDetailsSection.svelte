@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { flushSync } from 'svelte';
 	import {
 		AU_STATE_OPTIONS,
 		COUNTRY_OPTIONS,
@@ -116,6 +117,58 @@
 			: [shippingCountry, ...COUNTRY_OPTIONS]
 	);
 
+	let minimized = $state(false);
+	let bodyEl: HTMLDivElement | undefined = $state();
+
+	const minimizedSummary = $derived.by(() => {
+		const billingName = [billingFirstName.trim(), billingLastName.trim()]
+			.filter(Boolean)
+			.join(' ');
+		const shippingName = [shippingFirstName.trim(), shippingLastName.trim()]
+			.filter(Boolean)
+			.join(' ');
+		const billingLabel = billingName || billingCompany.trim();
+		const shippingLabel = shippingName || shippingCompany.trim();
+		const parts = [
+			billingLabel ? `Billing: ${billingLabel}` : '',
+			shippingLabel ? `Shipping: ${shippingLabel}` : ''
+		].filter(Boolean);
+
+		return parts.length > 0
+			? parts.join(' · ')
+			: 'Minimized — click Maximize to view or edit billing and shipping details.';
+	});
+
+	$effect(() => {
+		const hasAddressError = Object.keys(fieldErrors).some(
+			(key) =>
+				key.startsWith('billing_') ||
+				key.startsWith('shipping_') ||
+				key === 'date_required' ||
+				key === 'purchase_order_number' ||
+				key === 'tax_reference'
+		);
+		if (hasAddressError) {
+			minimized = false;
+		}
+	});
+
+	$effect(() => {
+		const el = bodyEl;
+		if (!el) return;
+		const handleInvalid = () => {
+			if (minimized) {
+				flushSync(() => {
+					minimized = false;
+				});
+			}
+		};
+		el.addEventListener('invalid', handleInvalid, true);
+		return () => {
+			el.removeEventListener('invalid', handleInvalid, true);
+		};
+	});
+
 	function handleAddressBookChange(e: Event) {
 		const raw = (e.currentTarget as HTMLSelectElement).value;
 		const parsed = raw ? Number.parseInt(raw, 10) : null;
@@ -125,7 +178,11 @@
 
 <section class="rounded-2xl border border-slate-200 bg-white shadow-xs">
 	<!-- Green Gradient Banner -->
-	<div class="relative overflow-hidden rounded-t-2xl bg-gradient-to-r from-green-900 via-green-700 to-green-600 px-5 py-4 text-white sm:px-6">
+	<div
+		class="relative overflow-hidden bg-gradient-to-r from-green-900 via-green-700 to-green-600 px-5 py-4 text-white sm:px-6 {minimized
+			? 'rounded-2xl'
+			: 'rounded-t-2xl'}"
+	>
 		<svg
 			class="pointer-events-none absolute top-0 right-0 h-full w-64 text-lime-400/25"
 			viewBox="0 0 260 80"
@@ -137,26 +194,54 @@
 			<path d="M145 80C188 55 215 34 260 22v58H145z" class="text-green-400/25" />
 		</svg>
 
-		<div class="relative flex items-center gap-3.5">
-			<div
-				class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-white/15 text-white ring-1 ring-white/20"
-				aria-hidden="true"
+		<div class="relative flex flex-wrap items-center justify-between gap-3.5">
+			<div class="flex min-w-0 items-center gap-3.5">
+				<div
+					class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-white/15 text-white ring-1 ring-white/20"
+					aria-hidden="true"
+				>
+					<svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+						<path stroke-linecap="round" stroke-linejoin="round" d="M15 10.5a3 3 0 11-6 0 3 3 0 016 0z" />
+						<path stroke-linecap="round" stroke-linejoin="round" d="M19.5 10.5c0 7.142-7.5 11.25-7.5 11.25S4.5 17.642 4.5 10.5a7.5 7.5 0 1115 0z" />
+					</svg>
+				</div>
+				<div class="min-w-0">
+					<h2 class="text-lg font-bold tracking-tight text-white">Address Details</h2>
+					<p class="truncate text-xs text-green-100">
+						{minimized
+							? minimizedSummary
+							: 'Enter the billing and shipping information for this order.'}
+					</p>
+				</div>
+			</div>
+
+			<button
+				type="button"
+				onclick={() => (minimized = !minimized)}
+				aria-expanded={!minimized}
+				aria-controls="address-details-body"
+				class="inline-flex min-h-9 shrink-0 items-center gap-1.5 rounded-xl bg-white/15 px-3.5 py-1.5 text-xs font-semibold text-white ring-1 ring-white/25 transition-colors hover:bg-white/25"
 			>
-				<svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
-					<path stroke-linecap="round" stroke-linejoin="round" d="M15 10.5a3 3 0 11-6 0 3 3 0 016 0z" />
-					<path stroke-linecap="round" stroke-linejoin="round" d="M19.5 10.5c0 7.142-7.5 11.25-7.5 11.25S4.5 17.642 4.5 10.5a7.5 7.5 0 1115 0z" />
-				</svg>
-			</div>
-			<div>
-				<h2 class="text-lg font-bold tracking-tight text-white">Address Details</h2>
-				<p class="text-xs text-green-100">
-					Enter the billing and shipping information for this order.
-				</p>
-			</div>
+				{#if minimized}
+					<svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+						<path stroke-linecap="round" stroke-linejoin="round" d="M12 5v14M5 12h14" />
+					</svg>
+					<span>Maximize</span>
+				{:else}
+					<svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+						<path stroke-linecap="round" stroke-linejoin="round" d="M5 12h14" />
+					</svg>
+					<span>Minimize</span>
+				{/if}
+			</button>
 		</div>
 	</div>
 
-	<div class="grid gap-5 p-4 sm:p-5 lg:grid-cols-2">
+	<div
+		id="address-details-body"
+		bind:this={bodyEl}
+		class={minimized ? 'hidden' : 'grid gap-5 p-4 sm:p-5 lg:grid-cols-2'}
+	>
 		<!-- Billing Address Card -->
 		<div class="overflow-hidden rounded-xl border border-slate-200 bg-white">
 			<div class="flex flex-wrap items-center justify-between gap-2 border-b border-green-200/70 bg-green-100/75 px-4 py-3">

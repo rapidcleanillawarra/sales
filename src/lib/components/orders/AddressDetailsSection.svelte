@@ -220,19 +220,23 @@
 				onclick={() => (minimized = !minimized)}
 				aria-expanded={!minimized}
 				aria-controls="address-details-body"
-				class="inline-flex min-h-9 shrink-0 items-center gap-1.5 rounded-xl bg-white/15 px-3.5 py-1.5 text-xs font-semibold text-white ring-1 ring-white/25 transition-colors hover:bg-white/25"
+				class="inline-flex min-h-9.5 shrink-0 cursor-pointer items-center gap-2 rounded-xl bg-white py-1.5 pr-3.5 pl-2 text-xs font-bold text-green-950 shadow-sm ring-1 ring-green-950/15 transition-all hover:bg-green-50 hover:shadow active:scale-[0.98] focus-visible:ring-2 focus-visible:ring-white focus-visible:ring-offset-2 focus-visible:ring-offset-green-700 focus-visible:outline-none"
 			>
-				{#if minimized}
-					<svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-						<path stroke-linecap="round" stroke-linejoin="round" d="M12 5v14M5 12h14" />
-					</svg>
-					<span>Maximize</span>
-				{:else}
-					<svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-						<path stroke-linecap="round" stroke-linejoin="round" d="M5 12h14" />
-					</svg>
-					<span>Minimize</span>
-				{/if}
+				<span
+					class="inline-flex h-6 w-6 items-center justify-center rounded-lg bg-green-100 text-green-800"
+					aria-hidden="true"
+				>
+					{#if minimized}
+						<svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
+							<path stroke-linecap="round" stroke-linejoin="round" d="M12 5v14M5 12h14" />
+						</svg>
+					{:else}
+						<svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
+							<path stroke-linecap="round" stroke-linejoin="round" d="M5 12h14" />
+						</svg>
+					{/if}
+				</span>
+				<span>{minimized ? 'Maximize' : 'Minimize'}</span>
 			</button>
 		</div>
 	</div>

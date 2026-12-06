@@ -1,5 +1,5 @@
 import { fail } from '@sveltejs/kit';
-import { normalizeShippingOption } from '#lib/orders/constants.ts';
+import { isOrderLockedForRole, normalizeShippingOption } from '#lib/orders/constants.ts';
 import { requireAdmin } from '#lib/server/auth.ts';
 import { sanitizeSearchQuery } from '#lib/server/customers.ts';
 import { loadAllShippingOptionNames } from '#lib/server/shipping.ts';
@@ -143,7 +143,7 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 
 export const actions: Actions = {
 	delete: async ({ request, locals, url }) => {
-		await requireAdmin(locals, url);
+		const { role } = await requireAdmin(locals, url);
 		const supabase = locals.supabase!;
 
 		const formData = await request.formData();
@@ -152,6 +152,21 @@ export const actions: Actions = {
 
 		if (!Number.isInteger(orderId) || orderId <= 0) {
 			return fail(400, { error: 'Invalid order ID.' });
+		}
+
+		const { data: existing, error: lookupError } = await supabase
+			.from('orders')
+			.select('status')
+			.eq('id', orderId)
+			.maybeSingle();
+
+		if (lookupError) {
+			return fail(500, { error: lookupError.message });
+		}
+		if (existing && isOrderLockedForRole(existing.status, role)) {
+			return fail(403, {
+				error: 'This order is currently Under Review and cannot be deleted by sales users.'
+			});
 		}
 
 		const { error: deleteError } = await supabase.from('orders').delete().eq('id', orderId);

@@ -1,3 +1,4 @@
+import type { AppRole } from '#lib/auth/rbac.ts';
 import {
 	AU_STATE_OPTIONS,
 	COUNTRY_OPTIONS,
@@ -41,6 +42,7 @@ export const ORDER_TYPE_OPTIONS = ['Sales Order', 'Quote'] as const;
 
 export const ORDER_STATUS_OPTIONS = [
 	'For Review',
+	'Under Review',
 	'New',
 	'Pending',
 	'Approved',
@@ -78,6 +80,13 @@ export type OrderStatus = (typeof ORDER_STATUS_OPTIONS)[number];
 export type OrderLineStatus = (typeof ORDER_LINE_STATUS_OPTIONS)[number];
 export type OrderLineDiscountType = (typeof ORDER_LINE_DISCOUNT_TYPES)[number];
 export type ShippingOption = string;
+
+export function isOrderLockedForRole(
+	status: string,
+	role: AppRole | null | undefined
+): boolean {
+	return status === 'Under Review' && role !== 'superadmin';
+}
 
 export function normalizeShippingOption(
 	raw: string | null | undefined,

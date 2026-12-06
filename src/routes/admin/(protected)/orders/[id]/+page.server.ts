@@ -1,10 +1,12 @@
 import { error, fail, redirect } from '@sveltejs/kit';
+import { isSuperAdmin } from '#lib/auth/rbac.ts';
 import {
 	ORDER_LINE_STATUS_OPTIONS,
 	ORDER_STATUS_OPTIONS,
 	ORDER_TYPE_OPTIONS,
 	buildOrderCustomerDisplayName,
 	createEmptyOrderLine,
+	isOrderLockedForRole,
 	normalizeShippingOption,
 	type OrderFormValues,
 	type OrderLineDraft,
@@ -13,7 +15,7 @@ import {
 	type OrderType
 } from '#lib/orders/constants.ts';
 import { parseAndValidateOrderForm } from '#lib/orders/validation.ts';
-import { requireAdmin } from '#lib/server/auth.ts';
+import { requireAdmin, requireRole } from '#lib/server/auth.ts';
 import { checkInlineCustomerUsernameConflict } from '#lib/server/customer-maropost.ts';
 import {
 	cleanupUploadedOrderLineImages,
@@ -237,7 +239,7 @@ export const load: PageServerLoad = async ({ locals, params, url }) => {
 
 export const actions: Actions = {
 	update: async ({ request, locals, params, url, fetch }) => {
-		await requireAdmin(locals, url);
+		const { role } = await requireAdmin(locals, url);
 		const supabase = locals.supabase!;
 
 		const orderId = parseOrderId(params.id);
@@ -250,7 +252,7 @@ export const actions: Actions = {
 			loadActiveShippingOptions(supabase),
 			supabase
 				.from('orders')
-				.select('shipping_option, shipping_cost, tax_free_shipping')
+				.select('status, shipping_option, shipping_cost, tax_free_shipping')
 				.eq('id', orderId)
 				.maybeSingle()
 		]);
@@ -280,6 +282,22 @@ export const actions: Actions = {
 		}
 
 		const existingOrder = existingOrderRes.data;
+		if (isOrderLockedForRole(existingOrder.status, role)) {
+			return fail(403, {
+				error: 'This order is currently Under Review and cannot be edited by sales users.',
+				fieldErrors: {},
+				values: validated.values
+			});
+		}
+		if (!isSuperAdmin(role) && validated.data.status === 'Under Review') {
+			return fail(403, {
+				error: 'Only superadmins can set an order to Under Review.',
+				fieldErrors: {
+					status: 'Only superadmins can set an order to Under Review.'
+				},
+				values: validated.values
+			});
+		}
 		const matchedActive = findShippingOptionByName(
 			activeShippingOptions,
 			validated.data.shipping_option
@@ -387,13 +405,78 @@ export const actions: Actions = {
 		};
 	},
 
-	delete: async ({ locals, params, url }) => {
-		await requireAdmin(locals, url);
+	startReview: async ({ locals, params, url }) => {
+		await requireRole(locals, url, ['superadmin']);
 		const supabase = locals.supabase!;
 
 		const orderId = parseOrderId(params.id);
 		if (!orderId) {
 			return fail(404, { error: 'Order not found.' });
+		}
+
+		const { data: existing, error: lookupError } = await supabase
+			.from('orders')
+			.select('id, status')
+			.eq('id', orderId)
+			.maybeSingle();
+
+		if (lookupError) {
+			return fail(500, { error: lookupError.message });
+		}
+		if (!existing) {
+			return fail(404, { error: 'Order not found.' });
+		}
+		if (existing.status === 'Under Review') {
+			return { reviewStarted: true };
+		}
+		if (existing.status !== 'For Review') {
+			return fail(409, {
+				error: `Order is currently "${existing.status}" and cannot be moved to Under Review.`
+			});
+		}
+
+		const { data: updatedRow, error: updateError } = await supabase
+			.from('orders')
+			.update({ status: 'Under Review' })
+			.eq('id', orderId)
+			.eq('status', 'For Review')
+			.select('id')
+			.maybeSingle();
+
+		if (updateError) {
+			return fail(500, { error: updateError.message });
+		}
+		if (!updatedRow) {
+			return fail(409, {
+				error: 'Order status changed before review could start. Please refresh.'
+			});
+		}
+
+		return { reviewStarted: true };
+	},
+
+	delete: async ({ locals, params, url }) => {
+		const { role } = await requireAdmin(locals, url);
+		const supabase = locals.supabase!;
+
+		const orderId = parseOrderId(params.id);
+		if (!orderId) {
+			return fail(404, { error: 'Order not found.' });
+		}
+
+		const { data: existing, error: lookupError } = await supabase
+			.from('orders')
+			.select('status')
+			.eq('id', orderId)
+			.maybeSingle();
+
+		if (lookupError) {
+			return fail(500, { error: lookupError.message });
+		}
+		if (existing && isOrderLockedForRole(existing.status, role)) {
+			return fail(403, {
+				error: 'This order is currently Under Review and cannot be deleted by sales users.'
+			});
 		}
 
 		const { error: deleteError } = await supabase.from('orders').delete().eq('id', orderId);

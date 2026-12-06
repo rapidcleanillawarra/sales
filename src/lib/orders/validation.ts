@@ -169,7 +169,7 @@ function isValidIsoDate(value: string): boolean {
 }
 
 export function requiresRequestedLinePricing(status: OrderStatus): boolean {
-	return status !== 'For Review' && status !== 'Cancelled';
+	return status !== 'For Review' && status !== 'Under Review' && status !== 'Cancelled';
 }
 
 export function parseAndValidateOrderForm(

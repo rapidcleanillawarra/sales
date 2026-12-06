@@ -53,6 +53,8 @@
 		initialCustomer?: CustomerSearchOption | null;
 		shippingOptions: ShippingOptionItem[];
 		canManageShipping?: boolean;
+		readOnly?: boolean;
+		canSetUnderReview?: boolean;
 		fieldErrors?: Record<string, string>;
 		formError?: string | null;
 		cancelHref?: string;
@@ -66,6 +68,8 @@
 		initialCustomer = null,
 		shippingOptions,
 		canManageShipping = false,
+		readOnly = false,
+		canSetUnderReview = true,
 		fieldErrors = {},
 		formError = null,
 		cancelHref = '/admin/orders',
@@ -715,6 +719,12 @@
 		};
 	});
 
+	const availableOrderStatusOptions = $derived(
+		canSetUnderReview || orderStatus === 'Under Review'
+			? [...ORDER_STATUS_OPTIONS]
+			: ORDER_STATUS_OPTIONS.filter((option) => option !== 'Under Review')
+	);
+
 	const submitLabel = $derived(
 		submitting
 			? 'Submitting for Review...'
@@ -731,6 +741,10 @@
 	enctype="multipart/form-data"
 	class="space-y-6"
 	use:enhance={({ formData, cancel }) => {
+		if (readOnly) {
+			cancel();
+			return;
+		}
 		if (creatingNewCustomer && newCustomerUsernameChecking) {
 			toast.warning('Checking username', {
 				message: 'Please wait for the Maropost username check to finish before submitting.'
@@ -882,29 +896,35 @@
 		</div>
 	{/if}
 
-	{#if mode === 'edit'}
-		<section class="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-slate-200 bg-white px-5 py-4 shadow-xs sm:px-6">
-			<div>
-				<h2 class="text-sm font-semibold text-slate-900">Order Status</h2>
-				<p class="text-xs text-slate-500">Update fulfillment or approval stage for this record.</p>
-			</div>
-			<div class="w-full sm:w-56">
-				<label for="order-status-select" class="sr-only">Order Status</label>
-				<select
-					id="order-status-select"
-					name="status"
-					bind:value={orderStatus}
-					class="block w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-900 focus:border-slate-900 focus:ring-2 focus:ring-slate-900/10 focus:outline-none"
-				>
-					{#each ORDER_STATUS_OPTIONS as statusOption (statusOption)}
-						<option value={statusOption}>{statusOption}</option>
-					{/each}
-				</select>
-			</div>
-		</section>
-	{/if}
+	<fieldset disabled={readOnly} class="space-y-6">
+		{#if mode === 'edit'}
+			<section class="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-slate-200 bg-white px-5 py-4 shadow-xs sm:px-6">
+				<div>
+					<h2 class="text-sm font-semibold text-slate-900">Order Status</h2>
+					<p class="text-xs text-slate-500">Update fulfillment or approval stage for this record.</p>
+				</div>
+				<div class="w-full sm:w-56">
+					<label for="order-status-select" class="sr-only">Order Status</label>
+					<select
+						id="order-status-select"
+						name="status"
+						bind:value={orderStatus}
+						class="block w-full rounded-lg border bg-white px-3 py-2 text-sm font-medium text-slate-900 focus:border-slate-900 focus:ring-2 focus:ring-slate-900/10 focus:outline-none disabled:cursor-not-allowed disabled:bg-slate-50 disabled:text-slate-600 {fieldErrors.status
+							? 'border-red-400'
+							: 'border-slate-300'}"
+					>
+						{#each availableOrderStatusOptions as statusOption (statusOption)}
+							<option value={statusOption}>{statusOption}</option>
+						{/each}
+					</select>
+					{#if fieldErrors.status}
+						<p class="mt-1 text-xs text-red-600">{fieldErrors.status}</p>
+					{/if}
+				</div>
+			</section>
+		{/if}
 
-	<CustomerPickerSection
+		<CustomerPickerSection
 		{selectedCustomer}
 		{creatingNewCustomer}
 		bind:newCustomerUsername
@@ -997,20 +1017,23 @@
 		onShippingOptionChange={handleShippingOptionChange}
 		{totals}
 	/>
+	</fieldset>
 
 	<div class="flex flex-col-reverse gap-3 border-t border-slate-200 pt-5 sm:flex-row sm:items-center sm:justify-end">
 		<a
 			href={cancelHref}
 			class="inline-flex min-h-11 items-center justify-center rounded-lg border border-slate-300 bg-white px-5 py-2.5 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50"
 		>
-			Cancel
+			{readOnly ? 'Back to Orders' : 'Cancel'}
 		</a>
-		<button
-			type="submit"
-			disabled={submitting || (creatingNewCustomer && (newCustomerUsernameTaken || newCustomerUsernameChecking))}
-			class="inline-flex min-h-11 items-center justify-center rounded-lg bg-green-700 px-6 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-green-800 disabled:opacity-60"
-		>
-			{submitLabel}
-		</button>
+		{#if !readOnly}
+			<button
+				type="submit"
+				disabled={submitting || (creatingNewCustomer && (newCustomerUsernameTaken || newCustomerUsernameChecking))}
+				class="inline-flex min-h-11 items-center justify-center rounded-lg bg-green-700 px-6 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-green-800 disabled:opacity-60"
+			>
+				{submitLabel}
+			</button>
+		{/if}
 	</div>
 </form>

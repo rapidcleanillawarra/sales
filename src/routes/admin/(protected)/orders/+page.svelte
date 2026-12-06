@@ -3,7 +3,8 @@
 	import {
 		ORDER_STATUS_OPTIONS,
 		buildOrderCustomerDisplayName,
-		formatCurrency
+		formatCurrency,
+		isOrderLockedForRole
 	} from '#lib/orders/constants.ts';
 	import {
 		buildOrderDraftStorageKey,
@@ -98,6 +99,8 @@
 			case 'Pick':
 			case 'Pack':
 				return 'bg-indigo-50 text-indigo-700 ring-indigo-600/20';
+			case 'Under Review':
+				return 'bg-sky-50 text-sky-700 ring-sky-600/20';
 			case 'For Review':
 			case 'Pending':
 				return 'bg-amber-50 text-amber-800 ring-amber-600/20';
@@ -297,6 +300,7 @@
 		{:else}
 			{#each data.orders as order (order.id)}
 				{@const customerName = buildOrderCustomerDisplayName(order)}
+				{@const lockedForSales = isOrderLockedForRole(order.status, data.role)}
 				<div class="rounded-xl border border-slate-200 bg-white p-4 shadow-xs">
 					<div class="flex items-start justify-between gap-3">
 						<div class="min-w-0">
@@ -325,15 +329,17 @@
 							href={`/admin/orders/${order.id}`}
 							class="inline-flex min-h-10 flex-1 items-center justify-center rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm font-medium text-slate-700 hover:bg-slate-50"
 						>
-							Edit
+							{lockedForSales ? 'View' : 'Edit'}
 						</a>
-						<button
-							type="button"
-							onclick={() => (orderPendingDelete = order)}
-							class="inline-flex min-h-10 items-center justify-center rounded-lg border border-red-200 bg-red-50 px-3 py-1.5 text-sm font-medium text-red-700 hover:bg-red-100"
-						>
-							Delete
-						</button>
+						{#if !lockedForSales}
+							<button
+								type="button"
+								onclick={() => (orderPendingDelete = order)}
+								class="inline-flex min-h-10 items-center justify-center rounded-lg border border-red-200 bg-red-50 px-3 py-1.5 text-sm font-medium text-red-700 hover:bg-red-100"
+							>
+								Delete
+							</button>
+						{/if}
 					</div>
 				</div>
 			{/each}
@@ -368,6 +374,7 @@
 					{:else}
 						{#each data.orders as order (order.id)}
 							{@const customerName = buildOrderCustomerDisplayName(order)}
+							{@const lockedForSales = isOrderLockedForRole(order.status, data.role)}
 							<tr class="hover:bg-slate-50/60">
 								<td class="px-6 py-4 whitespace-nowrap">
 									<a
@@ -411,15 +418,17 @@
 											href={`/admin/orders/${order.id}`}
 											class="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50"
 										>
-											Edit
+											{lockedForSales ? 'View' : 'Edit'}
 										</a>
-										<button
-											type="button"
-											onclick={() => (orderPendingDelete = order)}
-											class="rounded-lg border border-red-200 bg-red-50 px-3 py-1.5 text-xs font-medium text-red-700 transition-colors hover:bg-red-100"
-										>
-											Delete
-										</button>
+										{#if !lockedForSales}
+											<button
+												type="button"
+												onclick={() => (orderPendingDelete = order)}
+												class="rounded-lg border border-red-200 bg-red-50 px-3 py-1.5 text-xs font-medium text-red-700 transition-colors hover:bg-red-100"
+											>
+												Delete
+											</button>
+										{/if}
 									</div>
 								</td>
 							</tr>

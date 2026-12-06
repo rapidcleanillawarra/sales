@@ -33,12 +33,14 @@
 		loadLocalLineImagesForScope,
 		saveLocalLineImage
 	} from '#lib/orders/local-image-storage.ts';
+	import { buildOrderErrorToastPayload, summarizeInvalidFieldLabels } from '#lib/orders/error-toast.ts';
 	import {
 		findShippingOptionByName,
 		getDefaultShippingOption,
 		resolveShippingRateForOption,
 		type ShippingOptionItem
 	} from '#lib/shipping/constants.ts';
+	import { toast } from '#lib/toast.svelte.ts';
 	import AddressDetailsSection from './AddressDetailsSection.svelte';
 	import CustomerPickerSection from './CustomerPickerSection.svelte';
 	import OrderLinesSection from './OrderLinesSection.svelte';
@@ -128,6 +130,8 @@
 
 	let submitting = $state(false);
 	let newCustomerUsernameTaken = $state(false);
+	let newCustomerUsernameChecking = $state(false);
+	let formEl: HTMLFormElement | undefined = $state();
 	let draftHydrated = $state(false);
 	let draftRestored = $state(false);
 	let draftSavedAt = $state<string | null>(null);
@@ -640,17 +644,107 @@
 		})
 	);
 
+	function resolveControlLabel(control: HTMLElement): string {
+		const ariaLabel = control.getAttribute('aria-label')?.trim();
+		if (ariaLabel) return ariaLabel;
+
+		const id = control.getAttribute('id');
+		if (id && formEl) {
+			for (const label of formEl.querySelectorAll<HTMLLabelElement>('label[for]')) {
+				if (label.htmlFor === id) {
+					const text = label.textContent?.trim();
+					if (text) return text;
+				}
+			}
+		}
+
+		const placeholder = control.getAttribute('placeholder')?.trim();
+		if (placeholder) return placeholder;
+
+		const name = control.getAttribute('name')?.trim();
+		if (name) return name.replace(/_/g, ' ');
+
+		return '';
+	}
+
+	function scrollToFirstError() {
+		const target = formEl?.querySelector<HTMLElement>('.border-red-400, [role="alert"]');
+		target?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+	}
+
+	$effect(() => {
+		const el = formEl;
+		if (!el) return;
+
+		let pendingInvalidLabels: string[] = [];
+		let invalidBatchScheduled = false;
+
+		const handleInvalid = (event: Event) => {
+			const target = event.target;
+			if (target instanceof HTMLElement) {
+				const label = resolveControlLabel(target);
+				if (label) {
+					pendingInvalidLabels.push(label);
+				}
+			}
+
+			if (!invalidBatchScheduled) {
+				invalidBatchScheduled = true;
+				queueMicrotask(() => {
+					const batch = pendingInvalidLabels;
+					pendingInvalidLabels = [];
+					invalidBatchScheduled = false;
+					const summary = summarizeInvalidFieldLabels(batch);
+					if (summary) {
+						toast.error(summary.title, {
+							message: summary.message,
+							details: summary.details
+						});
+					} else {
+						toast.error('Required fields missing or invalid', {
+							message: 'Please complete all required fields before submitting.'
+						});
+					}
+				});
+			}
+		};
+
+		el.addEventListener('invalid', handleInvalid, true);
+		return () => {
+			el.removeEventListener('invalid', handleInvalid, true);
+		};
+	});
+
 	const submitLabel = $derived(
-		submitting ? 'Submitting for Review...' : 'Submit for Review'
+		submitting
+			? 'Submitting for Review...'
+			: creatingNewCustomer && newCustomerUsernameChecking
+				? 'Checking Username...'
+				: 'Submit for Review'
 	);
 </script>
 
 <form
+	bind:this={formEl}
 	method="POST"
 	{action}
 	enctype="multipart/form-data"
 	class="space-y-6"
-	use:enhance={({ formData }) => {
+	use:enhance={({ formData, cancel }) => {
+		if (creatingNewCustomer && newCustomerUsernameChecking) {
+			toast.warning('Checking username', {
+				message: 'Please wait for the Maropost username check to finish before submitting.'
+			});
+			cancel();
+			return;
+		}
+		if (creatingNewCustomer && newCustomerUsernameTaken) {
+			toast.error('Invalid or duplicate username', {
+				message: 'Please choose or generate an available username before submitting.'
+			});
+			cancel();
+			return;
+		}
 		for (const line of lines) {
 			if (isRequestedProductLine(line)) {
 				const pending = pendingLineImages[line.clientKey];
@@ -663,6 +757,7 @@
 		return async ({ result, update }) => {
 			submitting = false;
 			if (result.type === 'redirect' || result.type === 'success') {
+				toast.clear();
 				clearAllPendingLineImages(mode === 'create');
 			}
 			if (
@@ -682,6 +777,38 @@
 				confirmClearDraft = false;
 			}
 			await update({ reset: false });
+			if (result.type === 'failure') {
+				const failureData = result.data as
+					| { error?: string | null; fieldErrors?: Record<string, string> | null }
+					| undefined;
+				const payload = buildOrderErrorToastPayload(
+					failureData?.error,
+					failureData?.fieldErrors
+				);
+				if (payload) {
+					toast.error(payload.title, {
+						message: payload.message,
+						details: payload.details
+					});
+				} else {
+					toast.error('Unable to submit order', {
+						message: 'Please review the form and try again.'
+					});
+				}
+				queueMicrotask(() => {
+					if (typeof requestAnimationFrame === 'function') {
+						requestAnimationFrame(() => scrollToFirstError());
+					} else {
+						scrollToFirstError();
+					}
+				});
+			} else if (result.type === 'error') {
+				const message =
+					result.error instanceof Error
+						? result.error.message
+						: 'An unexpected error occurred while submitting the order.';
+				toast.error('Submission failed', { message });
+			}
 		};
 	}}
 >
@@ -783,6 +910,7 @@
 		bind:newCustomerUsername
 		bind:newCustomerPassword
 		bind:newCustomerUsernameTaken
+		bind:newCustomerUsernameChecking
 		bind:billingFirstName
 		bind:billingLastName
 		bind:billingPhone
@@ -879,7 +1007,7 @@
 		</a>
 		<button
 			type="submit"
-			disabled={submitting || (creatingNewCustomer && newCustomerUsernameTaken)}
+			disabled={submitting || (creatingNewCustomer && (newCustomerUsernameTaken || newCustomerUsernameChecking))}
 			class="inline-flex min-h-11 items-center justify-center rounded-lg bg-green-700 px-6 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-green-800 disabled:opacity-60"
 		>
 			{submitLabel}

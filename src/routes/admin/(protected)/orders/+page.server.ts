@@ -33,7 +33,6 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 	const supabase = locals.supabase!;
 
 	const q = url.searchParams.get('q')?.trim() ?? '';
-	const type = url.searchParams.get('type')?.trim() ?? '';
 	const status = url.searchParams.get('status')?.trim() ?? '';
 	const shipping = url.searchParams.get('shipping')?.trim() ?? '';
 	const deleted = url.searchParams.get('deleted') === '1';
@@ -79,10 +78,6 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 		);
 	}
 
-	if (type) {
-		query = query.eq('order_type', type);
-	}
-
 	if (status) {
 		query = query.eq('status', status);
 	}
@@ -107,7 +102,7 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 			totalCount: 0,
 			page,
 			pageSize: PAGE_SIZE,
-			filters: { q, type, status, shipping },
+			filters: { q, status, shipping },
 			deleted,
 			loadError: error.message
 		};
@@ -140,7 +135,7 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 		totalCount: count ?? orders.length,
 		page,
 		pageSize: PAGE_SIZE,
-		filters: { q, type, status, shipping },
+		filters: { q, status, shipping },
 		deleted,
 		loadError: null
 	};

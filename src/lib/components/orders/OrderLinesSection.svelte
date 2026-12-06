@@ -24,6 +24,7 @@
 		ORDER_LINE_IMAGE_ACCEPT,
 		validateLineImageFile
 	} from '#lib/orders/line-images.ts';
+	import { toast } from '#lib/toast.svelte.ts';
 
 	interface PendingLineImage {
 		file: File;
@@ -820,6 +821,7 @@
 		});
 		if (!validated.ok) {
 			imageUploadError = validated.error;
+			toast.error('Image upload error', { message: validated.error });
 			input.value = '';
 			return;
 		}

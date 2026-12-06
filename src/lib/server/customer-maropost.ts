@@ -1,5 +1,11 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import {
+	formatUsernameConflictError,
+	type CustomerAvailabilityMatch,
+	type CustomerAvailabilityResult,
+	type CustomerFieldAvailability
+} from '#lib/customers/availability.ts';
+import {
 	CUSTOMER_FIELD_LIMITS,
 	MAROPOST_EMAIL_MAX_LENGTH,
 	MAROPOST_USERNAME_MAX_LENGTH,
@@ -835,30 +841,11 @@ export async function importOrRefreshMaropostCustomer(params: {
 	};
 }
 
-export interface CustomerAvailabilityMatch {
-	source: 'maropost' | 'local';
-	localCustomerId: number | null;
-	maropostId: string | null;
-	username: string;
-	email: string | null;
-	displayName: string;
-	active: boolean;
-}
-
-export interface CustomerFieldAvailability {
-	value: string;
-	existsInMaropost: boolean;
-	existsLocally: boolean;
-	maropostMatches: CustomerAvailabilityMatch[];
-	localMatches: CustomerAvailabilityMatch[];
-	maropostError: string | null;
-}
-
-export interface CustomerAvailabilityResult {
-	isMaropostConfigured: boolean;
-	username: CustomerFieldAvailability | null;
-	email: CustomerFieldAvailability | null;
-}
+export type {
+	CustomerAvailabilityMatch,
+	CustomerAvailabilityResult,
+	CustomerFieldAvailability
+};
 
 const CHECK_EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -1022,4 +1009,27 @@ export async function checkCustomerAvailability(params: {
 		username: usernameResult,
 		email: emailResult
 	};
+}
+
+export async function checkInlineCustomerUsernameConflict(params: {
+	supabase: SupabaseClient<Database>;
+	fetch: typeof fetch;
+	username: string;
+}): Promise<{ error: string; fieldError: string } | null> {
+	const { supabase, fetch: fetchFn, username } = params;
+	const result = await checkCustomerAvailability({
+		supabase,
+		fetch: fetchFn,
+		username,
+		email: null
+	});
+
+	if (result.username?.maropostError) {
+		console.warn(
+			'[orders] Maropost username availability check failed on submit:',
+			result.username.maropostError
+		);
+	}
+
+	return formatUsernameConflictError(result.username);
 }

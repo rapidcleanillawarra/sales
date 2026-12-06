@@ -2,7 +2,6 @@
 	import { enhance } from '$app/forms';
 	import {
 		ORDER_STATUS_OPTIONS,
-		ORDER_TYPE_OPTIONS,
 		buildOrderCustomerDisplayName,
 		formatCurrency
 	} from '#lib/orders/constants.ts';
@@ -65,13 +64,12 @@
 
 	const totalPages = $derived(Math.max(1, Math.ceil(data.totalCount / data.pageSize)));
 	const hasActiveFilters = $derived(
-		Boolean(data.filters.q || data.filters.type || data.filters.status || data.filters.shipping)
+		Boolean(data.filters.q || data.filters.status || data.filters.shipping)
 	);
 
 	function buildPageHref(targetPage: number): string {
 		const params = new URLSearchParams();
 		if (data.filters.q) params.set('q', data.filters.q);
-		if (data.filters.type) params.set('type', data.filters.type);
 		if (data.filters.status) params.set('status', data.filters.status);
 		if (data.filters.shipping) params.set('shipping', data.filters.shipping);
 		if (targetPage > 1) params.set('page', String(targetPage));
@@ -227,7 +225,7 @@
 		class="rounded-xl border border-slate-200 bg-white p-4 shadow-xs"
 	>
 		<div class="grid gap-3 md:grid-cols-12">
-			<div class="md:col-span-4">
+			<div class="md:col-span-6">
 				<label for="order-search" class="sr-only">Search orders</label>
 				<input
 					id="order-search"
@@ -237,21 +235,6 @@
 					placeholder="Search order #, customer, company, email, PO #..."
 					class="block min-h-10 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-slate-900 focus:ring-2 focus:ring-slate-900/10 focus:outline-none"
 				/>
-			</div>
-
-			<div class="md:col-span-2">
-				<label for="filter-order-type" class="sr-only">Filter by Order Type</label>
-				<select
-					id="filter-order-type"
-					name="type"
-					value={data.filters.type}
-					class="block min-h-10 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-slate-900 focus:ring-2 focus:ring-slate-900/10 focus:outline-none"
-				>
-					<option value="">All Types</option>
-					{#each ORDER_TYPE_OPTIONS as typeOption (typeOption)}
-						<option value={typeOption}>{typeOption}</option>
-					{/each}
-				</select>
 			</div>
 
 			<div class="md:col-span-2">
@@ -331,7 +314,7 @@
 					</div>
 
 					<div class="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
-						<span>{order.order_type} · {order.shipping_option} · {formatDate(order.created_at)}</span>
+						<span>{order.shipping_option} · {formatDate(order.created_at)}</span>
 						<span class="text-sm font-semibold tabular-nums text-slate-900">
 							{formatCurrency(order.grand_total)}
 						</span>
@@ -364,7 +347,7 @@
 				<thead class="bg-slate-50 text-xs font-semibold tracking-wide text-slate-500 uppercase">
 					<tr>
 						<th class="px-6 py-3.5">Order #</th>
-						<th class="px-6 py-3.5">Type &amp; Status</th>
+						<th class="px-6 py-3.5">Status</th>
 						<th class="px-6 py-3.5">Customer</th>
 						<th class="px-6 py-3.5">Shipping</th>
 						<th class="px-6 py-3.5">PO #</th>
@@ -395,14 +378,9 @@
 									</a>
 								</td>
 								<td class="px-6 py-4 whitespace-nowrap">
-									<div class="flex items-center gap-2">
-										<span class="inline-flex items-center rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-medium text-slate-700">
-											{order.order_type}
-										</span>
-										<span class="inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-medium ring-1 ring-inset {statusBadgeClass(order.status)}">
-											{order.status}
-										</span>
-									</div>
+									<span class="inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-medium ring-1 ring-inset {statusBadgeClass(order.status)}">
+										{order.status}
+									</span>
 								</td>
 								<td class="px-6 py-4">
 									<div class="font-medium text-slate-900">{customerName}</div>

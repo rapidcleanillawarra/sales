@@ -5,6 +5,7 @@ import {
 } from '#lib/orders/constants.ts';
 import { parseAndValidateOrderForm } from '#lib/orders/validation.ts';
 import { requireAdmin } from '#lib/server/auth.ts';
+import { checkInlineCustomerUsernameConflict } from '#lib/server/customer-maropost.ts';
 import {
 	cleanupUploadedOrderLineImages,
 	extractAndValidateLineImageUploads,
@@ -55,7 +56,7 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 };
 
 export const actions: Actions = {
-	default: async ({ request, locals, url }) => {
+	default: async ({ request, locals, url, fetch }) => {
 		const { user } = await requireAdmin(locals, url);
 		const supabase = locals.supabase!;
 
@@ -85,6 +86,23 @@ export const actions: Actions = {
 				},
 				values: validated.values
 			});
+		}
+
+		if (validated.data.create_new_customer) {
+			const usernameConflict = await checkInlineCustomerUsernameConflict({
+				supabase,
+				fetch,
+				username: validated.data.new_customer_username
+			});
+			if (usernameConflict) {
+				return fail(400, {
+					error: usernameConflict.error,
+					fieldErrors: {
+						new_customer_username: usernameConflict.fieldError
+					},
+					values: validated.values
+				});
+			}
 		}
 
 		const imageExtraction = extractAndValidateLineImageUploads(formData, validated.data.lines);

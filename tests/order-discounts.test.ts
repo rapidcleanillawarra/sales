@@ -205,7 +205,8 @@ describe('order line discounts (percentage and flat rate)', () => {
 					discount_percent: '15',
 					discount_amount: '25.50',
 					coupon_discount: '0',
-					tax_free: false
+					tax_free: false,
+					from_catalog: true
 				}
 			]);
 
@@ -232,7 +233,8 @@ describe('order line discounts (percentage and flat rate)', () => {
 					discount_percent: '12.5',
 					discount_amount: '40',
 					coupon_discount: '0',
-					tax_free: false
+					tax_free: false,
+					from_catalog: true
 				}
 			]);
 
@@ -259,7 +261,8 @@ describe('order line discounts (percentage and flat rate)', () => {
 					discount_percent: '0',
 					discount_amount: '-5',
 					coupon_discount: '0',
-					tax_free: false
+					tax_free: false,
+					from_catalog: true
 				}
 			]);
 
@@ -281,7 +284,8 @@ describe('order line discounts (percentage and flat rate)', () => {
 					discount_percent: '120',
 					discount_amount: '0',
 					coupon_discount: '0',
-					tax_free: false
+					tax_free: false,
+					from_catalog: true
 				}
 			]);
 

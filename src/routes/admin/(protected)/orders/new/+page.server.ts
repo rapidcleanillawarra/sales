@@ -6,6 +6,11 @@ import {
 import { parseAndValidateOrderForm } from '#lib/orders/validation.ts';
 import { requireAdmin } from '#lib/server/auth.ts';
 import {
+	cleanupUploadedOrderLineImages,
+	extractAndValidateLineImageUploads,
+	uploadOrderLineImages
+} from '#lib/server/order-line-images.ts';
+import {
 	computeNetProductSubtotal,
 	createOrderWithLines,
 	loadCustomerWithAddresses
@@ -82,6 +87,34 @@ export const actions: Actions = {
 			});
 		}
 
+		const imageExtraction = extractAndValidateLineImageUploads(formData, validated.data.lines);
+		if (!imageExtraction.ok) {
+			return fail(400, {
+				error: imageExtraction.error,
+				fieldErrors: { lines: imageExtraction.error },
+				values: validated.values
+			});
+		}
+
+		let uploadedPaths: string[] = [];
+		if (imageExtraction.filesByClientKey.size > 0) {
+			const uploadResult = await uploadOrderLineImages(supabase, imageExtraction.filesByClientKey);
+			if (!uploadResult.ok) {
+				return fail(500, {
+					error: uploadResult.error,
+					fieldErrors: { lines: uploadResult.error },
+					values: validated.values
+				});
+			}
+			uploadedPaths = uploadResult.uploadedPaths;
+			for (const line of validated.data.lines) {
+				const uploadedUrl = uploadResult.urlsByClientKey.get(line.clientKey);
+				if (uploadedUrl) {
+					line.image_url = uploadedUrl;
+				}
+			}
+		}
+
 		const netProductSubtotal = computeNetProductSubtotal(validated.data.lines);
 		const resolvedRate = resolveShippingRateForOption(
 			matchedOption,
@@ -100,6 +133,7 @@ export const actions: Actions = {
 		});
 
 		if (!result.ok) {
+			await cleanupUploadedOrderLineImages(supabase, uploadedPaths);
 			return fail(result.status, {
 				error: result.error,
 				fieldErrors: result.fieldErrors ?? {},

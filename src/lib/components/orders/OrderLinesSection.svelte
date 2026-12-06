@@ -3,6 +3,7 @@
 		calculateLineGrossProfit,
 		calculateLineMetrics,
 		calculateOrderTotals,
+		parseOptionalNonNegativeNumber,
 		roundTo
 	} from '#lib/orders/calculations.ts';
 	import {
@@ -19,6 +20,15 @@
 		hydrateImportedLines,
 		parseImportLinesText
 	} from '#lib/orders/import-lines.ts';
+	import {
+		ORDER_LINE_IMAGE_ACCEPT,
+		validateLineImageFile
+	} from '#lib/orders/line-images.ts';
+
+	interface PendingLineImage {
+		file: File;
+		previewUrl: string;
+	}
 
 	interface Props {
 		mode?: 'create' | 'edit';
@@ -26,6 +36,11 @@
 		taxInclusive: boolean;
 		taxRate?: number | string;
 		lineError?: string | null;
+		pendingLineImages?: Record<string, PendingLineImage>;
+		onSelectLineImage?: (clientKey: string, file: File) => void;
+		onRemoveLineImage?: (clientKey: string) => void;
+		onClearAllLineImages?: () => void;
+		onImagePreviewError?: (clientKey: string) => void;
 	}
 
 	let {
@@ -33,8 +48,15 @@
 		lines = $bindable(),
 		taxInclusive = $bindable(),
 		taxRate = DEFAULT_TAX_RATE,
-		lineError = null
+		lineError = null,
+		pendingLineImages = {},
+		onSelectLineImage,
+		onRemoveLineImage,
+		onClearAllLineImages,
+		onImagePreviewError
 	}: Props = $props();
+
+	let imageUploadError = $state<string | null>(null);
 
 	let quickAddQuery = $state('');
 	let searchInputEl: HTMLInputElement | undefined = $state();
@@ -81,10 +103,14 @@
 	interface LineSelectionBaseline {
 		sku: string;
 		name: string;
-		buy_price: number | null;
+		buy_price: string;
 		unit_price: string;
 		tax_free: boolean;
 		image_url: string | null;
+	}
+
+	function hasBuyPriceValue(value: string | number | null | undefined): boolean {
+		return String(value ?? '').trim() !== '';
 	}
 
 	let importModalOpen = $state(false);
@@ -99,11 +125,25 @@
 	} | null>(null);
 
 	let refreshingLineKeys = $state<Record<string, boolean>>({});
+	let mobileEditingKeys = $state<Record<string, boolean>>({});
 	let refreshNotice = $state<{ tone: 'info' | 'warning'; message: string } | null>(null);
 	const lineRefreshSeq = new Map<string, number>();
 	const inFlightSkuRefreshes = new Map<string, Promise<ProductRefreshResponse | null>>();
 	const hydratedBuyPriceKeys = new Set<string>();
 	let destroyed = false;
+
+	function setMobileLineEdit(clientKey: string, editing: boolean) {
+		if (editing) {
+			mobileEditingKeys = { ...mobileEditingKeys, [clientKey]: true };
+		} else if (clientKey in mobileEditingKeys) {
+			const { [clientKey]: _removed, ...rest } = mobileEditingKeys;
+			mobileEditingKeys = rest;
+		}
+	}
+
+	function toggleMobileLineEdit(clientKey: string) {
+		setMobileLineEdit(clientKey, !mobileEditingKeys[clientKey]);
+	}
 
 	function setLineRefreshing(clientKey: string, active: boolean) {
 		if (active) {
@@ -223,7 +263,7 @@
 				0,
 				ORDER_FIELD_LIMITS.line_name
 			);
-			const freshBuyPrice = Number(result.product.default_purchase_price ?? 0);
+			const freshBuyPrice = Number(result.product.default_purchase_price ?? 0).toFixed(2);
 			const freshPrice = Number(result.product.default_price ?? 0).toFixed(2);
 			const freshTaxFree = Boolean(result.product.tax_free);
 			const freshImageUrl = result.product.image_url ?? null;
@@ -269,15 +309,16 @@
 	}
 
 	function isLineBlank(line: OrderLineDraft): boolean {
+		const unitPriceTrimmed = String(line.unit_price ?? '').trim();
 		return (
 			line.id === null &&
 			!line.sku.trim() &&
 			!line.name.trim() &&
 			!line.line_note.trim() &&
 			!line.image_url &&
-			(line.bko.trim() === '' || Number(line.bko) === 0) &&
-			line.buy_price === null &&
-			(line.unit_price.trim() === '' || Number(line.unit_price) === 0)
+			(String(line.bko ?? '').trim() === '' || Number(line.bko) === 0) &&
+			!hasBuyPriceValue(line.buy_price) &&
+			(unitPriceTrimmed === '' || Number(unitPriceTrimmed) === 0)
 		);
 	}
 
@@ -313,7 +354,7 @@
 		const populated = createEmptyOrderLine();
 		populated.sku = product.sku.slice(0, ORDER_FIELD_LIMITS.sku);
 		populated.name = (product.model || product.sku).slice(0, ORDER_FIELD_LIMITS.line_name);
-		populated.buy_price = Number(product.default_purchase_price ?? 0);
+		populated.buy_price = Number(product.default_purchase_price ?? 0).toFixed(2);
 		populated.unit_price = Number(product.default_price ?? 0).toFixed(2);
 		populated.tax_free = Boolean(product.tax_free);
 		populated.image_url = product.image_url ?? null;
@@ -340,6 +381,7 @@
 			lines = [...lines, populated];
 		}
 
+		setMobileLineEdit(targetClientKey, false);
 		quickAddQuery = '';
 		dropdownOpen = false;
 		activeIndex = -1;
@@ -444,10 +486,11 @@
 	}
 
 	function applyProductToLine(clientKey: string, product: ProductSearchOption) {
+		onRemoveLineImage?.(clientKey);
 		const baseline: LineSelectionBaseline = {
 			sku: product.sku.slice(0, ORDER_FIELD_LIMITS.sku),
 			name: (product.model || product.sku).slice(0, ORDER_FIELD_LIMITS.line_name),
-			buy_price: Number(product.default_purchase_price ?? 0),
+			buy_price: Number(product.default_purchase_price ?? 0).toFixed(2),
 			unit_price: Number(product.default_price ?? 0).toFixed(2),
 			tax_free: Boolean(product.tax_free),
 			image_url: product.image_url ?? null
@@ -466,6 +509,7 @@
 				from_catalog: true
 			};
 		});
+		setMobileLineEdit(clientKey, false);
 		closeInlineDropdown();
 		void triggerBackgroundProductRefresh(clientKey, baseline);
 	}
@@ -549,7 +593,7 @@
 	$effect(() => {
 		const pending = lines.filter((line) => {
 			const sku = line.sku.trim();
-			if (!sku || !line.from_catalog || line.buy_price !== null) return false;
+			if (!sku || !line.from_catalog || hasBuyPriceValue(line.buy_price)) return false;
 			return !hydratedBuyPriceKeys.has(`${line.clientKey}::${sku.toLowerCase()}`);
 		});
 
@@ -581,12 +625,12 @@
 				if (bySku.size === 0) return;
 
 				lines = lines.map((item) => {
-					if (!item.from_catalog || item.buy_price !== null) return item;
+					if (!item.from_catalog || hasBuyPriceValue(item.buy_price)) return item;
 					const match = bySku.get(item.sku.trim().toLowerCase());
 					if (!match) return item;
 					return {
 						...item,
-						buy_price: Number(match.default_purchase_price ?? 0)
+						buy_price: Number(match.default_purchase_price ?? 0).toFixed(2)
 					};
 				});
 			} catch {
@@ -607,9 +651,13 @@
 		const trimmed = quickAddQuery.trim();
 		const newLine = createEmptyOrderLine();
 		newLine.from_catalog = false;
-		newLine.buy_price = null;
+		newLine.buy_price = '';
+		newLine.discount_type = 'percent';
+		newLine.discount_percent = '0.00';
+		newLine.discount_amount = '0.00';
 
 		if (trimmed) {
+			newLine.unit_price = '';
 			if (/\s/.test(trimmed)) {
 				newLine.name = trimmed.slice(0, ORDER_FIELD_LIMITS.line_name);
 			} else {
@@ -623,7 +671,11 @@
 					...lines[0],
 					sku: newLine.sku,
 					name: newLine.name,
-					buy_price: null,
+					unit_price: '',
+					buy_price: '',
+					discount_type: 'percent',
+					discount_percent: '0.00',
+					discount_amount: '0.00',
 					from_catalog: false
 				}
 			];
@@ -685,9 +737,23 @@
 		});
 	}
 
+	function clearLineDiscount(clientKey: string) {
+		lines = lines.map((item) =>
+			item.clientKey === clientKey
+				? {
+						...item,
+						discount_type: 'percent',
+						discount_percent: '0.00',
+						discount_amount: '0.00'
+					}
+				: item
+		);
+	}
+
 	function setLineDiscountType(clientKey: string, nextType: OrderLineDiscountType) {
 		lines = lines.map((item) => {
 			if (item.clientKey !== clientKey || item.discount_type === nextType) return item;
+			if (isRequestedProductLine(item)) return item;
 
 			const qtyNum = Math.floor(Math.max(0, Number(item.qty) || 0));
 			const priceNum = Math.max(0, Number(item.unit_price) || 0);
@@ -721,6 +787,8 @@
 	function removeLine(clientKey: string) {
 		lineRefreshSeq.set(clientKey, (lineRefreshSeq.get(clientKey) ?? 0) + 1);
 		setLineRefreshing(clientKey, false);
+		setMobileLineEdit(clientKey, false);
+		onRemoveLineImage?.(clientKey);
 		if (lines.length <= 1) {
 			lines = [createEmptyOrderLine()];
 			return;
@@ -731,7 +799,42 @@
 	function clearAllLines() {
 		lineRefreshSeq.clear();
 		refreshingLineKeys = {};
+		mobileEditingKeys = {};
+		onClearAllLineImages?.();
 		lines = [createEmptyOrderLine()];
+	}
+
+	function handleImageInputChange(e: Event, clientKey: string) {
+		const input = e.currentTarget as HTMLInputElement;
+		const file = input.files?.[0];
+
+		if (!file) {
+			input.value = '';
+			return;
+		}
+
+		const validated = validateLineImageFile({
+			type: file.type,
+			size: file.size,
+			name: file.name
+		});
+		if (!validated.ok) {
+			imageUploadError = validated.error;
+			input.value = '';
+			return;
+		}
+
+		imageUploadError = null;
+		onSelectLineImage?.(clientKey, file);
+		input.value = '';
+	}
+
+	function handleRemoveUploadedImage(clientKey: string) {
+		imageUploadError = null;
+		onRemoveLineImage?.(clientKey);
+		lines = lines.map((item) =>
+			item.clientKey === clientKey ? { ...item, image_url: null } : item
+		);
 	}
 
 	function handleImportFile(e: Event) {
@@ -882,8 +985,1320 @@
 	</div>
 
 	<div class="p-5 sm:p-6">
+		{#if lineError}
+			<div class="mb-4 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-sm text-red-700" role="alert">
+				{lineError}
+			</div>
+		{/if}
+
+		{#if imageUploadError}
+			<div
+				role="alert"
+				class="mb-4 flex items-center justify-between gap-3 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs font-medium text-red-700"
+			>
+				<span>{imageUploadError}</span>
+				<button
+					type="button"
+					onclick={() => (imageUploadError = null)}
+					aria-label="Dismiss image upload error"
+					class="rounded p-0.5 opacity-70 hover:opacity-100"
+				>
+					&times;
+				</button>
+			</div>
+		{/if}
+
+		{#if importSummary}
+			<div
+				role="status"
+				class="mb-4 flex items-start justify-between gap-3 rounded-xl border px-3.5 py-2.5 text-xs {importSummary.unmatchedSkus.length > 0 || importSummary.lookupWarning
+					? 'border-amber-200 bg-amber-50 text-amber-900'
+					: 'border-emerald-200 bg-emerald-50 text-emerald-900'}"
+			>
+				<div class="space-y-0.5">
+					<p class="font-semibold">
+						Imported {importSummary.importedCount} line{importSummary.importedCount === 1 ? '' : 's'}
+						{#if importSummary.matchedCount > 0}
+							({importSummary.matchedCount} matched from catalog)
+						{/if}
+					</p>
+					{#if importSummary.lookupWarning}
+						<p>{importSummary.lookupWarning}</p>
+					{:else if importSummary.unmatchedSkus.length > 0}
+						<p>
+							Unmatched SKU{importSummary.unmatchedSkus.length === 1 ? '' : 's'} (imported as entered):
+							<span class="font-mono font-medium">
+								{importSummary.unmatchedSkus.slice(0, 8).join(', ')}
+								{#if importSummary.unmatchedSkus.length > 8}
+									+{importSummary.unmatchedSkus.length - 8} more
+								{/if}
+							</span>
+						</p>
+					{/if}
+				</div>
+				<button
+					type="button"
+					onclick={() => (importSummary = null)}
+					aria-label="Dismiss import summary"
+					class="rounded p-0.5 opacity-70 hover:opacity-100"
+				>
+					&times;
+				</button>
+			</div>
+		{/if}
+
+		{#if refreshNotice}
+			<div
+				role="status"
+				class="mb-4 flex items-center justify-between gap-3 rounded-xl border px-3.5 py-2.5 text-xs {refreshNotice.tone ===
+				'warning'
+					? 'border-amber-200 bg-amber-50 text-amber-900'
+					: 'border-emerald-200 bg-emerald-50 text-emerald-900'}"
+			>
+				<p class="font-medium">{refreshNotice.message}</p>
+				<button
+					type="button"
+					onclick={() => (refreshNotice = null)}
+					aria-label="Dismiss Maropost refresh notice"
+					class="rounded p-0.5 opacity-70 hover:opacity-100"
+				>
+					&times;
+				</button>
+			</div>
+		{/if}
+
+		{#if requestedLineCount > 0}
+			<div
+				role="status"
+				class="mb-4 flex items-center gap-2.5 rounded-xl border border-blue-200 bg-blue-50 px-3.5 py-2.5 text-xs text-blue-900"
+			>
+				<span class="h-2.5 w-2.5 shrink-0 rounded-full bg-blue-500" aria-hidden="true"></span>
+				<p class="font-medium">
+					{requestedLineCount} product{requestedLineCount === 1 ? '' : 's'} will be requested — rows
+					highlighted in blue were not matched from catalog suggestions. Enter a List Price and Buy
+					Price to calculate gross profit.
+				</p>
+			</div>
+		{/if}
+
+		<!-- Desktop Table -->
+		<div class="hidden overflow-x-auto md:block">
+			<table class="min-w-full border-collapse text-left text-sm">
+				<thead>
+					<tr class="bg-green-50/80 text-xs font-semibold text-green-950">
+						<th class="w-10 rounded-l-lg px-3 py-2.5 text-center">#</th>
+						<th class="w-20 px-2 py-2.5 text-center">Image</th>
+						<th class="min-w-[260px] px-3 py-2.5">SKU / Product</th>
+						<th class="w-32 px-2 py-2.5 text-center">Qty</th>
+						<th class="w-40 px-2 py-2.5 text-center">List Price</th>
+						<th class="w-40 px-2 py-2.5 text-center">Discount</th>
+						<th class="w-28 px-3 py-2.5 text-right">Gross Profit</th>
+						<th class="w-28 px-3 py-2.5 text-right">Total</th>
+						<th class="w-12 px-2 py-2.5 text-center" title="Tax Free">TF</th>
+						<th class="w-11 rounded-r-lg px-2 py-2.5"></th>
+					</tr>
+				</thead>
+				<tbody class="divide-y divide-slate-100">
+					{#each lines as line, idx (line.clientKey)}
+						{@const metrics = calculateLineMetrics(line)}
+						{@const grossProfit = calculateLineGrossProfit(line)}
+						{@const markedForRemoval =
+							line.id !== null &&
+							line.qty.trim() === '0' &&
+							(line.bko.trim() === '' || line.bko.trim() === '0')}
+						{@const isRequested = isRequestedProductLine(line)}
+						{@const parsedBuyPrice = parseOptionalNonNegativeNumber(line.buy_price)}
+						{@const pendingImage = pendingLineImages[line.clientKey]}
+						{@const displayImageUrl =
+							pendingImage?.previewUrl ??
+							(line.image_url && !failedImageUrls[line.image_url] ? line.image_url : null)}
+						<tr
+							data-requested={isRequested ? 'true' : undefined}
+							title={isRequested ? 'Product not from catalog suggestions — will be requested' : undefined}
+							class="align-middle transition-colors {markedForRemoval
+								? 'bg-red-50/40'
+								: isRequested
+									? 'bg-blue-50 hover:bg-blue-100/70'
+									: 'hover:bg-slate-50/60'}"
+						>
+							<td
+								class="px-3 py-3 text-center font-semibold tabular-nums {isRequested &&
+								!markedForRemoval
+									? 'border-l-4 border-l-blue-500 text-blue-700'
+									: 'text-slate-700'}"
+							>
+								{idx + 1}
+							</td>
+
+							<td class="px-2 py-3 text-center">
+								{#if isRequested && !markedForRemoval}
+									{#if displayImageUrl}
+										<div class="group relative mx-auto h-16 w-16">
+											<label
+												title={pendingImage
+													? `${pendingImage.file.name} — Click to change image`
+													: 'Click to change product image'}
+												aria-label="Change product image"
+												class="relative block h-16 w-16 cursor-pointer overflow-hidden rounded-lg border border-blue-300 bg-white shadow-2xs transition-colors hover:border-blue-500 focus-within:ring-2 focus-within:ring-blue-500/30"
+											>
+												<img
+													src={displayImageUrl}
+													alt={line.name || line.sku || 'Product image'}
+													loading={pendingImage ? undefined : 'lazy'}
+													onerror={() => {
+														if (pendingImage) {
+															onImagePreviewError?.(line.clientKey);
+														} else if (line.image_url) {
+															failedImageUrls[line.image_url] = true;
+														}
+													}}
+													class="h-full w-full object-cover"
+												/>
+												<span class="pointer-events-none absolute inset-0 flex items-center justify-center bg-slate-900/45 text-white opacity-0 transition-opacity group-hover:opacity-100">
+													<svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+														<path stroke-linecap="round" stroke-linejoin="round" d="M14 5.5H8.5L7 7.5H5a2 2 0 00-2 2v8.5a2 2 0 002 2h12a2 2 0 002-2v-5.5" />
+														<circle cx="11" cy="13.5" r="3" />
+														<path stroke-linecap="round" stroke-linejoin="round" d="M18.5 3.5v5M16 6h5" />
+													</svg>
+												</span>
+												<input
+													type="file"
+													accept={ORDER_LINE_IMAGE_ACCEPT}
+													onchange={(e) => handleImageInputChange(e, line.clientKey)}
+													class="sr-only"
+												/>
+											</label>
+											<button
+												type="button"
+												onclick={() => handleRemoveUploadedImage(line.clientKey)}
+												title="Remove uploaded image"
+												aria-label="Remove uploaded image"
+												class="absolute -top-1.5 -right-1.5 inline-flex h-5 w-5 items-center justify-center rounded-full border border-slate-200 bg-white text-xs font-bold text-slate-600 shadow-xs transition-colors hover:bg-red-50 hover:text-red-600"
+											>
+												&times;
+											</button>
+										</div>
+									{:else}
+										<label
+											title="Upload product image"
+											aria-label="Upload product image"
+											class="mx-auto flex h-16 w-16 cursor-pointer items-center justify-center rounded-lg border border-dashed border-blue-300 bg-blue-100/70 text-blue-600 transition-colors hover:border-blue-500 hover:bg-blue-100 hover:text-blue-700 focus-within:ring-2 focus-within:ring-blue-500/30"
+										>
+											<svg class="h-7 w-7" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+												<path stroke-linecap="round" stroke-linejoin="round" d="M14 5.5H8.5L7 7.5H5a2 2 0 00-2 2v8.5a2 2 0 002 2h12a2 2 0 002-2v-5.5" />
+												<circle cx="11" cy="13.5" r="3" />
+												<path stroke-linecap="round" stroke-linejoin="round" d="M18.5 3.5v5M16 6h5" />
+											</svg>
+											<input
+												type="file"
+												accept={ORDER_LINE_IMAGE_ACCEPT}
+												onchange={(e) => handleImageInputChange(e, line.clientKey)}
+												class="sr-only"
+											/>
+										</label>
+									{/if}
+								{:else if displayImageUrl}
+									<img
+										src={displayImageUrl}
+										alt={line.name || line.sku || 'Product image'}
+										loading="lazy"
+										onerror={() => {
+											if (!pendingImage && line.image_url) {
+												failedImageUrls[line.image_url] = true;
+											}
+										}}
+										class="mx-auto h-16 w-16 rounded-lg border border-slate-200 bg-white object-contain p-1"
+									/>
+								{:else}
+									<div
+										class="mx-auto flex h-16 w-16 items-center justify-center rounded-lg border border-slate-200 bg-slate-50 text-slate-400"
+										aria-hidden="true"
+									>
+										<svg class="h-7 w-7" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6">
+											<path
+												stroke-linecap="round"
+												stroke-linejoin="round"
+												d="M21 7.5l-9-5.25L3 7.5m18 0l-9 5.25m9-5.25v9l-9 5.25M3 7.5l9 5.25M3 7.5v9l9 5.25m0-9v9"
+											/>
+										</svg>
+									</div>
+								{/if}
+							</td>
+
+							<td class="px-3 py-3">
+								<div class="space-y-0.5">
+									<div class="flex items-center gap-1.5">
+										<input
+											type="text"
+											maxlength={ORDER_FIELD_LIMITS.sku}
+											bind:value={line.sku}
+											oninput={(e) => {
+												if (line.from_catalog) {
+													line.image_url = null;
+												}
+												line.from_catalog = false;
+												line.buy_price = '';
+												line.discount_type = 'percent';
+												line.discount_percent = '0.00';
+												line.discount_amount = '0.00';
+												openInlineSearch(
+													line.clientKey,
+													'sku',
+													e.currentTarget,
+													e.currentTarget.value
+												);
+											}}
+											onkeydown={(e) => handleInlineKeydown(e, line.clientKey, 'sku', line.sku)}
+											aria-label="SKU"
+											placeholder="SKU"
+											class="block min-w-0 flex-1 rounded-md border border-transparent bg-transparent px-2 py-0.5 font-mono text-xs font-semibold text-slate-600 placeholder:font-sans placeholder:font-normal placeholder:text-slate-400 {isRequested &&
+											!markedForRemoval
+												? 'hover:border-blue-300'
+												: 'hover:border-slate-200'} focus:border-green-700 focus:bg-white focus:outline-none"
+										/>
+										{#if refreshingLineKeys[line.clientKey]}
+											<span
+												title="Checking Maropost for updates..."
+												aria-label="Checking Maropost for updates"
+												class="inline-flex shrink-0 items-center text-green-700"
+											>
+												<svg class="h-3.5 w-3.5 animate-spin" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+													<circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="3"></circle>
+													<path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v3a5 5 0 00-5 5H4z"></path>
+												</svg>
+											</span>
+										{/if}
+										{#if isRequested && !markedForRemoval}
+											<span class="inline-flex shrink-0 items-center rounded-md bg-blue-100 px-1.5 py-0.5 text-[10px] font-semibold text-blue-800 ring-1 ring-blue-600/20 ring-inset">
+												Will be requested
+											</span>
+										{/if}
+									</div>
+
+									<input
+										type="text"
+										maxlength={ORDER_FIELD_LIMITS.line_name}
+										bind:value={line.name}
+										oninput={(e) =>
+											openInlineSearch(
+												line.clientKey,
+												'name',
+												e.currentTarget,
+												e.currentTarget.value
+											)}
+										onkeydown={(e) => handleInlineKeydown(e, line.clientKey, 'name', line.name)}
+										aria-label="Product name"
+										placeholder="Product name"
+										class="block w-full rounded-md border border-transparent bg-transparent px-2 py-0.5 text-sm font-semibold text-slate-900 placeholder:font-normal placeholder:text-slate-400 {isRequested &&
+										!markedForRemoval
+											? 'hover:border-blue-300'
+											: 'hover:border-slate-200'} focus:border-green-700 focus:bg-white focus:outline-none"
+									/>
+									<input
+										type="text"
+										maxlength={ORDER_FIELD_LIMITS.line_note}
+										bind:value={line.line_note}
+										aria-label="Product subtitle or size"
+										placeholder="Size / pack description (optional)"
+										class="block w-full rounded-md border border-transparent bg-transparent px-2 py-0.5 text-xs text-slate-500 placeholder:text-slate-300 {isRequested &&
+										!markedForRemoval
+											? 'hover:border-blue-300'
+											: 'hover:border-slate-200'} focus:border-green-700 focus:bg-white focus:outline-none"
+									/>
+								</div>
+							</td>
+
+							<td class="px-2 py-3 text-center">
+								<div class="inline-flex items-center rounded-lg border border-slate-200 bg-white shadow-2xs">
+									<button
+										type="button"
+										onclick={() => stepQty(line.clientKey, -1)}
+										aria-label="Decrease quantity"
+										class="inline-flex h-8 w-8 items-center justify-center rounded-l-lg text-base font-medium text-green-700 transition-colors hover:bg-green-50"
+									>
+										&minus;
+									</button>
+									<input
+										type="number"
+										min="0"
+										step="1"
+										bind:value={line.qty}
+										aria-label="Quantity"
+										class="h-8 w-10 border-x border-slate-200 bg-white text-center text-sm font-semibold tabular-nums text-slate-900 focus:outline-none [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
+									/>
+									<button
+										type="button"
+										onclick={() => stepQty(line.clientKey, 1)}
+										aria-label="Increase quantity"
+										class="inline-flex h-8 w-8 items-center justify-center rounded-r-lg text-base font-medium text-green-700 transition-colors hover:bg-green-50"
+									>
+										+
+									</button>
+								</div>
+								{#if markedForRemoval}
+									<span class="mt-0.5 block text-[10px] font-medium text-red-600">Remove on save</span>
+								{/if}
+							</td>
+
+							<td class="px-2 py-3">
+								<div class="space-y-1">
+									<div class="flex items-center rounded-lg border border-slate-200 bg-white px-2.5 focus-within:border-green-700 focus-within:ring-2 focus-within:ring-green-600/15">
+										<span class="text-sm font-semibold text-slate-500">$</span>
+										<input
+											type="number"
+											min="0"
+											step="0.01"
+											placeholder="0.00"
+											bind:value={line.unit_price}
+											aria-label="List price"
+											class="block min-w-0 flex-1 bg-transparent py-1.5 pl-1 text-right text-sm font-bold tabular-nums text-slate-900 placeholder:font-normal placeholder:text-slate-300 focus:outline-none"
+										/>
+									</div>
+									{#if isRequested}
+										<div class="flex items-center rounded-lg border border-blue-200 bg-white px-2 focus-within:border-green-700 focus-within:ring-2 focus-within:ring-green-600/15">
+											<span class="shrink-0 text-[11px] font-medium text-slate-500">Buy $</span>
+											<input
+												type="number"
+												min="0"
+												step="0.01"
+												placeholder="0.00"
+												bind:value={line.buy_price}
+												aria-label="Buy price"
+												class="block min-w-0 flex-1 bg-transparent py-1 pl-1 text-right text-xs font-semibold tabular-nums text-slate-900 placeholder:font-normal placeholder:text-slate-300 focus:outline-none"
+											/>
+										</div>
+									{:else}
+										<div
+											class="flex items-center justify-between gap-1 px-1 text-[11px] text-slate-400"
+											title={parsedBuyPrice !== null
+												? 'Default purchase price from products catalog'
+												: 'No catalog purchase price'}
+										>
+											<span>Buy</span>
+											<span class="tabular-nums">
+												{#if parsedBuyPrice !== null}
+													{formatCurrency(parsedBuyPrice, 2)}
+												{:else}
+													&mdash;
+												{/if}
+											</span>
+										</div>
+									{/if}
+								</div>
+							</td>
+
+							<td class="w-40 px-2 py-3">
+								<div class="mx-auto w-36 space-y-1">
+									<div
+										title={isRequested ? 'Discounts do not apply to requested products' : undefined}
+										class="flex items-center overflow-hidden rounded-lg border {isRequested
+											? 'cursor-not-allowed border-slate-200/80 bg-slate-100/80 opacity-55'
+											: 'border-slate-200 bg-white focus-within:border-green-700 focus-within:ring-2 focus-within:ring-green-600/15'}"
+									>
+										<div class="flex shrink-0 border-r border-slate-200 bg-slate-50" role="group" aria-label="Discount type">
+											<button
+												type="button"
+												disabled={isRequested}
+												onclick={() => setLineDiscountType(line.clientKey, 'percent')}
+												aria-pressed={line.discount_type === 'percent'}
+												title="Percentage discount (%)"
+												class="px-2 py-1.5 text-xs font-semibold transition-colors disabled:cursor-not-allowed {line.discount_type === 'percent'
+													? isRequested
+														? 'bg-slate-400 text-white'
+														: 'bg-green-700 text-white'
+													: 'text-slate-600 hover:bg-slate-100 disabled:hover:bg-transparent'}"
+											>
+												%
+											</button>
+											<button
+												type="button"
+												disabled={isRequested}
+												onclick={() => setLineDiscountType(line.clientKey, 'amount')}
+												aria-pressed={line.discount_type === 'amount'}
+												title="Flat rate discount ($)"
+												class="border-l border-slate-200 px-2 py-1.5 text-xs font-semibold transition-colors disabled:cursor-not-allowed {line.discount_type === 'amount'
+													? isRequested
+														? 'bg-slate-400 text-white'
+														: 'bg-green-700 text-white'
+													: 'text-slate-600 hover:bg-slate-100 disabled:hover:bg-transparent'}"
+											>
+												$
+											</button>
+										</div>
+										{#if line.discount_type === 'amount'}
+											<input
+												type="number"
+												min="0"
+												step="0.01"
+												disabled={isRequested}
+												bind:value={line.discount_amount}
+												aria-label="Discount dollar amount"
+												class="block w-full min-w-0 flex-1 bg-transparent py-1.5 pr-2.5 pl-1.5 text-right text-sm tabular-nums text-slate-900 focus:outline-none disabled:cursor-not-allowed disabled:text-slate-400"
+											/>
+										{:else}
+											<input
+												type="number"
+												min="0"
+												max="100"
+												step="0.01"
+												disabled={isRequested}
+												bind:value={line.discount_percent}
+												aria-label="Discount percentage"
+												class="block w-full min-w-0 flex-1 bg-transparent py-1.5 pr-2.5 pl-1.5 text-right text-sm tabular-nums text-slate-900 focus:outline-none disabled:cursor-not-allowed disabled:text-slate-400"
+											/>
+										{/if}
+									</div>
+									{#if metrics.appliedDiscount > 0}
+										<div class="flex items-center justify-end gap-1.5 px-1 text-right text-[11px] tabular-nums text-slate-400">
+											{#if isRequested}
+												<span>-{formatCurrency(metrics.appliedDiscount, 2)} disc</span>
+												<button
+													type="button"
+													onclick={() => clearLineDiscount(line.clientKey)}
+													class="font-medium text-blue-700 underline hover:text-blue-900"
+												>
+													Clear
+												</button>
+											{:else if line.discount_type === 'amount'}
+												<span>
+													{metrics.gross > 0
+														? ((metrics.appliedDiscount / metrics.gross) * 100).toFixed(1)
+														: '0.0'}% off
+												</span>
+											{:else}
+												<span>-{formatCurrency(metrics.appliedDiscount, 2)}</span>
+											{/if}
+										</div>
+									{/if}
+								</div>
+							</td>
+
+							<td
+								class="px-3 py-3 text-right tabular-nums"
+								title={grossProfit.marginPercent !== null
+									? `Gross profit margin: ${grossProfit.marginPercent.toFixed(2)}% (${formatCurrency(grossProfit.unitProfit ?? 0, 2)}/unit, ${formatCurrency(grossProfit.lineProfit ?? 0, 2)} total)`
+									: 'Gross profit margin unavailable (requires buy price and list price)'}
+							>
+								{#if grossProfit.marginPercent !== null}
+									<div
+										class="text-sm font-semibold {grossProfit.marginPercent < 20
+											? 'text-red-600'
+											: 'text-emerald-700'}"
+									>
+										{grossProfit.marginPercent.toFixed(2)}%
+									</div>
+									{#if grossProfit.lineProfit !== null}
+										<div class="text-[11px] text-slate-400">
+											{formatCurrency(grossProfit.lineProfit, 2)}
+										</div>
+									{/if}
+								{:else}
+									<span class="text-sm text-slate-400">&mdash;</span>
+								{/if}
+							</td>
+
+							<td class="px-3 py-3 text-right font-bold tabular-nums text-slate-900">
+								{formatCurrency(metrics.lineTotal, 2)}
+							</td>
+
+							<td class="px-2 py-3 text-center">
+								<input
+									type="checkbox"
+									bind:checked={line.tax_free}
+									aria-label="Tax Free line"
+									class="h-4 w-4 rounded border-slate-300 text-green-600 accent-green-600 focus:ring-green-600"
+								/>
+							</td>
+
+							<td class="px-2 py-3 text-center">
+								<button
+									type="button"
+									onclick={() => removeLine(line.clientKey)}
+									title="Remove line"
+									aria-label="Remove line"
+									class="inline-flex h-8 w-8 items-center justify-center rounded-lg text-red-500 transition-colors hover:bg-red-50 hover:text-red-700"
+								>
+									<svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+										<path
+											stroke-linecap="round"
+											stroke-linejoin="round"
+											d="M14.74 9l-.346 9m-4.788 0L9.26 9m9.968-3.21c.342.052.682.107 1.022.166m-1.022-.165L18.16 19.673a2.25 2.25 0 01-2.244 2.077H8.084a2.25 2.25 0 01-2.244-2.077L4.772 5.79m14.456 0a48.108 48.108 0 00-3.478-.397m-12 .562c.34-.059.68-.114 1.022-.165m0 0a48.11 48.11 0 013.478-.397m7.5 0v-.916c0-1.18-.91-2.164-2.09-2.201a51.964 51.964 0 00-3.32 0c-1.18.037-2.09 1.022-2.09 2.201v.916m7.5 0a48.667 48.667 0 00-7.5 0"
+										/>
+									</svg>
+								</button>
+							</td>
+						</tr>
+					{/each}
+				</tbody>
+			</table>
+		</div>
+
+		<!-- Mobile Card Editor -->
+		<div class="space-y-3 md:hidden">
+			{#each lines as line, idx (line.clientKey)}
+				{@const metrics = calculateLineMetrics(line)}
+				{@const grossProfit = calculateLineGrossProfit(line)}
+				{@const markedForRemoval =
+					line.id !== null &&
+					line.qty.trim() === '0' &&
+					(line.bko.trim() === '' || line.bko.trim() === '0')}
+				{@const isRequested = isRequestedProductLine(line)}
+				{@const isBlankMobileRow = !line.sku.trim() && !line.name.trim() && !line.from_catalog}
+				{@const isMobileEditing = Boolean(mobileEditingKeys[line.clientKey]) || isBlankMobileRow}
+				{@const parsedBuyPrice = parseOptionalNonNegativeNumber(line.buy_price)}
+				{@const mobilePendingImage = pendingLineImages[line.clientKey]}
+				{@const mobileDisplayImageUrl =
+					mobilePendingImage?.previewUrl ??
+					(line.image_url && !failedImageUrls[line.image_url] ? line.image_url : null)}
+				{#if isRequested}
+					<div
+						data-requested="true"
+						class="space-y-3 rounded-2xl border p-4 shadow-2xs transition-colors {markedForRemoval
+							? 'border-red-200 bg-red-50/50'
+							: 'border-blue-300 bg-blue-50/85'}"
+					>
+						<!-- 1. Card Header Strip -->
+						<div
+							class="flex items-center justify-between gap-2 border-b pb-2.5 {markedForRemoval
+								? 'border-red-200/80'
+								: 'border-blue-200/80'}"
+						>
+							<div class="flex flex-wrap items-center gap-2">
+								<span class="inline-flex h-6 min-w-6 items-center justify-center rounded-md bg-blue-100 px-1.5 text-xs font-bold text-blue-800">
+									#{idx + 1}
+								</span>
+								{#if !markedForRemoval}
+									<span class="inline-flex items-center rounded-md bg-blue-100 px-2 py-0.5 text-[11px] font-semibold text-blue-800 ring-1 ring-blue-600/20 ring-inset">
+										Will be requested
+									</span>
+								{/if}
+								{#if markedForRemoval}
+									<span class="inline-flex items-center rounded-md bg-red-100 px-2 py-0.5 text-[11px] font-semibold text-red-700">
+										Remove on save
+									</span>
+								{/if}
+								{#if refreshingLineKeys[line.clientKey]}
+									<span
+										title="Checking Maropost for updates..."
+										aria-label="Checking Maropost for updates"
+										class="inline-flex items-center text-green-700"
+									>
+										<svg class="h-3.5 w-3.5 animate-spin" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+											<circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="3"></circle>
+											<path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v3a5 5 0 00-5 5H4z"></path>
+										</svg>
+									</span>
+								{/if}
+							</div>
+
+							<div class="flex items-center gap-2.5">
+								<span class="text-base font-bold tabular-nums text-slate-900">
+									{formatCurrency(metrics.lineTotal, 2)}
+								</span>
+								<button
+									type="button"
+									onclick={() => removeLine(line.clientKey)}
+									aria-label="Remove line"
+									class="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-red-200 bg-white text-red-600 hover:bg-red-50"
+								>
+									<svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+										<path stroke-linecap="round" stroke-linejoin="round" d="M14.74 9l-.346 9m-4.788 0L9.26 9m9.968-3.21c.342.052.682.107 1.022.166m-1.022-.165L18.16 19.673a2.25 2.25 0 01-2.244 2.077H8.084a2.25 2.25 0 01-2.244-2.077L4.772 5.79m14.456 0a48.108 48.108 0 00-3.478-.397m-12 .562c.34-.059.68-.114 1.022-.165m0 0a48.11 48.11 0 013.478-.397m7.5 0v-.916c0-1.18-.91-2.164-2.09-2.201a51.964 51.964 0 00-3.32 0c-1.18.037-2.09 1.022-2.09 2.201v.916m7.5 0a48.667 48.667 0 00-7.5 0" />
+									</svg>
+								</button>
+							</div>
+						</div>
+
+						<!-- 2. Product Hero Row (Large Image + SKU & Name) -->
+						<div class="space-y-2.5">
+							<div class="flex items-start gap-3.5">
+								{#if !markedForRemoval}
+									{#if mobileDisplayImageUrl}
+										<div class="relative h-24 w-24 shrink-0 sm:h-28 sm:w-28">
+											<label
+												title={mobilePendingImage
+													? `${mobilePendingImage.file.name} — Tap to change photo`
+													: 'Tap to change product image'}
+												aria-label="Change product image"
+												class="relative block h-full w-full cursor-pointer overflow-hidden rounded-xl border border-blue-300 bg-white shadow-2xs focus-within:ring-2 focus-within:ring-blue-500/30"
+											>
+												<img
+													src={mobileDisplayImageUrl}
+													alt={line.name || line.sku || 'Product image'}
+													loading={mobilePendingImage ? undefined : 'lazy'}
+													onerror={() => {
+														if (mobilePendingImage) {
+															onImagePreviewError?.(line.clientKey);
+														} else if (line.image_url) {
+															failedImageUrls[line.image_url] = true;
+														}
+													}}
+													class="h-full w-full object-cover"
+												/>
+												<span class="pointer-events-none absolute inset-x-0 bottom-0 flex items-center justify-center gap-1 bg-slate-900/60 py-1 text-[10px] font-semibold text-white backdrop-blur-[1px]">
+													<svg class="h-3 w-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+														<path stroke-linecap="round" stroke-linejoin="round" d="M14 5.5H8.5L7 7.5H5a2 2 0 00-2 2v8.5a2 2 0 002 2h12a2 2 0 002-2v-5.5" />
+														<circle cx="11" cy="13.5" r="3" />
+														<path stroke-linecap="round" stroke-linejoin="round" d="M18.5 3.5v5M16 6h5" />
+													</svg>
+													<span>Change</span>
+												</span>
+												<input
+													type="file"
+													accept={ORDER_LINE_IMAGE_ACCEPT}
+													onchange={(e) => handleImageInputChange(e, line.clientKey)}
+													class="sr-only"
+												/>
+											</label>
+											<button
+												type="button"
+												onclick={() => handleRemoveUploadedImage(line.clientKey)}
+												title="Remove uploaded image"
+												aria-label="Remove uploaded image"
+												class="absolute -top-2 -right-2 inline-flex h-6 w-6 items-center justify-center rounded-full border border-slate-200 bg-white text-sm font-bold text-slate-600 shadow-sm hover:bg-red-50 hover:text-red-600"
+											>
+												&times;
+											</button>
+										</div>
+									{:else}
+										<label
+											title="Upload product image"
+											aria-label="Upload product image"
+											class="flex h-24 w-24 shrink-0 cursor-pointer flex-col items-center justify-center gap-1 rounded-xl border-2 border-dashed border-blue-300 bg-white/85 text-blue-600 transition-colors hover:border-blue-500 hover:bg-blue-50 hover:text-blue-700 focus-within:ring-2 focus-within:ring-blue-500/30 sm:h-28 sm:w-28"
+										>
+											<svg class="h-8 w-8" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+												<path stroke-linecap="round" stroke-linejoin="round" d="M14 5.5H8.5L7 7.5H5a2 2 0 00-2 2v8.5a2 2 0 002 2h12a2 2 0 002-2v-5.5" />
+												<circle cx="11" cy="13.5" r="3" />
+												<path stroke-linecap="round" stroke-linejoin="round" d="M18.5 3.5v5M16 6h5" />
+											</svg>
+											<span class="text-[11px] font-semibold">Add photo</span>
+											<input
+												type="file"
+												accept={ORDER_LINE_IMAGE_ACCEPT}
+												onchange={(e) => handleImageInputChange(e, line.clientKey)}
+												class="sr-only"
+											/>
+										</label>
+									{/if}
+								{:else if mobileDisplayImageUrl}
+									<img
+										src={mobileDisplayImageUrl}
+										alt={line.name || line.sku || 'Product image'}
+										loading="lazy"
+										onerror={() => {
+											if (!mobilePendingImage && line.image_url) {
+												failedImageUrls[line.image_url] = true;
+											}
+										}}
+										class="h-24 w-24 shrink-0 rounded-xl border border-slate-200 bg-white object-contain p-1.5 shadow-2xs sm:h-28 sm:w-28"
+									/>
+								{:else}
+									<div
+										class="flex h-24 w-24 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-300 sm:h-28 sm:w-28"
+										aria-hidden="true"
+									>
+										<svg class="h-9 w-9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
+											<path stroke-linecap="round" stroke-linejoin="round" d="M21 7.5l-9-5.25L3 7.5m18 0l-9 5.25m9-5.25v9l-9 5.25M3 7.5l9 5.25M3 7.5v9l9 5.25m0-9v9" />
+										</svg>
+									</div>
+								{/if}
+
+								<div class="min-w-0 flex-1 space-y-2">
+									<label class="block text-[11px] font-semibold text-slate-500">
+										SKU
+										<input
+											type="text"
+											maxlength={ORDER_FIELD_LIMITS.sku}
+											bind:value={line.sku}
+											placeholder="SKU"
+											oninput={(e) => {
+												if (line.from_catalog) {
+													line.image_url = null;
+												}
+												line.from_catalog = false;
+												line.buy_price = '';
+												line.discount_type = 'percent';
+												line.discount_percent = '0.00';
+												line.discount_amount = '0.00';
+												openInlineSearch(
+													line.clientKey,
+													'sku',
+													e.currentTarget,
+													e.currentTarget.value
+												);
+											}}
+											onkeydown={(e) => handleInlineKeydown(e, line.clientKey, 'sku', line.sku)}
+											class="mt-0.5 block w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono text-xs font-semibold text-slate-800 focus:border-green-700 focus:outline-none"
+										/>
+									</label>
+
+									<label class="block text-[11px] font-semibold text-slate-500">
+										Name
+										<input
+											type="text"
+											maxlength={ORDER_FIELD_LIMITS.line_name}
+											bind:value={line.name}
+											placeholder="Product name"
+											oninput={(e) =>
+												openInlineSearch(
+													line.clientKey,
+													'name',
+													e.currentTarget,
+													e.currentTarget.value
+												)}
+											onkeydown={(e) => handleInlineKeydown(e, line.clientKey, 'name', line.name)}
+											class="mt-0.5 block w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-sm font-semibold text-slate-900 focus:border-green-700 focus:outline-none"
+										/>
+									</label>
+								</div>
+							</div>
+
+							<input
+								type="text"
+								maxlength={ORDER_FIELD_LIMITS.line_note}
+								bind:value={line.line_note}
+								placeholder="Size / pack description (optional)"
+								aria-label="Product subtitle or size"
+								class="block w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-600 placeholder:text-slate-400 focus:border-green-700 focus:outline-none"
+							/>
+						</div>
+
+						<!-- 3. Pricing & Margin Grid -->
+						<div class="grid grid-cols-2 gap-3">
+							<div>
+								<span class="block text-[11px] font-semibold text-slate-600">Qty</span>
+								<div class="mt-1 inline-flex h-10 w-full items-center rounded-lg border border-slate-200 bg-white">
+									<button
+										type="button"
+										onclick={() => stepQty(line.clientKey, -1)}
+										aria-label="Decrease quantity"
+										class="inline-flex h-full w-9 items-center justify-center text-base font-medium text-green-700"
+									>
+										&minus;
+									</button>
+									<input
+										type="number"
+										min="0"
+										step="1"
+										bind:value={line.qty}
+										aria-label="Quantity"
+										class="h-full min-w-0 flex-1 border-x border-slate-200 text-center text-sm font-semibold tabular-nums text-slate-900 focus:outline-none [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
+									/>
+									<button
+										type="button"
+										onclick={() => stepQty(line.clientKey, 1)}
+										aria-label="Increase quantity"
+										class="inline-flex h-full w-9 items-center justify-center text-base font-medium text-green-700"
+									>
+										+
+									</button>
+								</div>
+							</div>
+
+							<div>
+								<span class="block text-[11px] font-semibold text-slate-600">List Price ($)</span>
+								<div class="mt-1 flex h-10 items-center rounded-lg border border-slate-200 bg-white px-2.5 focus-within:border-green-700 focus-within:ring-2 focus-within:ring-green-600/15">
+									<span class="text-sm font-semibold text-slate-500">$</span>
+									<input
+										type="number"
+										min="0"
+										step="0.01"
+										placeholder="0.00"
+										bind:value={line.unit_price}
+										aria-label="List price"
+										class="block min-w-0 flex-1 bg-transparent pl-1 text-right text-sm font-bold tabular-nums text-slate-900 placeholder:font-normal placeholder:text-slate-300 focus:outline-none"
+									/>
+								</div>
+								<div class="mt-1.5 flex items-center rounded-lg border border-blue-200 bg-white px-2.5 focus-within:border-green-700 focus-within:ring-2 focus-within:ring-green-600/15">
+									<span class="shrink-0 text-[11px] font-medium text-slate-500">Buy $</span>
+									<input
+										type="number"
+										min="0"
+										step="0.01"
+										placeholder="0.00"
+										bind:value={line.buy_price}
+										aria-label="Buy price"
+										class="block min-w-0 flex-1 bg-transparent py-1.5 pl-1 text-right text-xs font-semibold tabular-nums text-slate-900 placeholder:font-normal placeholder:text-slate-300 focus:outline-none"
+									/>
+								</div>
+							</div>
+						</div>
+
+						<div class="grid grid-cols-2 items-end gap-3">
+							<div
+								class="block min-w-0 text-[11px] font-semibold text-slate-600 opacity-55"
+								title="Discounts do not apply to requested products"
+							>
+								<div class="flex items-center justify-between gap-1">
+									<span>Discount</span>
+									<div class="inline-flex overflow-hidden rounded border border-slate-200 bg-white" role="group" aria-label="Discount type">
+										<button
+											type="button"
+											disabled={true}
+											aria-pressed={line.discount_type === 'percent'}
+											title="Percentage discount (%)"
+											class="px-1.5 py-0.5 text-[10px] font-semibold disabled:cursor-not-allowed {line.discount_type === 'percent'
+												? 'bg-slate-400 text-white'
+												: 'text-slate-600'}"
+										>
+											%
+										</button>
+										<button
+											type="button"
+											disabled={true}
+											aria-pressed={line.discount_type === 'amount'}
+											title="Flat rate discount ($)"
+											class="border-l border-slate-200 px-1.5 py-0.5 text-[10px] font-semibold disabled:cursor-not-allowed {line.discount_type === 'amount'
+												? 'bg-slate-400 text-white'
+												: 'text-slate-600'}"
+										>
+											$
+										</button>
+									</div>
+								</div>
+								{#if line.discount_type === 'amount'}
+									<input
+										type="number"
+										min="0"
+										step="0.01"
+										disabled={true}
+										bind:value={line.discount_amount}
+										aria-label="Discount dollar amount"
+										class="mt-1 block h-10 w-full rounded-lg border border-slate-200 bg-white px-2.5 text-right text-sm tabular-nums disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-400"
+									/>
+								{:else}
+									<input
+										type="number"
+										min="0"
+										max="100"
+										step="0.01"
+										disabled={true}
+										bind:value={line.discount_percent}
+										aria-label="Discount percentage"
+										class="mt-1 block h-10 w-full rounded-lg border border-slate-200 bg-white px-2.5 text-right text-sm tabular-nums disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-400"
+									/>
+								{/if}
+							</div>
+
+							<div
+								class="block text-[11px] font-semibold text-slate-600"
+								title={grossProfit.marginPercent !== null
+									? `Gross profit margin: ${grossProfit.marginPercent.toFixed(2)}% (${formatCurrency(grossProfit.unitProfit ?? 0, 2)}/unit, ${formatCurrency(grossProfit.lineProfit ?? 0, 2)} total)`
+									: 'Gross profit margin unavailable (requires buy price and list price)'}
+							>
+								<span>Gross Profit</span>
+								<div
+									class="mt-1 flex min-h-10 items-center justify-between gap-2 rounded-lg border border-slate-200/80 bg-white/80 px-2.5 text-sm font-semibold tabular-nums {grossProfit.marginPercent ===
+									null
+										? 'justify-end font-normal text-slate-400'
+										: grossProfit.marginPercent < 20
+											? 'text-red-600'
+											: 'text-emerald-700'}"
+								>
+									{#if grossProfit.marginPercent !== null}
+										{#if grossProfit.lineProfit !== null}
+											<span class="text-xs font-medium text-slate-500">
+												{formatCurrency(grossProfit.lineProfit, 2)}
+											</span>
+										{/if}
+										<span>{grossProfit.marginPercent.toFixed(2)}%</span>
+									{:else}
+										<span>&mdash;</span>
+									{/if}
+								</div>
+							</div>
+						</div>
+
+						<!-- 4. Card Footer Bar -->
+						<div
+							class="flex flex-wrap items-center justify-between gap-2 border-t pt-2.5 {markedForRemoval
+								? 'border-red-200/80'
+								: 'border-blue-200/80'}"
+						>
+							<div class="flex flex-wrap items-center gap-2 text-[11px] tabular-nums">
+								{#if mobilePendingImage}
+									<span
+										class="inline-flex max-w-[190px] items-center gap-1 rounded-md bg-blue-100/90 px-2 py-0.5 font-medium text-blue-800"
+										title={mobilePendingImage.file.name}
+									>
+										<span class="h-1.5 w-1.5 shrink-0 rounded-full bg-blue-600"></span>
+										<span class="truncate">Local · {mobilePendingImage.file.name}</span>
+									</span>
+								{/if}
+								{#if metrics.appliedDiscount > 0}
+									<div class="flex items-center gap-1.5 text-slate-500">
+										<span>Discount: -{formatCurrency(metrics.appliedDiscount, 2)}</span>
+										<button
+											type="button"
+											onclick={() => clearLineDiscount(line.clientKey)}
+											class="font-medium text-blue-700 underline hover:text-blue-900"
+										>
+											Clear
+										</button>
+									</div>
+								{/if}
+							</div>
+
+							<label class="ml-auto inline-flex min-h-8 items-center gap-2 text-xs font-medium text-slate-700">
+								<input
+									type="checkbox"
+									bind:checked={line.tax_free}
+									class="h-4 w-4 rounded border-slate-300 text-green-600 accent-green-600"
+								/>
+								<span>Tax Free</span>
+							</label>
+						</div>
+					</div>
+				{:else}
+					<div
+						class="space-y-2.5 rounded-2xl border p-3.5 shadow-2xs transition-colors {markedForRemoval
+							? 'border-red-200 bg-red-50/50'
+							: 'border-slate-200 bg-slate-50/60'}"
+					>
+						<!-- 1. Compact Product Row -->
+						<div class="flex items-start gap-3">
+							{#if mobileDisplayImageUrl}
+								<img
+									src={mobileDisplayImageUrl}
+									alt={line.name || line.sku || 'Product image'}
+									loading="lazy"
+									onerror={() => {
+										if (!mobilePendingImage && line.image_url) {
+											failedImageUrls[line.image_url] = true;
+										}
+									}}
+									class="h-20 w-20 shrink-0 rounded-xl border border-slate-200 bg-white object-contain p-1 shadow-2xs sm:h-24 sm:w-24"
+								/>
+							{:else}
+								<div
+									class="flex h-20 w-20 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-300 sm:h-24 sm:w-24"
+									aria-hidden="true"
+								>
+									<svg class="h-8 w-8" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
+										<path stroke-linecap="round" stroke-linejoin="round" d="M21 7.5l-9-5.25L3 7.5m18 0l-9 5.25m9-5.25v9l-9 5.25M3 7.5l9 5.25M3 7.5v9l9 5.25m0-9v9" />
+									</svg>
+								</div>
+							{/if}
+
+							<div class="min-w-0 flex-1 space-y-1">
+								<div class="flex items-start justify-between gap-2">
+									<div class="flex min-w-0 flex-wrap items-center gap-1.5">
+										<span class="inline-flex h-5 min-w-5 items-center justify-center rounded-md bg-green-100 px-1.5 text-[11px] font-bold text-green-800">
+											#{idx + 1}
+										</span>
+										{#if line.sku.trim()}
+											<span class="truncate font-mono text-xs font-semibold text-slate-600">
+												{line.sku}
+											</span>
+										{/if}
+										{#if line.tax_free}
+											<span class="rounded bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800 ring-1 ring-amber-600/20 ring-inset">
+												Tax Free
+											</span>
+										{/if}
+										{#if markedForRemoval}
+											<span class="inline-flex items-center rounded-md bg-red-100 px-1.5 py-0.5 text-[10px] font-semibold text-red-700">
+												Remove on save
+											</span>
+										{/if}
+										{#if refreshingLineKeys[line.clientKey]}
+											<span
+												title="Checking Maropost for updates..."
+												aria-label="Checking Maropost for updates"
+												class="inline-flex items-center text-green-700"
+											>
+												<svg class="h-3.5 w-3.5 animate-spin" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+													<circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="3"></circle>
+													<path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v3a5 5 0 00-5 5H4z"></path>
+												</svg>
+											</span>
+										{/if}
+									</div>
+
+									<div class="flex shrink-0 items-center gap-1.5">
+										{#if !isBlankMobileRow}
+											<button
+												type="button"
+												onclick={() => toggleMobileLineEdit(line.clientKey)}
+												aria-expanded={isMobileEditing}
+												aria-label={isMobileEditing ? 'Done editing line' : 'Edit line details'}
+												title={isMobileEditing ? 'Done editing' : 'Edit SKU, name, list price & tax free'}
+												class="inline-flex h-8 w-8 items-center justify-center rounded-lg border transition-colors {isMobileEditing
+													? 'border-green-700 bg-green-700 text-white hover:bg-green-800'
+													: 'border-slate-200 bg-white text-slate-600 hover:bg-slate-100 hover:text-slate-900'}"
+											>
+												{#if isMobileEditing}
+													<svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
+														<path stroke-linecap="round" stroke-linejoin="round" d="M4.5 12.75l6 6 9-13.5" />
+													</svg>
+												{:else}
+													<svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+														<path stroke-linecap="round" stroke-linejoin="round" d="M16.862 4.487l1.687-1.688a1.875 1.875 0 112.652 2.652L10.582 16.07a4.5 4.5 0 01-1.897 1.13L6 18l.8-2.685a4.5 4.5 0 011.13-1.897l8.932-8.931zm0 0L19.5 7.125" />
+													</svg>
+												{/if}
+											</button>
+										{/if}
+										<button
+											type="button"
+											onclick={() => removeLine(line.clientKey)}
+											aria-label="Remove line"
+											class="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-red-200 bg-white text-red-600 hover:bg-red-50"
+										>
+											<svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+												<path stroke-linecap="round" stroke-linejoin="round" d="M14.74 9l-.346 9m-4.788 0L9.26 9m9.968-3.21c.342.052.682.107 1.022.166m-1.022-.165L18.16 19.673a2.25 2.25 0 01-2.244 2.077H8.084a2.25 2.25 0 01-2.244-2.077L4.772 5.79m14.456 0a48.108 48.108 0 00-3.478-.397m-12 .562c.34-.059.68-.114 1.022-.165m0 0a48.11 48.11 0 013.478-.397m7.5 0v-.916c0-1.18-.91-2.164-2.09-2.201a51.964 51.964 0 00-3.32 0c-1.18.037-2.09 1.022-2.09 2.201v.916m7.5 0a48.667 48.667 0 00-7.5 0" />
+											</svg>
+										</button>
+									</div>
+								</div>
+
+								{#if !isMobileEditing}
+									<p class="line-clamp-2 text-sm leading-snug font-bold text-slate-900">
+										{line.name || line.sku || 'Untitled product'}
+									</p>
+									{#if line.line_note.trim()}
+										<p class="truncate text-xs text-slate-500">{line.line_note}</p>
+									{/if}
+									<div class="flex flex-wrap items-center gap-x-3 gap-y-0.5 pt-0.5 text-xs tabular-nums">
+										<span class="text-slate-600">
+											List <strong class="font-semibold text-slate-900">{formatCurrency(Number(line.unit_price) || 0, 2)}</strong>
+										</span>
+										<span class="text-slate-400">
+											Buy <span class="font-medium text-slate-600">{parsedBuyPrice !== null ? formatCurrency(parsedBuyPrice, 2) : '—'}</span>
+										</span>
+									</div>
+								{/if}
+							</div>
+						</div>
+
+						<!-- 2. Inline Edit Panel (Expanded on Pencil tap or blank row) -->
+						{#if isMobileEditing}
+							<div class="space-y-2.5 rounded-xl border border-slate-200/90 bg-white p-3">
+								<label class="block text-[11px] font-semibold text-slate-500">
+									SKU
+									<input
+										type="text"
+										maxlength={ORDER_FIELD_LIMITS.sku}
+										bind:value={line.sku}
+										placeholder="SKU"
+										oninput={(e) => {
+											if (line.from_catalog) {
+												line.image_url = null;
+											}
+											line.from_catalog = false;
+											line.buy_price = '';
+											line.discount_type = 'percent';
+											line.discount_percent = '0.00';
+											line.discount_amount = '0.00';
+											openInlineSearch(
+												line.clientKey,
+												'sku',
+												e.currentTarget,
+												e.currentTarget.value
+											);
+										}}
+										onkeydown={(e) => handleInlineKeydown(e, line.clientKey, 'sku', line.sku)}
+										class="mt-0.5 block w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono text-xs font-semibold text-slate-800 focus:border-green-700 focus:outline-none"
+									/>
+								</label>
+
+								<label class="block text-[11px] font-semibold text-slate-500">
+									Name
+									<input
+										type="text"
+										maxlength={ORDER_FIELD_LIMITS.line_name}
+										bind:value={line.name}
+										placeholder="Product name"
+										oninput={(e) =>
+											openInlineSearch(
+												line.clientKey,
+												'name',
+												e.currentTarget,
+												e.currentTarget.value
+											)}
+										onkeydown={(e) => handleInlineKeydown(e, line.clientKey, 'name', line.name)}
+										class="mt-0.5 block w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-sm font-semibold text-slate-900 focus:border-green-700 focus:outline-none"
+									/>
+								</label>
+
+								<input
+									type="text"
+									maxlength={ORDER_FIELD_LIMITS.line_note}
+									bind:value={line.line_note}
+									placeholder="Size / pack description (optional)"
+									aria-label="Product subtitle or size"
+									class="block w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-600 placeholder:text-slate-400 focus:border-green-700 focus:outline-none"
+								/>
+
+								<div class="grid grid-cols-2 items-end gap-2.5">
+									<div>
+										<span class="block text-[11px] font-semibold text-slate-500">List Price ($)</span>
+										<div class="mt-0.5 flex h-9 items-center rounded-lg border border-slate-200 bg-white px-2.5 focus-within:border-green-700 focus-within:ring-2 focus-within:ring-green-600/15">
+											<span class="text-xs font-semibold text-slate-500">$</span>
+											<input
+												type="number"
+												min="0"
+												step="0.01"
+												placeholder="0.00"
+												bind:value={line.unit_price}
+												aria-label="List price"
+												class="block min-w-0 flex-1 bg-transparent pl-1 text-right text-sm font-bold tabular-nums text-slate-900 placeholder:font-normal placeholder:text-slate-300 focus:outline-none"
+											/>
+										</div>
+										<div class="mt-0.5 flex items-center justify-between px-0.5 text-[11px] text-slate-400">
+											<span>Buy</span>
+											<span class="tabular-nums">
+												{parsedBuyPrice !== null ? formatCurrency(parsedBuyPrice, 2) : '—'}
+											</span>
+										</div>
+									</div>
+
+									<label class="inline-flex min-h-9 items-center justify-end gap-2 pb-1 text-xs font-medium text-slate-700">
+										<input
+											type="checkbox"
+											bind:checked={line.tax_free}
+											class="h-4 w-4 rounded border-slate-300 text-green-600 accent-green-600"
+										/>
+										<span>Tax Free</span>
+									</label>
+								</div>
+							</div>
+						{/if}
+
+						<!-- 3. Quick Controls Row (Qty & Discount) -->
+						<div class="grid grid-cols-2 gap-2.5">
+							<div>
+								<span class="block text-[11px] font-semibold text-slate-600">Qty</span>
+								<div class="mt-1 inline-flex h-9 w-full items-center rounded-lg border border-slate-200 bg-white">
+									<button
+										type="button"
+										onclick={() => stepQty(line.clientKey, -1)}
+										aria-label="Decrease quantity"
+										class="inline-flex h-full w-9 items-center justify-center text-base font-medium text-green-700"
+									>
+										&minus;
+									</button>
+									<input
+										type="number"
+										min="0"
+										step="1"
+										bind:value={line.qty}
+										aria-label="Quantity"
+										class="h-full min-w-0 flex-1 border-x border-slate-200 text-center text-sm font-semibold tabular-nums text-slate-900 focus:outline-none [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
+									/>
+									<button
+										type="button"
+										onclick={() => stepQty(line.clientKey, 1)}
+										aria-label="Increase quantity"
+										class="inline-flex h-full w-9 items-center justify-center text-base font-medium text-green-700"
+									>
+										+
+									</button>
+								</div>
+							</div>
+
+							<div>
+								<div class="flex items-center justify-between gap-1 text-[11px] font-semibold text-slate-600">
+									<span>Discount</span>
+									<div class="inline-flex overflow-hidden rounded border border-slate-200 bg-white" role="group" aria-label="Discount type">
+										<button
+											type="button"
+											onclick={() => setLineDiscountType(line.clientKey, 'percent')}
+											aria-pressed={line.discount_type === 'percent'}
+											title="Percentage discount (%)"
+											class="px-1.5 py-0.5 text-[10px] font-semibold {line.discount_type === 'percent'
+												? 'bg-green-700 text-white'
+												: 'text-slate-600 hover:bg-slate-100'}"
+										>
+											%
+										</button>
+										<button
+											type="button"
+											onclick={() => setLineDiscountType(line.clientKey, 'amount')}
+											aria-pressed={line.discount_type === 'amount'}
+											title="Flat rate discount ($)"
+											class="border-l border-slate-200 px-1.5 py-0.5 text-[10px] font-semibold {line.discount_type === 'amount'
+												? 'bg-green-700 text-white'
+												: 'text-slate-600 hover:bg-slate-100'}"
+										>
+											$
+										</button>
+									</div>
+								</div>
+								{#if line.discount_type === 'amount'}
+									<input
+										type="number"
+										min="0"
+										step="0.01"
+										bind:value={line.discount_amount}
+										aria-label="Discount dollar amount"
+										class="mt-1 block h-9 w-full rounded-lg border border-slate-200 bg-white px-2.5 text-right text-sm tabular-nums focus:border-green-700 focus:outline-none"
+									/>
+								{:else}
+									<input
+										type="number"
+										min="0"
+										max="100"
+										step="0.01"
+										bind:value={line.discount_percent}
+										aria-label="Discount percentage"
+										class="mt-1 block h-9 w-full rounded-lg border border-slate-200 bg-white px-2.5 text-right text-sm tabular-nums focus:border-green-700 focus:outline-none"
+									/>
+								{/if}
+							</div>
+						</div>
+
+						{#if metrics.appliedDiscount > 0}
+							<div class="text-right text-[11px] tabular-nums text-slate-500">
+								{#if line.discount_type === 'amount'}
+									Discount: -{formatCurrency(metrics.appliedDiscount, 2)} ({metrics.gross > 0
+										? ((metrics.appliedDiscount / metrics.gross) * 100).toFixed(1)
+										: '0.0'}% off)
+								{:else}
+									Discount: -{formatCurrency(metrics.appliedDiscount, 2)}
+								{/if}
+							</div>
+						{/if}
+
+						<!-- 4. Live Gross Profit & Total Bar -->
+						<div class="flex items-center justify-between gap-3 rounded-xl border border-slate-200/80 bg-white/90 px-3 py-2">
+							<div
+								class="flex items-center gap-1.5 text-xs tabular-nums"
+								title={grossProfit.marginPercent !== null
+									? `Gross profit margin: ${grossProfit.marginPercent.toFixed(2)}% (${formatCurrency(grossProfit.unitProfit ?? 0, 2)}/unit, ${formatCurrency(grossProfit.lineProfit ?? 0, 2)} total)`
+									: 'Gross profit margin unavailable (requires buy price and list price)'}
+							>
+								<span class="font-medium text-slate-500">GP</span>
+								{#if grossProfit.marginPercent !== null}
+									<span
+										class="font-bold {grossProfit.marginPercent < 20
+											? 'text-red-600'
+											: 'text-emerald-700'}"
+									>
+										{grossProfit.marginPercent.toFixed(2)}%
+									</span>
+									{#if grossProfit.lineProfit !== null}
+										<span class="text-[11px] text-slate-500">
+											({formatCurrency(grossProfit.lineProfit, 2)})
+										</span>
+									{/if}
+								{:else}
+									<span class="text-slate-400">&mdash;</span>
+								{/if}
+							</div>
+
+							<div class="flex items-baseline gap-1.5 tabular-nums">
+								<span class="text-xs font-medium text-slate-500">Total</span>
+								<span class="text-sm font-bold text-slate-900">
+									{formatCurrency(metrics.lineTotal, 2)}
+								</span>
+							</div>
+						</div>
+					</div>
+				{/if}
+			{/each}
+		</div>
+
 		<!-- Search / Quick-add Toolbar -->
-		<div class="mb-4 flex flex-col gap-2.5 sm:flex-row sm:items-center">
+		<div class="mt-4 flex flex-col gap-2.5 sm:flex-row sm:items-center">
 			<div bind:this={searchContainerEl} class="relative flex-1">
 				<span
 					class="pointer-events-none absolute inset-y-0 left-3.5 flex items-center text-slate-400"
@@ -1039,699 +2454,6 @@
 					<span>Add Line</span>
 				</button>
 			</div>
-		</div>
-
-		{#if lineError}
-			<div class="mb-4 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-sm text-red-700" role="alert">
-				{lineError}
-			</div>
-		{/if}
-
-		{#if importSummary}
-			<div
-				role="status"
-				class="mb-4 flex items-start justify-between gap-3 rounded-xl border px-3.5 py-2.5 text-xs {importSummary.unmatchedSkus.length > 0 || importSummary.lookupWarning
-					? 'border-amber-200 bg-amber-50 text-amber-900'
-					: 'border-emerald-200 bg-emerald-50 text-emerald-900'}"
-			>
-				<div class="space-y-0.5">
-					<p class="font-semibold">
-						Imported {importSummary.importedCount} line{importSummary.importedCount === 1 ? '' : 's'}
-						{#if importSummary.matchedCount > 0}
-							({importSummary.matchedCount} matched from catalog)
-						{/if}
-					</p>
-					{#if importSummary.lookupWarning}
-						<p>{importSummary.lookupWarning}</p>
-					{:else if importSummary.unmatchedSkus.length > 0}
-						<p>
-							Unmatched SKU{importSummary.unmatchedSkus.length === 1 ? '' : 's'} (imported as entered):
-							<span class="font-mono font-medium">
-								{importSummary.unmatchedSkus.slice(0, 8).join(', ')}
-								{#if importSummary.unmatchedSkus.length > 8}
-									+{importSummary.unmatchedSkus.length - 8} more
-								{/if}
-							</span>
-						</p>
-					{/if}
-				</div>
-				<button
-					type="button"
-					onclick={() => (importSummary = null)}
-					aria-label="Dismiss import summary"
-					class="rounded p-0.5 opacity-70 hover:opacity-100"
-				>
-					&times;
-				</button>
-			</div>
-		{/if}
-
-		{#if refreshNotice}
-			<div
-				role="status"
-				class="mb-4 flex items-center justify-between gap-3 rounded-xl border px-3.5 py-2.5 text-xs {refreshNotice.tone ===
-				'warning'
-					? 'border-amber-200 bg-amber-50 text-amber-900'
-					: 'border-emerald-200 bg-emerald-50 text-emerald-900'}"
-			>
-				<p class="font-medium">{refreshNotice.message}</p>
-				<button
-					type="button"
-					onclick={() => (refreshNotice = null)}
-					aria-label="Dismiss Maropost refresh notice"
-					class="rounded p-0.5 opacity-70 hover:opacity-100"
-				>
-					&times;
-				</button>
-			</div>
-		{/if}
-
-		{#if requestedLineCount > 0}
-			<div
-				role="status"
-				class="mb-4 flex items-center gap-2.5 rounded-xl border border-blue-200 bg-blue-50 px-3.5 py-2.5 text-xs text-blue-900"
-			>
-				<span class="h-2.5 w-2.5 shrink-0 rounded-full bg-blue-500" aria-hidden="true"></span>
-				<p class="font-medium">
-					{requestedLineCount} product{requestedLineCount === 1 ? '' : 's'} will be requested — rows
-					highlighted in blue were not matched from catalog suggestions.
-				</p>
-			</div>
-		{/if}
-
-		<!-- Desktop Table -->
-		<div class="hidden overflow-x-auto md:block">
-			<table class="min-w-full border-collapse text-left text-sm">
-				<thead>
-					<tr class="bg-green-50/80 text-xs font-semibold text-green-950">
-						<th class="w-10 rounded-l-lg px-3 py-2.5 text-center">#</th>
-						<th class="w-20 px-2 py-2.5 text-center">Image</th>
-						<th class="min-w-[260px] px-3 py-2.5">SKU / Product</th>
-						<th class="w-32 px-2 py-2.5 text-center">Qty</th>
-						<th class="w-36 px-2 py-2.5 text-center">List Price</th>
-						<th class="w-40 px-2 py-2.5 text-center">Discount</th>
-						<th class="w-28 px-3 py-2.5 text-right">Gross Profit</th>
-						<th class="w-28 px-3 py-2.5 text-right">Total</th>
-						<th class="w-12 px-2 py-2.5 text-center" title="Tax Free">TF</th>
-						<th class="w-11 rounded-r-lg px-2 py-2.5"></th>
-					</tr>
-				</thead>
-				<tbody class="divide-y divide-slate-100">
-					{#each lines as line, idx (line.clientKey)}
-						{@const metrics = calculateLineMetrics(line)}
-						{@const grossProfit = calculateLineGrossProfit(line)}
-						{@const markedForRemoval =
-							line.id !== null &&
-							line.qty.trim() === '0' &&
-							(line.bko.trim() === '' || line.bko.trim() === '0')}
-						{@const isRequested = isRequestedProductLine(line)}
-						<tr
-							data-requested={isRequested ? 'true' : undefined}
-							title={isRequested ? 'Product not from catalog suggestions — will be requested' : undefined}
-							class="align-middle transition-colors {markedForRemoval
-								? 'bg-red-50/40'
-								: isRequested
-									? 'bg-blue-50 hover:bg-blue-100/70'
-									: 'hover:bg-slate-50/60'}"
-						>
-							<td
-								class="px-3 py-3 text-center font-semibold tabular-nums {isRequested &&
-								!markedForRemoval
-									? 'border-l-4 border-l-blue-500 text-blue-700'
-									: 'text-slate-700'}"
-							>
-								{idx + 1}
-							</td>
-
-							<td class="px-2 py-3 text-center">
-								{#if line.image_url && !failedImageUrls[line.image_url]}
-									<img
-										src={line.image_url}
-										alt={line.name || line.sku || 'Product image'}
-										loading="lazy"
-										onerror={() => {
-											if (line.image_url) failedImageUrls[line.image_url] = true;
-										}}
-										class="mx-auto h-16 w-16 rounded-lg border border-slate-200 bg-white object-contain p-1"
-									/>
-								{:else}
-									<div
-										class="mx-auto flex h-16 w-16 items-center justify-center rounded-lg border {isRequested &&
-										!markedForRemoval
-											? 'border-blue-200 bg-blue-100/70 text-blue-500'
-											: 'border-slate-200 bg-slate-50 text-slate-400'}"
-										aria-hidden="true"
-									>
-										<svg class="h-7 w-7" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6">
-											<path
-												stroke-linecap="round"
-												stroke-linejoin="round"
-												d="M21 7.5l-9-5.25L3 7.5m18 0l-9 5.25m9-5.25v9l-9 5.25M3 7.5l9 5.25M3 7.5v9l9 5.25m0-9v9"
-											/>
-										</svg>
-									</div>
-								{/if}
-							</td>
-
-							<td class="px-3 py-3">
-								<div class="space-y-0.5">
-									<div class="flex items-center gap-1.5">
-										<input
-											type="text"
-											maxlength={ORDER_FIELD_LIMITS.sku}
-											bind:value={line.sku}
-											oninput={(e) => {
-												line.from_catalog = false;
-												line.buy_price = null;
-												openInlineSearch(
-													line.clientKey,
-													'sku',
-													e.currentTarget,
-													e.currentTarget.value
-												);
-											}}
-											onkeydown={(e) => handleInlineKeydown(e, line.clientKey, 'sku', line.sku)}
-											aria-label="SKU"
-											placeholder="SKU"
-											class="block min-w-0 flex-1 rounded-md border border-transparent bg-transparent px-2 py-0.5 font-mono text-xs font-semibold text-slate-600 placeholder:font-sans placeholder:font-normal placeholder:text-slate-400 {isRequested &&
-											!markedForRemoval
-												? 'hover:border-blue-300'
-												: 'hover:border-slate-200'} focus:border-green-700 focus:bg-white focus:outline-none"
-										/>
-										{#if refreshingLineKeys[line.clientKey]}
-											<span
-												title="Checking Maropost for updates..."
-												aria-label="Checking Maropost for updates"
-												class="inline-flex shrink-0 items-center text-green-700"
-											>
-												<svg class="h-3.5 w-3.5 animate-spin" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-													<circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="3"></circle>
-													<path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v3a5 5 0 00-5 5H4z"></path>
-												</svg>
-											</span>
-										{/if}
-										{#if isRequested && !markedForRemoval}
-											<span class="inline-flex shrink-0 items-center rounded-md bg-blue-100 px-1.5 py-0.5 text-[10px] font-semibold text-blue-800 ring-1 ring-blue-600/20 ring-inset">
-												Will be requested
-											</span>
-										{/if}
-									</div>
-
-									<input
-										type="text"
-										maxlength={ORDER_FIELD_LIMITS.line_name}
-										bind:value={line.name}
-										oninput={(e) =>
-											openInlineSearch(
-												line.clientKey,
-												'name',
-												e.currentTarget,
-												e.currentTarget.value
-											)}
-										onkeydown={(e) => handleInlineKeydown(e, line.clientKey, 'name', line.name)}
-										aria-label="Product name"
-										placeholder="Product name"
-										class="block w-full rounded-md border border-transparent bg-transparent px-2 py-0.5 text-sm font-semibold text-slate-900 placeholder:font-normal placeholder:text-slate-400 {isRequested &&
-										!markedForRemoval
-											? 'hover:border-blue-300'
-											: 'hover:border-slate-200'} focus:border-green-700 focus:bg-white focus:outline-none"
-									/>
-									<input
-										type="text"
-										maxlength={ORDER_FIELD_LIMITS.line_note}
-										bind:value={line.line_note}
-										aria-label="Product subtitle or size"
-										placeholder="Size / pack description (optional)"
-										class="block w-full rounded-md border border-transparent bg-transparent px-2 py-0.5 text-xs text-slate-500 placeholder:text-slate-300 {isRequested &&
-										!markedForRemoval
-											? 'hover:border-blue-300'
-											: 'hover:border-slate-200'} focus:border-green-700 focus:bg-white focus:outline-none"
-									/>
-								</div>
-							</td>
-
-							<td class="px-2 py-3 text-center">
-								<div class="inline-flex items-center rounded-lg border border-slate-200 bg-white shadow-2xs">
-									<button
-										type="button"
-										onclick={() => stepQty(line.clientKey, -1)}
-										aria-label="Decrease quantity"
-										class="inline-flex h-8 w-8 items-center justify-center rounded-l-lg text-base font-medium text-green-700 transition-colors hover:bg-green-50"
-									>
-										&minus;
-									</button>
-									<input
-										type="number"
-										min="0"
-										step="1"
-										bind:value={line.qty}
-										aria-label="Quantity"
-										class="h-8 w-10 border-x border-slate-200 bg-white text-center text-sm font-semibold tabular-nums text-slate-900 focus:outline-none [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
-									/>
-									<button
-										type="button"
-										onclick={() => stepQty(line.clientKey, 1)}
-										aria-label="Increase quantity"
-										class="inline-flex h-8 w-8 items-center justify-center rounded-r-lg text-base font-medium text-green-700 transition-colors hover:bg-green-50"
-									>
-										+
-									</button>
-								</div>
-								{#if markedForRemoval}
-									<span class="mt-0.5 block text-[10px] font-medium text-red-600">Remove on save</span>
-								{/if}
-							</td>
-
-							<td class="px-2 py-3">
-								<div class="space-y-1">
-									<div class="flex items-center rounded-lg border border-slate-200 bg-white px-2.5 focus-within:border-green-700 focus-within:ring-2 focus-within:ring-green-600/15">
-										<span class="text-sm font-semibold text-slate-500">$</span>
-										<input
-											type="number"
-											min="0"
-											step="0.01"
-											bind:value={line.unit_price}
-											aria-label="List price"
-											class="block min-w-0 flex-1 bg-transparent py-1.5 pl-1 text-right text-sm font-bold tabular-nums text-slate-900 focus:outline-none"
-										/>
-									</div>
-									<div
-										class="flex items-center justify-between gap-1 px-1 text-[11px] text-slate-400"
-										title={line.buy_price !== null
-											? 'Default purchase price from products catalog'
-											: 'No catalog purchase price'}
-									>
-										<span>Buy</span>
-										<span class="tabular-nums">
-											{#if line.buy_price !== null}
-												{formatCurrency(line.buy_price, 2)}
-											{:else}
-												&mdash;
-											{/if}
-										</span>
-									</div>
-								</div>
-							</td>
-
-							<td class="w-40 px-2 py-3">
-								<div class="mx-auto w-36 space-y-1">
-									<div class="flex items-center overflow-hidden rounded-lg border border-slate-200 bg-white focus-within:border-green-700 focus-within:ring-2 focus-within:ring-green-600/15">
-										<div class="flex shrink-0 border-r border-slate-200 bg-slate-50" role="group" aria-label="Discount type">
-											<button
-												type="button"
-												onclick={() => setLineDiscountType(line.clientKey, 'percent')}
-												aria-pressed={line.discount_type === 'percent'}
-												title="Percentage discount (%)"
-												class="px-2 py-1.5 text-xs font-semibold transition-colors {line.discount_type === 'percent'
-													? 'bg-green-700 text-white'
-													: 'text-slate-600 hover:bg-slate-100'}"
-											>
-												%
-											</button>
-											<button
-												type="button"
-												onclick={() => setLineDiscountType(line.clientKey, 'amount')}
-												aria-pressed={line.discount_type === 'amount'}
-												title="Flat rate discount ($)"
-												class="border-l border-slate-200 px-2 py-1.5 text-xs font-semibold transition-colors {line.discount_type === 'amount'
-													? 'bg-green-700 text-white'
-													: 'text-slate-600 hover:bg-slate-100'}"
-											>
-												$
-											</button>
-										</div>
-										{#if line.discount_type === 'amount'}
-											<input
-												type="number"
-												min="0"
-												step="0.01"
-												bind:value={line.discount_amount}
-												aria-label="Discount dollar amount"
-												class="block w-full min-w-0 flex-1 bg-transparent py-1.5 pr-2.5 pl-1.5 text-right text-sm tabular-nums text-slate-900 focus:outline-none"
-											/>
-										{:else}
-											<input
-												type="number"
-												min="0"
-												max="100"
-												step="0.01"
-												bind:value={line.discount_percent}
-												aria-label="Discount percentage"
-												class="block w-full min-w-0 flex-1 bg-transparent py-1.5 pr-2.5 pl-1.5 text-right text-sm tabular-nums text-slate-900 focus:outline-none"
-											/>
-										{/if}
-									</div>
-									{#if metrics.appliedDiscount > 0}
-										<div class="px-1 text-right text-[11px] tabular-nums text-slate-400">
-											{#if line.discount_type === 'amount'}
-												{metrics.gross > 0
-													? ((metrics.appliedDiscount / metrics.gross) * 100).toFixed(1)
-													: '0.0'}% off
-											{:else}
-												-{formatCurrency(metrics.appliedDiscount, 2)}
-											{/if}
-										</div>
-									{/if}
-								</div>
-							</td>
-
-							<td
-								class="px-3 py-3 text-right tabular-nums"
-								title={grossProfit.marginPercent !== null
-									? `Gross profit margin: ${grossProfit.marginPercent.toFixed(2)}% (${formatCurrency(grossProfit.unitProfit ?? 0, 2)}/unit, ${formatCurrency(grossProfit.lineProfit ?? 0, 2)} total)`
-									: 'Gross profit margin unavailable (requires buy price and list price)'}
-							>
-								{#if grossProfit.marginPercent !== null}
-									<div
-										class="text-sm font-semibold {grossProfit.marginPercent < 20
-											? 'text-red-600'
-											: 'text-emerald-700'}"
-									>
-										{grossProfit.marginPercent.toFixed(2)}%
-									</div>
-									{#if grossProfit.lineProfit !== null}
-										<div class="text-[11px] text-slate-400">
-											{formatCurrency(grossProfit.lineProfit, 2)}
-										</div>
-									{/if}
-								{:else}
-									<span class="text-sm text-slate-400">&mdash;</span>
-								{/if}
-							</td>
-
-							<td class="px-3 py-3 text-right font-bold tabular-nums text-slate-900">
-								{formatCurrency(metrics.lineTotal, 2)}
-							</td>
-
-							<td class="px-2 py-3 text-center">
-								<input
-									type="checkbox"
-									bind:checked={line.tax_free}
-									aria-label="Tax Free line"
-									class="h-4 w-4 rounded border-slate-300 text-green-600 accent-green-600 focus:ring-green-600"
-								/>
-							</td>
-
-							<td class="px-2 py-3 text-center">
-								<button
-									type="button"
-									onclick={() => removeLine(line.clientKey)}
-									title="Remove line"
-									aria-label="Remove line"
-									class="inline-flex h-8 w-8 items-center justify-center rounded-lg text-red-500 transition-colors hover:bg-red-50 hover:text-red-700"
-								>
-									<svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
-										<path
-											stroke-linecap="round"
-											stroke-linejoin="round"
-											d="M14.74 9l-.346 9m-4.788 0L9.26 9m9.968-3.21c.342.052.682.107 1.022.166m-1.022-.165L18.16 19.673a2.25 2.25 0 01-2.244 2.077H8.084a2.25 2.25 0 01-2.244-2.077L4.772 5.79m14.456 0a48.108 48.108 0 00-3.478-.397m-12 .562c.34-.059.68-.114 1.022-.165m0 0a48.11 48.11 0 013.478-.397m7.5 0v-.916c0-1.18-.91-2.164-2.09-2.201a51.964 51.964 0 00-3.32 0c-1.18.037-2.09 1.022-2.09 2.201v.916m7.5 0a48.667 48.667 0 00-7.5 0"
-										/>
-									</svg>
-								</button>
-							</td>
-						</tr>
-					{/each}
-				</tbody>
-			</table>
-		</div>
-
-		<!-- Mobile Card Editor -->
-		<div class="space-y-3 md:hidden">
-			{#each lines as line, idx (line.clientKey)}
-				{@const metrics = calculateLineMetrics(line)}
-				{@const grossProfit = calculateLineGrossProfit(line)}
-				{@const markedForRemoval =
-					line.id !== null &&
-					line.qty.trim() === '0' &&
-					(line.bko.trim() === '' || line.bko.trim() === '0')}
-				{@const isRequested = isRequestedProductLine(line)}
-				<div
-					data-requested={isRequested ? 'true' : undefined}
-					class="space-y-3 rounded-xl border p-3.5 transition-colors {markedForRemoval
-						? 'border-red-200 bg-red-50/50'
-						: isRequested
-							? 'border-blue-300 bg-blue-50/85'
-							: 'border-slate-200 bg-slate-50/50'}"
-				>
-					<div class="flex items-center justify-between gap-2">
-						<div class="flex items-center gap-2.5">
-							<span
-								class="inline-flex h-6 min-w-6 items-center justify-center rounded-md px-1.5 text-xs font-bold {isRequested &&
-								!markedForRemoval
-									? 'bg-blue-100 text-blue-800'
-									: 'bg-green-50 text-green-800'}"
-							>
-								#{idx + 1}
-							</span>
-							{#if isRequested && !markedForRemoval}
-								<span class="inline-flex items-center rounded-md bg-blue-100 px-1.5 py-0.5 text-[10px] font-semibold text-blue-800 ring-1 ring-blue-600/20 ring-inset">
-									Will be requested
-								</span>
-							{/if}
-							{#if refreshingLineKeys[line.clientKey]}
-								<span
-									title="Checking Maropost for updates..."
-									aria-label="Checking Maropost for updates"
-									class="inline-flex items-center text-green-700"
-								>
-									<svg class="h-3.5 w-3.5 animate-spin" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-										<circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="3"></circle>
-										<path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v3a5 5 0 00-5 5H4z"></path>
-									</svg>
-								</span>
-							{/if}
-							{#if line.image_url && !failedImageUrls[line.image_url]}
-								<img
-									src={line.image_url}
-									alt={line.name || line.sku || 'Product image'}
-									loading="lazy"
-									onerror={() => {
-										if (line.image_url) failedImageUrls[line.image_url] = true;
-									}}
-									class="h-12 w-12 rounded-lg border border-slate-200 bg-white object-contain p-0.5"
-								/>
-							{:else}
-								<div class="flex h-12 w-12 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-400">
-									<svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
-										<path stroke-linecap="round" stroke-linejoin="round" d="M21 7.5l-9-5.25L3 7.5m18 0l-9 5.25m9-5.25v9l-9 5.25M3 7.5l9 5.25M3 7.5v9l9 5.25m0-9v9" />
-									</svg>
-								</div>
-							{/if}
-						</div>
-						<div class="flex items-center gap-2">
-							<span class="text-sm font-bold tabular-nums text-slate-900">
-								{formatCurrency(metrics.lineTotal, 2)}
-							</span>
-							<button
-								type="button"
-								onclick={() => removeLine(line.clientKey)}
-								aria-label="Remove line"
-								class="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-red-200 bg-white text-red-600 hover:bg-red-50"
-							>
-								<svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
-									<path stroke-linecap="round" stroke-linejoin="round" d="M14.74 9l-.346 9m-4.788 0L9.26 9m9.968-3.21c.342.052.682.107 1.022.166m-1.022-.165L18.16 19.673a2.25 2.25 0 01-2.244 2.077H8.084a2.25 2.25 0 01-2.244-2.077L4.772 5.79m14.456 0a48.108 48.108 0 00-3.478-.397m-12 .562c.34-.059.68-.114 1.022-.165m0 0a48.11 48.11 0 013.478-.397m7.5 0v-.916c0-1.18-.91-2.164-2.09-2.201a51.964 51.964 0 00-3.32 0c-1.18.037-2.09 1.022-2.09 2.201v.916m7.5 0a48.667 48.667 0 00-7.5 0" />
-								</svg>
-							</button>
-						</div>
-					</div>
-
-					<label class="block text-xs font-medium text-slate-600">
-						SKU
-						<input
-							type="text"
-							maxlength={ORDER_FIELD_LIMITS.sku}
-							bind:value={line.sku}
-							oninput={(e) => {
-								line.from_catalog = false;
-								line.buy_price = null;
-								openInlineSearch(
-									line.clientKey,
-									'sku',
-									e.currentTarget,
-									e.currentTarget.value
-								);
-							}}
-							onkeydown={(e) => handleInlineKeydown(e, line.clientKey, 'sku', line.sku)}
-							class="mt-1 block w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-sm"
-						/>
-					</label>
-
-					<div class="space-y-1.5">
-						<label class="block text-xs font-medium text-slate-600">
-							Name
-							<input
-								type="text"
-								maxlength={ORDER_FIELD_LIMITS.line_name}
-								bind:value={line.name}
-								oninput={(e) =>
-									openInlineSearch(
-										line.clientKey,
-										'name',
-										e.currentTarget,
-										e.currentTarget.value
-									)}
-								onkeydown={(e) => handleInlineKeydown(e, line.clientKey, 'name', line.name)}
-								class="mt-1 block w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-sm font-medium"
-							/>
-						</label>
-						<input
-							type="text"
-							maxlength={ORDER_FIELD_LIMITS.line_note}
-							bind:value={line.line_note}
-							placeholder="Size / pack description (optional)"
-							aria-label="Product subtitle or size"
-							class="block w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs text-slate-600"
-						/>
-					</div>
-
-					<div class="grid grid-cols-2 gap-2.5">
-						<div>
-							<span class="block text-xs font-medium text-slate-600">Qty</span>
-							<div class="mt-1 inline-flex w-full items-center rounded-lg border border-slate-200 bg-white">
-								<button
-									type="button"
-									onclick={() => stepQty(line.clientKey, -1)}
-									aria-label="Decrease quantity"
-									class="inline-flex h-9 w-9 items-center justify-center text-base font-medium text-green-700"
-								>
-									&minus;
-								</button>
-								<input
-									type="number"
-									min="0"
-									step="1"
-									bind:value={line.qty}
-									aria-label="Quantity"
-									class="h-9 min-w-0 flex-1 border-x border-slate-200 text-center text-sm font-semibold tabular-nums"
-								/>
-								<button
-									type="button"
-									onclick={() => stepQty(line.clientKey, 1)}
-									aria-label="Increase quantity"
-									class="inline-flex h-9 w-9 items-center justify-center text-base font-medium text-green-700"
-								>
-									+
-								</button>
-							</div>
-						</div>
-
-						<div>
-							<label class="block text-xs font-medium text-slate-600">
-								List Price ($)
-								<input
-									type="number"
-									min="0"
-									step="0.01"
-									bind:value={line.unit_price}
-									class="mt-1 block w-full rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-right text-sm font-bold tabular-nums text-slate-900"
-								/>
-							</label>
-							<div
-								class="mt-1 flex items-center justify-between px-0.5 text-[11px] text-slate-400"
-								title={line.buy_price !== null
-									? 'Default purchase price from products catalog'
-									: 'No catalog purchase price'}
-							>
-								<span>Buy</span>
-								<span class="tabular-nums">
-									{line.buy_price !== null ? formatCurrency(line.buy_price, 2) : '—'}
-								</span>
-							</div>
-						</div>
-					</div>
-
-					<div class="grid grid-cols-3 items-end gap-2.5">
-						<div class="block min-w-0 text-xs font-medium text-slate-600">
-							<div class="flex items-center justify-between gap-1">
-								<span>Discount</span>
-								<div class="inline-flex overflow-hidden rounded border border-slate-200 bg-white" role="group" aria-label="Discount type">
-									<button
-										type="button"
-										onclick={() => setLineDiscountType(line.clientKey, 'percent')}
-										aria-pressed={line.discount_type === 'percent'}
-										title="Percentage discount (%)"
-										class="px-1.5 py-0.5 text-[10px] font-semibold {line.discount_type === 'percent'
-											? 'bg-green-700 text-white'
-											: 'text-slate-600 hover:bg-slate-100'}"
-									>
-										%
-									</button>
-									<button
-										type="button"
-										onclick={() => setLineDiscountType(line.clientKey, 'amount')}
-										aria-pressed={line.discount_type === 'amount'}
-										title="Flat rate discount ($)"
-										class="border-l border-slate-200 px-1.5 py-0.5 text-[10px] font-semibold {line.discount_type === 'amount'
-											? 'bg-green-700 text-white'
-											: 'text-slate-600 hover:bg-slate-100'}"
-									>
-										$
-									</button>
-								</div>
-							</div>
-							{#if line.discount_type === 'amount'}
-								<input
-									type="number"
-									min="0"
-									step="0.01"
-									bind:value={line.discount_amount}
-									aria-label="Discount dollar amount"
-									class="mt-1 block w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-right text-sm tabular-nums"
-								/>
-							{:else}
-								<input
-									type="number"
-									min="0"
-									max="100"
-									step="0.01"
-									bind:value={line.discount_percent}
-									aria-label="Discount percentage"
-									class="mt-1 block w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-right text-sm tabular-nums"
-								/>
-							{/if}
-						</div>
-						<div
-							class="block text-xs font-medium text-slate-600"
-							title={grossProfit.marginPercent !== null
-								? `Gross profit margin: ${grossProfit.marginPercent.toFixed(2)}% (${formatCurrency(grossProfit.unitProfit ?? 0, 2)}/unit, ${formatCurrency(grossProfit.lineProfit ?? 0, 2)} total)`
-								: 'Gross profit margin unavailable (requires buy price and list price)'}
-						>
-							<span>Gross Profit</span>
-							<div
-								class="mt-1 flex min-h-[34px] items-center justify-end rounded-lg border border-slate-200/80 bg-slate-100/70 px-2.5 text-sm font-semibold tabular-nums {grossProfit.marginPercent ===
-								null
-									? 'font-normal text-slate-400'
-									: grossProfit.marginPercent < 20
-										? 'text-red-600'
-										: 'text-emerald-700'}"
-							>
-								{grossProfit.marginPercent !== null
-									? `${grossProfit.marginPercent.toFixed(2)}%`
-									: '—'}
-							</div>
-						</div>
-						<label class="inline-flex min-h-9 items-center justify-end gap-2 text-xs font-medium text-slate-700">
-							<input
-								type="checkbox"
-								bind:checked={line.tax_free}
-								class="h-4 w-4 rounded border-slate-300 text-green-600 accent-green-600"
-							/>
-							<span>Tax Free</span>
-						</label>
-					</div>
-					{#if metrics.appliedDiscount > 0}
-						<div class="text-[11px] tabular-nums text-slate-400">
-							{#if line.discount_type === 'amount'}
-								Discount: -{formatCurrency(metrics.appliedDiscount, 2)} ({metrics.gross > 0
-									? ((metrics.appliedDiscount / metrics.gross) * 100).toFixed(1)
-									: '0.0'}% off)
-							{:else}
-								Discount: -{formatCurrency(metrics.appliedDiscount, 2)}
-							{/if}
-						</div>
-					{/if}
-				</div>
-			{/each}
 		</div>
 
 		<!-- Footer Toolbar & Inline Totals -->

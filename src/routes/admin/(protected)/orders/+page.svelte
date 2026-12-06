@@ -13,6 +13,7 @@
 		loadOrderDraft,
 		type SavedOrderDraft
 	} from '#lib/orders/draft-storage.ts';
+	import { clearLocalLineImagesForScope } from '#lib/orders/local-image-storage.ts';
 	import type { PageProps } from './$types';
 
 	type OrderRow = PageProps['data']['orders'][number];
@@ -46,6 +47,7 @@
 
 	function handleDiscardDraft() {
 		clearOrderDraft(draftStorageKey);
+		void clearLocalLineImagesForScope(draftStorageKey);
 		savedDraft = null;
 		confirmDiscardDraft = false;
 	}

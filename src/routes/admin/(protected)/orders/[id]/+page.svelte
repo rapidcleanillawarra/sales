@@ -4,6 +4,7 @@
 	import OrderForm from '#lib/components/orders/OrderForm.svelte';
 	import type { OrderFormValues } from '#lib/orders/constants.ts';
 	import { buildOrderDraftStorageKey, clearOrderDraft } from '#lib/orders/draft-storage.ts';
+	import { clearLocalLineImagesForScope } from '#lib/orders/local-image-storage.ts';
 	import type { PageProps } from './$types';
 
 	let { data, form }: PageProps = $props();
@@ -28,7 +29,9 @@
 
 	$effect(() => {
 		if (data.created) {
-			clearOrderDraft(buildOrderDraftStorageKey(data.user?.id));
+			const storageKey = buildOrderDraftStorageKey(data.user?.id);
+			clearOrderDraft(storageKey);
+			void clearLocalLineImagesForScope(storageKey);
 		}
 	});
 </script>

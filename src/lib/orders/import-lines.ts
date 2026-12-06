@@ -11,6 +11,7 @@ export interface ParsedImportRow {
 	name: string;
 	qty: number;
 	bko: number;
+	buyPrice: number | null;
 	unitPrice: number;
 	discountType: OrderLineDiscountType;
 	discountPercent: number;
@@ -18,6 +19,7 @@ export interface ParsedImportRow {
 	taxFree: boolean;
 	note: string;
 	hasExplicitName: boolean;
+	hasExplicitBuyPrice: boolean;
 	hasExplicitPrice: boolean;
 	hasExplicitTaxFree: boolean;
 }
@@ -33,6 +35,7 @@ type ImportColumnKey =
 	| 'name'
 	| 'qty'
 	| 'bko'
+	| 'buy_price'
 	| 'price'
 	| 'discount'
 	| 'discount_amount'
@@ -60,7 +63,14 @@ const HEADER_ALIAS_MAP: Record<string, ImportColumnKey> = {
 	'back order': 'bko',
 	price: 'price',
 	'unit price': 'price',
+	'list price': 'price',
 	rate: 'price',
+	buy: 'buy_price',
+	'buy price': 'buy_price',
+	buy_price: 'buy_price',
+	cost: 'buy_price',
+	'cost price': 'buy_price',
+	'purchase price': 'buy_price',
 	disc: 'discount',
 	'disc%': 'discount',
 	'disc$': 'discount_amount',
@@ -198,6 +208,8 @@ function buildRowFromHeader(
 
 	const qtyParsed = parseNumericCell(get('qty'));
 	const bkoParsed = parseNumericCell(get('bko'));
+	const buyPriceRaw = get('buy_price');
+	const buyPriceParsed = parseNumericCell(buyPriceRaw);
 	const priceRaw = get('price');
 	const priceParsed = parseNumericCell(priceRaw);
 	const discAmountRaw = get('discount_amount');
@@ -212,6 +224,7 @@ function buildRowFromHeader(
 		name,
 		qty: qtyParsed !== null && qtyParsed >= 0 ? Math.floor(qtyParsed) : 1,
 		bko: bkoParsed !== null && bkoParsed >= 0 ? Math.floor(bkoParsed) : 0,
+		buyPrice: buyPriceParsed !== null && buyPriceParsed >= 0 ? buyPriceParsed : null,
 		unitPrice: priceParsed !== null && priceParsed >= 0 ? priceParsed : 0,
 		discountType: disc.discountType,
 		discountPercent: disc.discountPercent,
@@ -219,6 +232,7 @@ function buildRowFromHeader(
 		taxFree: taxFreeParsed ?? false,
 		note,
 		hasExplicitName: name.length > 0,
+		hasExplicitBuyPrice: buyPriceRaw.length > 0 && buyPriceParsed !== null && buyPriceParsed >= 0,
 		hasExplicitPrice: priceRaw.length > 0 && priceParsed !== null && priceParsed >= 0,
 		hasExplicitTaxFree: taxFreeParsed !== null
 	};
@@ -235,6 +249,7 @@ function buildRowWithoutHeader(cols: string[]): ParsedImportRow | null {
 			name: '',
 			qty: 1,
 			bko: 0,
+			buyPrice: null,
 			unitPrice: 0,
 			discountType: 'percent',
 			discountPercent: 0,
@@ -242,6 +257,7 @@ function buildRowWithoutHeader(cols: string[]): ParsedImportRow | null {
 			taxFree: false,
 			note: '',
 			hasExplicitName: false,
+			hasExplicitBuyPrice: false,
 			hasExplicitPrice: false,
 			hasExplicitTaxFree: false
 		};
@@ -257,6 +273,7 @@ function buildRowWithoutHeader(cols: string[]): ParsedImportRow | null {
 				name: '',
 				qty: Math.floor(col1Num),
 				bko: 0,
+				buyPrice: null,
 				unitPrice: 0,
 				discountType: 'percent',
 				discountPercent: 0,
@@ -264,6 +281,7 @@ function buildRowWithoutHeader(cols: string[]): ParsedImportRow | null {
 				taxFree: false,
 				note: '',
 				hasExplicitName: false,
+				hasExplicitBuyPrice: false,
 				hasExplicitPrice: false,
 				hasExplicitTaxFree: false
 			};
@@ -275,6 +293,7 @@ function buildRowWithoutHeader(cols: string[]): ParsedImportRow | null {
 			name,
 			qty: 1,
 			bko: 0,
+			buyPrice: null,
 			unitPrice: 0,
 			discountType: 'percent',
 			discountPercent: 0,
@@ -282,6 +301,7 @@ function buildRowWithoutHeader(cols: string[]): ParsedImportRow | null {
 			taxFree: false,
 			note: '',
 			hasExplicitName: name.length > 0,
+			hasExplicitBuyPrice: false,
 			hasExplicitPrice: false,
 			hasExplicitTaxFree: false
 		};
@@ -298,6 +318,7 @@ function buildRowWithoutHeader(cols: string[]): ParsedImportRow | null {
 			name: '',
 			qty: Math.floor(col1Num),
 			bko: 0,
+			buyPrice: null,
 			unitPrice: priceParsed !== null && priceParsed >= 0 ? priceParsed : 0,
 			discountType: disc.discountType,
 			discountPercent: disc.discountPercent,
@@ -305,6 +326,7 @@ function buildRowWithoutHeader(cols: string[]): ParsedImportRow | null {
 			taxFree: false,
 			note,
 			hasExplicitName: false,
+			hasExplicitBuyPrice: false,
 			hasExplicitPrice: priceRaw.length > 0 && priceParsed !== null && priceParsed >= 0,
 			hasExplicitTaxFree: false
 		};
@@ -322,6 +344,7 @@ function buildRowWithoutHeader(cols: string[]): ParsedImportRow | null {
 		name,
 		qty: qtyParsed !== null && qtyParsed >= 0 ? Math.floor(qtyParsed) : 1,
 		bko: 0,
+		buyPrice: null,
 		unitPrice: priceParsed !== null && priceParsed >= 0 ? priceParsed : 0,
 		discountType: disc.discountType,
 		discountPercent: disc.discountPercent,
@@ -329,6 +352,7 @@ function buildRowWithoutHeader(cols: string[]): ParsedImportRow | null {
 		taxFree: false,
 		note,
 		hasExplicitName: name.length > 0,
+		hasExplicitBuyPrice: false,
 		hasExplicitPrice: priceRaw.length > 0 && priceParsed !== null && priceParsed >= 0,
 		hasExplicitTaxFree: false
 	};
@@ -394,10 +418,16 @@ export function hydrateImportedLines(
 		).slice(0, ORDER_FIELD_LIMITS.line_name);
 		line.qty = String(row.qty);
 		line.bko = row.bko > 0 ? String(row.bko) : '';
-		line.buy_price = product ? Number(product.default_purchase_price ?? 0) : null;
-		line.unit_price = (
-			row.hasExplicitPrice ? row.unitPrice : Number(product?.default_price ?? 0)
-		).toFixed(2);
+		line.buy_price = product
+			? Number(product.default_purchase_price ?? 0).toFixed(2)
+			: row.hasExplicitBuyPrice && row.buyPrice !== null
+				? row.buyPrice.toFixed(2)
+				: '';
+		line.unit_price = row.hasExplicitPrice
+			? row.unitPrice.toFixed(2)
+			: product
+				? Number(product.default_price ?? 0).toFixed(2)
+				: '';
 		line.discount_type = row.discountType;
 		line.discount_percent =
 			row.discountType === 'percent' ? row.discountPercent.toFixed(2) : '0.00';

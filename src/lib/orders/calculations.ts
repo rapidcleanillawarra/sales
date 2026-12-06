@@ -49,6 +49,22 @@ export function roundTo(value: number, decimals: number): number {
 	return (sign * Math.round((Math.abs(value) + Number.EPSILON) * factor)) / factor;
 }
 
+export function parseOptionalNonNegativeNumber(
+	value: number | string | null | undefined
+): number | null {
+	if (value === null || value === undefined) return null;
+	if (typeof value === 'number') {
+		return Number.isFinite(value) && value >= 0 ? value : null;
+	}
+	if (typeof value === 'string') {
+		const trimmed = value.trim();
+		if (!trimmed) return null;
+		const parsed = Number(trimmed);
+		return Number.isFinite(parsed) && parsed >= 0 ? parsed : null;
+	}
+	return null;
+}
+
 export function toNonNegativeNumber(value: number | string | null | undefined): number {
 	if (typeof value === 'number') {
 		return Number.isFinite(value) && value > 0 ? value : 0;
@@ -111,7 +127,7 @@ export function calculateLineGrossProfit(line: {
 	discount_type?: OrderLineDiscountType;
 	discount_percent: number | string;
 	discount_amount?: number | string;
-	buy_price: number | null | undefined;
+	buy_price: number | string | null | undefined;
 }): LineGrossProfitMetrics {
 	const qty = Math.floor(toNonNegativeNumber(line.qty));
 	const listPrice = toNonNegativeNumber(line.unit_price);
@@ -123,13 +139,8 @@ export function calculateLineGrossProfit(line: {
 			? roundTo(Math.max(0, listPrice - discountAmount / (qty > 0 ? qty : 1)), 4)
 			: roundTo(listPrice * (1 - discountPercent / 100), 4);
 
-	if (
-		line.buy_price === null ||
-		line.buy_price === undefined ||
-		!Number.isFinite(line.buy_price) ||
-		line.buy_price < 0 ||
-		effectiveUnitPrice <= 0
-	) {
+	const buyPrice = parseOptionalNonNegativeNumber(line.buy_price);
+	if (buyPrice === null || effectiveUnitPrice <= 0) {
 		return {
 			effectiveUnitPrice,
 			unitProfit: null,
@@ -138,9 +149,9 @@ export function calculateLineGrossProfit(line: {
 		};
 	}
 
-	const unitProfit = roundTo(effectiveUnitPrice - line.buy_price, 4);
+	const unitProfit = roundTo(effectiveUnitPrice - buyPrice, 4);
 	const lineProfit = roundTo(unitProfit * qty, 2);
-	const marginPercent = roundTo(((effectiveUnitPrice - line.buy_price) / effectiveUnitPrice) * 100, 2);
+	const marginPercent = roundTo(((effectiveUnitPrice - buyPrice) / effectiveUnitPrice) * 100, 2);
 
 	return {
 		effectiveUnitPrice,

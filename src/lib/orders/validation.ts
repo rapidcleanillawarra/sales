@@ -262,9 +262,13 @@ export function parseAndValidateOrderForm(formData: FormData): OrderValidationRe
 
 					const rawBuyPrice = obj.buy_price;
 					const parsedBuyPrice =
-						typeof rawBuyPrice === 'number' && Number.isFinite(rawBuyPrice) && rawBuyPrice >= 0
-							? rawBuyPrice
-							: null;
+						rawBuyPrice === undefined || rawBuyPrice === null
+							? ''
+							: typeof rawBuyPrice === 'number'
+								? Number.isFinite(rawBuyPrice)
+									? String(rawBuyPrice)
+									: ''
+								: String(rawBuyPrice).trim();
 
 					return {
 						clientKey:
@@ -284,8 +288,8 @@ export function parseAndValidateOrderForm(formData: FormData): OrderValidationRe
 						buy_price: parsedBuyPrice,
 						unit_price:
 							obj.unit_price === undefined || obj.unit_price === null
-								? '0'
-								: String(obj.unit_price).trim() || '0',
+								? ''
+								: String(obj.unit_price).trim(),
 						discount_type: obj.discount_type === 'amount' ? 'amount' : 'percent',
 						discount_percent:
 							obj.discount_percent === undefined || obj.discount_percent === null
@@ -641,7 +645,10 @@ export function parseAndValidateOrderForm(formData: FormData): OrderValidationRe
 		const draft = parsedDraftLines[i];
 		const qtyNum = draft.qty === '' ? 0 : Number(draft.qty);
 		const bkoNum = draft.bko === '' ? 0 : Number(draft.bko);
-		const priceNum = draft.unit_price === '' ? 0 : Number(draft.unit_price);
+		const hasPrice = draft.unit_price !== '';
+		const priceNum = hasPrice ? Number(draft.unit_price) : 0;
+		const hasBuyPrice = draft.buy_price !== '';
+		const buyPriceNum = hasBuyPrice ? Number(draft.buy_price) : 0;
 		const discPctNum = draft.discount_percent === '' ? 0 : Number(draft.discount_percent);
 		const discAmtNum = draft.discount_amount === '' ? 0 : Number(draft.discount_amount);
 		const couponNum = draft.coupon_discount === '' ? 0 : Number(draft.coupon_discount);
@@ -650,7 +657,8 @@ export function parseAndValidateOrderForm(formData: FormData): OrderValidationRe
 			!draft.sku &&
 			!draft.name &&
 			(draft.bko === '' || bkoNum === 0) &&
-			(draft.unit_price === '' || priceNum === 0);
+			(!hasBuyPrice || buyPriceNum === 0) &&
+			(!hasPrice || priceNum === 0);
 
 		if (isCompletelyBlank) {
 			continue;
@@ -689,6 +697,20 @@ export function parseAndValidateOrderForm(formData: FormData): OrderValidationRe
 		if (!Number.isFinite(priceNum) || priceNum < 0) {
 			fieldErrors.lines = `Order line #${i + 1}: Price must be 0 or greater.`;
 			break;
+		}
+		if (hasBuyPrice && (!Number.isFinite(buyPriceNum) || buyPriceNum < 0)) {
+			fieldErrors.lines = `Order line #${i + 1}: Buy price must be 0 or greater.`;
+			break;
+		}
+		if (!draft.from_catalog) {
+			if (!hasPrice || priceNum <= 0) {
+				fieldErrors.lines = `Order line #${i + 1}: List price must be greater than 0 for requested products.`;
+				break;
+			}
+			if (!hasBuyPrice || buyPriceNum <= 0) {
+				fieldErrors.lines = `Order line #${i + 1}: Buy price must be greater than 0 for requested products.`;
+				break;
+			}
 		}
 		if (draft.discount_type === 'amount') {
 			if (!Number.isFinite(discAmtNum) || discAmtNum < 0) {
@@ -731,7 +753,7 @@ export function parseAndValidateOrderForm(formData: FormData): OrderValidationRe
 			sku: draft.sku,
 			name: draft.name,
 			warehouse: draft.warehouse || WAREHOUSE_OPTIONS[0],
-			buy_price: roundTo(draft.buy_price ?? 0, 4),
+			buy_price: roundTo(hasBuyPrice ? buyPriceNum : 0, 4),
 			unit_price: roundTo(priceNum, 4),
 			discount_type: draft.discount_type,
 			discount_percent: effectiveDiscPct,

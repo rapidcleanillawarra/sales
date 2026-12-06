@@ -15,6 +15,11 @@ import {
 import { parseAndValidateOrderForm } from '#lib/orders/validation.ts';
 import { requireAdmin } from '#lib/server/auth.ts';
 import {
+	cleanupUploadedOrderLineImages,
+	extractAndValidateLineImageUploads,
+	uploadOrderLineImages
+} from '#lib/server/order-line-images.ts';
+import {
 	computeNetProductSubtotal,
 	loadCustomerWithAddresses,
 	updateOrderWithLines
@@ -82,6 +87,12 @@ export const load: PageServerLoad = async ({ locals, params, url }) => {
 
 	const lines: OrderLineDraft[] = dbLines.map((line) => {
 		const matchedProduct = matchedCatalogBySku.get(line.sku.trim().toLowerCase());
+		const savedBuyPrice = Number(line.buy_price ?? 0);
+		const buyPrice = matchedProduct
+			? Number(matchedProduct.default_purchase_price ?? 0).toFixed(2)
+			: Number.isFinite(savedBuyPrice) && savedBuyPrice > 0
+				? savedBuyPrice.toFixed(2)
+				: '';
 		return {
 			clientKey: `db-line-${line.id}`,
 			id: line.id,
@@ -93,7 +104,7 @@ export const load: PageServerLoad = async ({ locals, params, url }) => {
 			sku: line.sku,
 			name: line.name,
 			warehouse: line.warehouse,
-			buy_price: matchedProduct ? Number(matchedProduct.default_purchase_price ?? 0) : null,
+			buy_price: buyPrice,
 			unit_price: String(Number(line.unit_price ?? 0)),
 			discount_type: line.discount_type === 'amount' ? 'amount' : 'percent',
 			discount_percent: String(Number(line.discount_percent ?? 0)),
@@ -309,9 +320,38 @@ export const actions: Actions = {
 			});
 		}
 
+		const imageExtraction = extractAndValidateLineImageUploads(formData, validated.data.lines);
+		if (!imageExtraction.ok) {
+			return fail(400, {
+				error: imageExtraction.error,
+				fieldErrors: { lines: imageExtraction.error },
+				values: validated.values
+			});
+		}
+
+		let uploadedPaths: string[] = [];
+		if (imageExtraction.filesByClientKey.size > 0) {
+			const uploadResult = await uploadOrderLineImages(supabase, imageExtraction.filesByClientKey);
+			if (!uploadResult.ok) {
+				return fail(500, {
+					error: uploadResult.error,
+					fieldErrors: { lines: uploadResult.error },
+					values: validated.values
+				});
+			}
+			uploadedPaths = uploadResult.uploadedPaths;
+			for (const line of validated.data.lines) {
+				const uploadedUrl = uploadResult.urlsByClientKey.get(line.clientKey);
+				if (uploadedUrl) {
+					line.image_url = uploadedUrl;
+				}
+			}
+		}
+
 		const result = await updateOrderWithLines(supabase, orderId, validated.data, resolvedShipping);
 
 		if (!result.ok) {
+			await cleanupUploadedOrderLineImages(supabase, uploadedPaths);
 			return fail(result.status, {
 				error: result.error,
 				fieldErrors: result.fieldErrors ?? {},

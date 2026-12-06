@@ -41,15 +41,15 @@ export function isLineBlankForDraft(line: OrderLineDraft): boolean {
 		!line.line_note.trim() &&
 		!line.image_url &&
 		line.status === 'New' &&
-		line.qty === '1' &&
-		line.bko === '' &&
+		String(line.qty ?? '') === '1' &&
+		String(line.bko ?? '') === '' &&
 		line.warehouse === WAREHOUSE_OPTIONS[0] &&
-		line.buy_price === null &&
-		line.unit_price === '0.00' &&
+		String(line.buy_price ?? '').trim() === '' &&
+		String(line.unit_price ?? '') === '0.00' &&
 		line.discount_type === 'percent' &&
-		line.discount_percent === '0.00' &&
-		line.discount_amount === '0.00' &&
-		line.coupon_discount === '0.00' &&
+		String(line.discount_percent ?? '') === '0.00' &&
+		String(line.discount_amount ?? '') === '0.00' &&
+		String(line.coupon_discount ?? '') === '0.00' &&
 		line.tax_free === false &&
 		line.from_catalog === false
 	);
@@ -106,11 +106,18 @@ function readPositiveIntOrNull(value: unknown): number | null {
 	return null;
 }
 
-function readNonNegativeNumberOrNull(value: unknown): number | null {
+function readNumericString(value: unknown, fallback: string): string {
+	if (typeof value === 'string') return value;
+	if (typeof value === 'number' && Number.isFinite(value)) return String(value);
+	return fallback;
+}
+
+function readBuyPriceString(value: unknown): string {
+	if (typeof value === 'string') return value;
 	if (typeof value === 'number' && Number.isFinite(value) && value >= 0) {
-		return value;
+		return String(value);
 	}
-	return null;
+	return '';
 }
 
 function sanitizeLine(raw: unknown, index: number, usedKeys: Set<string>): OrderLineDraft {
@@ -140,17 +147,17 @@ function sanitizeLine(raw: unknown, index: number, usedKeys: Set<string>): Order
 		clientKey,
 		id: readPositiveIntOrNull(raw.id),
 		status,
-		qty: readString(raw.qty, fallback.qty),
-		bko: readString(raw.bko, fallback.bko),
+		qty: readNumericString(raw.qty, fallback.qty),
+		bko: readNumericString(raw.bko, fallback.bko),
 		sku: readString(raw.sku, fallback.sku),
 		name: readString(raw.name, fallback.name),
 		warehouse: readString(raw.warehouse, fallback.warehouse) || fallback.warehouse,
-		buy_price: readNonNegativeNumberOrNull(raw.buy_price),
-		unit_price: readString(raw.unit_price, fallback.unit_price),
+		buy_price: readBuyPriceString(raw.buy_price),
+		unit_price: readNumericString(raw.unit_price, fallback.unit_price),
 		discount_type: raw.discount_type === 'amount' ? 'amount' : 'percent',
-		discount_percent: readString(raw.discount_percent, fallback.discount_percent),
-		discount_amount: readString(raw.discount_amount, fallback.discount_amount),
-		coupon_discount: readString(raw.coupon_discount, fallback.coupon_discount),
+		discount_percent: readNumericString(raw.discount_percent, fallback.discount_percent),
+		discount_amount: readNumericString(raw.discount_amount, fallback.discount_amount),
+		coupon_discount: readNumericString(raw.coupon_discount, fallback.coupon_discount),
 		tax_free: readBoolean(raw.tax_free, fallback.tax_free),
 		line_note: readString(raw.line_note, fallback.line_note),
 		image_url: imageUrl,

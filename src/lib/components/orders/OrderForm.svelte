@@ -12,6 +12,7 @@
 		applyShippingAddressToOrderFormValues,
 		createEmptyOrderFormValues,
 		createEmptyOrderLine,
+		isRequestedProductLine,
 		type CustomerSearchOption,
 		type OrderFormValues,
 		type OrderLineDraft,
@@ -25,6 +26,13 @@
 		loadOrderDraft,
 		saveOrderDraft
 	} from '#lib/orders/draft-storage.ts';
+	import { buildLineImageFieldName } from '#lib/orders/line-images.ts';
+	import {
+		clearLocalLineImagesForScope,
+		deleteLocalLineImage,
+		loadLocalLineImagesForScope,
+		saveLocalLineImage
+	} from '#lib/orders/local-image-storage.ts';
 	import {
 		findShippingOptionByName,
 		getDefaultShippingOption,
@@ -115,6 +123,8 @@
 	let surchargePercent = $state('0.00');
 	let amountPaid = $state('0.00');
 	let lines = $state<OrderLineDraft[]>([createEmptyOrderLine('line-1')]);
+	let pendingLineImages = $state<Record<string, { file: File; previewUrl: string }>>({});
+	const activePreviewUrls = new Set<string>();
 
 	let submitting = $state(false);
 	let newCustomerUsernameTaken = $state(false);
@@ -212,6 +222,103 @@
 		}
 	}
 
+	function setPendingLineImage(clientKey: string, file: File) {
+		const existing = pendingLineImages[clientKey];
+		if (existing?.previewUrl && existing.previewUrl.startsWith('blob:')) {
+			URL.revokeObjectURL(existing.previewUrl);
+			activePreviewUrls.delete(existing.previewUrl);
+		}
+		const previewUrl = URL.createObjectURL(file);
+		activePreviewUrls.add(previewUrl);
+		pendingLineImages = {
+			...pendingLineImages,
+			[clientKey]: { file, previewUrl }
+		};
+		if (mode === 'create' && draftStorageKey) {
+			void saveLocalLineImage(draftStorageKey, clientKey, file);
+		}
+	}
+
+	function fallbackPreviewToDataUrl(clientKey: string) {
+		const existing = pendingLineImages[clientKey];
+		if (!existing || !existing.previewUrl.startsWith('blob:') || typeof FileReader === 'undefined') {
+			return;
+		}
+		const targetFile = existing.file;
+		const blobUrl = existing.previewUrl;
+		const reader = new FileReader();
+		reader.onload = () => {
+			if (typeof reader.result !== 'string') return;
+			const current = pendingLineImages[clientKey];
+			if (!current || current.file !== targetFile || current.previewUrl !== blobUrl) return;
+			URL.revokeObjectURL(blobUrl);
+			activePreviewUrls.delete(blobUrl);
+			pendingLineImages = {
+				...pendingLineImages,
+				[clientKey]: { file: current.file, previewUrl: reader.result }
+			};
+		};
+		reader.readAsDataURL(targetFile);
+	}
+
+	function removePendingLineImage(clientKey: string) {
+		const existing = pendingLineImages[clientKey];
+		if (existing?.previewUrl && existing.previewUrl.startsWith('blob:')) {
+			URL.revokeObjectURL(existing.previewUrl);
+			activePreviewUrls.delete(existing.previewUrl);
+		}
+		if (clientKey in pendingLineImages) {
+			const { [clientKey]: _removed, ...rest } = pendingLineImages;
+			pendingLineImages = rest;
+		}
+		if (mode === 'create' && draftStorageKey) {
+			void deleteLocalLineImage(draftStorageKey, clientKey);
+		}
+	}
+
+	function clearAllPendingLineImages(clearStorage = true) {
+		for (const entry of Object.values(pendingLineImages)) {
+			if (entry.previewUrl && entry.previewUrl.startsWith('blob:')) {
+				URL.revokeObjectURL(entry.previewUrl);
+				activePreviewUrls.delete(entry.previewUrl);
+			}
+		}
+		pendingLineImages = {};
+		if (clearStorage && mode === 'create' && draftStorageKey) {
+			void clearLocalLineImagesForScope(draftStorageKey);
+		}
+	}
+
+	async function hydrateLocalLineImages(scopeKey: string, currentLines: OrderLineDraft[]) {
+		const stored = await loadLocalLineImagesForScope(scopeKey);
+		if (stored.size === 0) return;
+
+		const requestedKeys = new Set(
+			currentLines.filter((line) => isRequestedProductLine(line)).map((line) => line.clientKey)
+		);
+
+		const nextPending: Record<string, { file: File; previewUrl: string }> = {
+			...pendingLineImages
+		};
+		let changed = false;
+
+		for (const [clientKey, file] of stored.entries()) {
+			if (!requestedKeys.has(clientKey)) {
+				void deleteLocalLineImage(scopeKey, clientKey);
+				continue;
+			}
+			if (nextPending[clientKey]) continue;
+			const previewUrl = URL.createObjectURL(file);
+			activePreviewUrls.add(previewUrl);
+			nextPending[clientKey] = { file, previewUrl };
+			changed = true;
+		}
+
+		if (changed) {
+			pendingLineImages = nextPending;
+		}
+	}
+
 	function handleClearDraft() {
 		if (draftSaveTimer) {
 			clearTimeout(draftSaveTimer);
@@ -221,6 +328,7 @@
 		if (draftStorageKey) {
 			clearOrderDraft(draftStorageKey);
 		}
+		clearAllPendingLineImages(true);
 		selectedCustomer = null;
 		applyFormValues(createEmptyOrderFormValues(defaultShippingOptionName));
 		draftRestored = false;
@@ -268,6 +376,10 @@
 					selectedCustomer = null;
 				}
 				applyFormValues(nextValues);
+			}
+
+			if (mode === 'create' && draftStorageKey) {
+				void hydrateLocalLineImages(draftStorageKey, lines);
 			}
 
 			draftHydrated = true;
@@ -473,6 +585,15 @@
 		};
 	});
 
+	$effect(() => {
+		return () => {
+			for (const url of activePreviewUrls) {
+				URL.revokeObjectURL(url);
+			}
+			activePreviewUrls.clear();
+		};
+	});
+
 	function formatDraftTime(iso: string): string {
 		const date = new Date(iso);
 		if (Number.isNaN(date.getTime())) return '';
@@ -533,11 +654,23 @@
 <form
 	method="POST"
 	{action}
+	enctype="multipart/form-data"
 	class="space-y-6"
-	use:enhance={() => {
+	use:enhance={({ formData }) => {
+		for (const line of lines) {
+			if (isRequestedProductLine(line)) {
+				const pending = pendingLineImages[line.clientKey];
+				if (pending) {
+					formData.set(buildLineImageFieldName(line.clientKey), pending.file);
+				}
+			}
+		}
 		submitting = true;
 		return async ({ result, update }) => {
 			submitting = false;
+			if (result.type === 'redirect' || result.type === 'success') {
+				clearAllPendingLineImages(mode === 'create');
+			}
 			if (
 				mode === 'create' &&
 				draftStorageKey &&
@@ -675,6 +808,11 @@
 		bind:taxInclusive
 		{taxRate}
 		lineError={fieldErrors.lines ?? null}
+		{pendingLineImages}
+		onSelectLineImage={setPendingLineImage}
+		onRemoveLineImage={removePendingLineImage}
+		onClearAllLineImages={() => clearAllPendingLineImages(true)}
+		onImagePreviewError={fallbackPreviewToDataUrl}
 	/>
 
 	<AddressDetailsSection

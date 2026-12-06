@@ -101,7 +101,7 @@ export interface OrderLineDraft {
 	sku: string;
 	name: string;
 	warehouse: string;
-	buy_price: number | null;
+	buy_price: string;
 	unit_price: string;
 	discount_type: OrderLineDiscountType;
 	discount_percent: string;
@@ -253,7 +253,7 @@ export function createEmptyOrderLine(clientKey?: string): OrderLineDraft {
 		sku: '',
 		name: '',
 		warehouse: WAREHOUSE_OPTIONS[0],
-		buy_price: null,
+		buy_price: '',
 		unit_price: '0.00',
 		discount_type: 'percent',
 		discount_percent: '0.00',

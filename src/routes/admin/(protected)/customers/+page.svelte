@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { enhance } from '$app/forms';
 	import { invalidateAll } from '$app/navigation';
+	import { isSuperAdmin } from '#lib/auth/rbac.ts';
 	import MaropostCustomerLookupModal from '#lib/components/customers/MaropostCustomerLookupModal.svelte';
 	import {
 		MAROPOST_SYNC_STATUS_LABELS,
@@ -14,10 +15,13 @@
 
 	let { data, form }: PageProps = $props();
 
+	const superadmin = $derived(isSuperAdmin(data.role));
+
 	let customerPendingDelete = $state<CustomerRow | null>(null);
 	let deleting = $state(false);
 	let retryingCustomerId = $state<number | null>(null);
 	let lookupModalOpen = $state(false);
+	let syncErrorsExpanded = $state(true);
 	let importedNotice = $state<{
 		customerId: number;
 		mode: 'imported' | 'refreshed';
@@ -60,6 +64,18 @@
 		}
 	}
 
+	function formatDateTime(iso: string): string {
+		const date = new Date(iso);
+		if (Number.isNaN(date.getTime())) return iso;
+		return date.toLocaleString('en-AU', {
+			day: '2-digit',
+			month: 'short',
+			year: 'numeric',
+			hour: '2-digit',
+			minute: '2-digit'
+		});
+	}
+
 	async function handleMaropostImported(result: {
 		customerId: number;
 		mode: 'imported' | 'refreshed';
@@ -97,16 +113,18 @@
 		</div>
 
 		<div class="flex flex-wrap items-center gap-2">
-			<button
-				type="button"
-				onclick={() => (lookupModalOpen = true)}
-				class="inline-flex min-h-11 items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-700 transition-colors hover:bg-slate-50 sm:min-h-10"
-			>
-				<svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-					<path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-4.35-4.35M17 11a6 6 0 11-12 0 6 6 0 0112 0z" />
-				</svg>
-				<span>Fetch from Maropost</span>
-			</button>
+			{#if superadmin}
+				<button
+					type="button"
+					onclick={() => (lookupModalOpen = true)}
+					class="inline-flex min-h-11 items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-700 transition-colors hover:bg-slate-50 sm:min-h-10"
+				>
+					<svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+						<path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-4.35-4.35M17 11a6 6 0 11-12 0 6 6 0 0112 0z" />
+					</svg>
+					<span>Fetch from Maropost</span>
+				</button>
+			{/if}
 
 			<a
 				href="/admin/customers/new"
@@ -162,6 +180,139 @@
 		<div class="rounded-lg border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-800" role="status">
 			Customer deleted successfully.
 		</div>
+	{/if}
+
+	{#if data.failedSyncCount > 0}
+		<section
+			aria-labelledby="customer-sync-errors-heading"
+			class="overflow-hidden rounded-xl border border-red-200 bg-red-50/70 shadow-xs"
+		>
+			<div class="flex flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-5">
+				<div class="flex items-start gap-3">
+					<span
+						class="mt-0.5 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-red-100 text-red-700"
+						aria-hidden="true"
+					>
+						<svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+							<path stroke-linecap="round" stroke-linejoin="round" d="M12 9v3.75m9-.75a9 9 0 11-18 0 9 9 0 0118 0zm-9 3.75h.008v.008H12v-.008z" />
+						</svg>
+					</span>
+					<div>
+						<div class="flex flex-wrap items-center gap-2">
+							<h2 id="customer-sync-errors-heading" class="text-sm font-semibold text-red-950">
+								Maropost Sync Errors
+							</h2>
+							<span class="inline-flex items-center rounded-full bg-red-100 px-2 py-0.5 text-xs font-semibold tabular-nums text-red-800 ring-1 ring-red-600/20 ring-inset">
+								{data.failedSyncCount}
+							</span>
+						</div>
+						<p class="mt-0.5 text-xs text-red-800">
+							Saved locally in Supabase, but failed to sync to Maropost.
+						</p>
+					</div>
+				</div>
+
+				<div class="flex items-center gap-2">
+					{#if data.filters.sync !== 'failed'}
+						<a
+							href="/admin/customers?sync=failed"
+							class="rounded-lg border border-red-200 bg-white px-2.5 py-1 text-xs font-medium text-red-800 transition-colors hover:bg-red-100/60"
+						>
+							Filter Failed
+						</a>
+					{:else}
+						<a
+							href="/admin/customers"
+							class="rounded-lg border border-red-200 bg-white px-2.5 py-1 text-xs font-medium text-red-800 transition-colors hover:bg-red-100/60"
+						>
+							Show All
+						</a>
+					{/if}
+					<button
+						type="button"
+						aria-expanded={syncErrorsExpanded}
+						onclick={() => (syncErrorsExpanded = !syncErrorsExpanded)}
+						class="rounded-lg border border-red-200 bg-white px-2.5 py-1 text-xs font-medium text-red-800 transition-colors hover:bg-red-100/60"
+					>
+						{syncErrorsExpanded ? 'Hide' : 'Show'}
+					</button>
+				</div>
+			</div>
+
+			{#if syncErrorsExpanded}
+				{#if !data.isMaropostConfigured}
+					<div class="border-t border-red-200 bg-amber-50 px-4 py-2.5 text-xs text-amber-900 sm:px-5">
+						Maropost API credentials are not configured. Configure them under Settings → Neto Maropost connection before retrying sync.
+					</div>
+				{/if}
+
+				<div class="divide-y divide-red-100 border-t border-red-200 bg-white">
+					{#each data.failedSyncCustomers as failedCustomer (failedCustomer.id)}
+						{@const failedDisplayName = formatCustomerDisplayName(failedCustomer)}
+						<div class="flex flex-col gap-3 px-4 py-3 sm:flex-row sm:items-start sm:justify-between sm:px-5">
+							<div class="min-w-0 space-y-1">
+								<div class="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs">
+									<a
+										href={`/admin/customers/${failedCustomer.id}`}
+										class="text-sm font-semibold text-slate-900 hover:text-indigo-600"
+									>
+										{failedDisplayName}
+									</a>
+									<span class="text-slate-500">@{failedCustomer.username}</span>
+									<span class="text-slate-400">·</span>
+									<span class="break-all text-slate-600">{failedCustomer.email}</span>
+									<span class="text-slate-400">·</span>
+									<span class="text-slate-500">{formatDateTime(failedCustomer.updated_at)}</span>
+								</div>
+								<p class="text-xs break-words text-red-700">
+									{failedCustomer.maropost_sync_error || 'Unknown Maropost sync error.'}
+								</p>
+							</div>
+
+							<div class="flex shrink-0 items-center gap-2">
+								<form
+									method="POST"
+									action="?/retrySync"
+									use:enhance={() => {
+										retryingCustomerId = failedCustomer.id;
+										return async ({ update }) => {
+											retryingCustomerId = null;
+											await update();
+										};
+									}}
+								>
+									<input type="hidden" name="customerId" value={failedCustomer.id} />
+									<button
+										type="submit"
+										disabled={retryingCustomerId === failedCustomer.id || !data.isMaropostConfigured}
+										class="rounded-lg bg-red-600 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-red-700 disabled:cursor-not-allowed disabled:opacity-60"
+									>
+										{retryingCustomerId === failedCustomer.id ? 'Retrying...' : 'Retry Sync'}
+									</button>
+								</form>
+								<a
+									href={`/admin/customers/${failedCustomer.id}`}
+									class="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50"
+								>
+									Edit
+								</a>
+							</div>
+						</div>
+					{/each}
+
+					{#if data.failedSyncCount > data.failedSyncCustomers.length}
+						<div class="flex flex-wrap items-center justify-between gap-2 bg-red-50/40 px-4 py-2.5 text-xs text-red-800 sm:px-5">
+							<span>
+								Showing the latest {data.failedSyncCustomers.length} of {data.failedSyncCount} failed syncs.
+							</span>
+							<a href="/admin/customers?sync=failed" class="font-semibold underline hover:text-red-950">
+								View all failed customers
+							</a>
+						</div>
+					{/if}
+				</div>
+			{/if}
+		</section>
 	{/if}
 
 	<!-- Search & Filters -->
@@ -309,14 +460,19 @@
 									<input type="hidden" name="customerId" value={customer.id} />
 									<button
 										type="submit"
-										disabled={retryingCustomerId === customer.id}
-										class="rounded-md border border-red-200 bg-white px-2 py-0.5 text-[11px] font-semibold text-red-700 hover:bg-red-50 disabled:opacity-60"
+										disabled={retryingCustomerId === customer.id || !data.isMaropostConfigured}
+										class="rounded-md border border-red-200 bg-white px-2 py-0.5 text-[11px] font-semibold text-red-700 hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-60"
 									>
 										{retryingCustomerId === customer.id ? 'Retrying...' : 'Retry Sync'}
 									</button>
 								</form>
 							{/if}
 						</div>
+						{#if customer.maropost_sync_status === 'failed' && customer.maropost_sync_error}
+							<p class="pt-0.5 text-[11px] break-words text-red-700">
+								{customer.maropost_sync_error}
+							</p>
+						{/if}
 					</div>
 
 					<div class="mt-3 flex items-center gap-2 border-t border-slate-100 pt-3">
@@ -427,14 +583,22 @@
 												<input type="hidden" name="customerId" value={customer.id} />
 												<button
 													type="submit"
-													disabled={retryingCustomerId === customer.id}
-													class="rounded-md border border-red-200 bg-white px-2 py-1 text-xs font-semibold text-red-700 transition-colors hover:bg-red-50 disabled:opacity-60"
+													disabled={retryingCustomerId === customer.id || !data.isMaropostConfigured}
+													class="rounded-md border border-red-200 bg-white px-2 py-1 text-xs font-semibold text-red-700 transition-colors hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-60"
 												>
 													{retryingCustomerId === customer.id ? 'Retrying...' : 'Retry'}
 												</button>
 											</form>
 										{/if}
 									</div>
+									{#if customer.maropost_sync_status === 'failed' && customer.maropost_sync_error}
+										<p
+											title={customer.maropost_sync_error}
+											class="mt-1 max-w-xs truncate text-xs font-normal text-red-700"
+										>
+											{customer.maropost_sync_error}
+										</p>
+									{/if}
 								</td>
 								<td class="px-6 py-4 text-right whitespace-nowrap">
 									<div class="inline-flex items-center gap-2">
@@ -560,9 +724,11 @@
 	</div>
 {/if}
 
-<MaropostCustomerLookupModal
-	open={lookupModalOpen}
-	isMaropostConfigured={data.isMaropostConfigured}
-	onClose={() => (lookupModalOpen = false)}
-	onImported={handleMaropostImported}
-/>
+{#if superadmin}
+	<MaropostCustomerLookupModal
+		open={lookupModalOpen}
+		isMaropostConfigured={data.isMaropostConfigured}
+		onClose={() => (lookupModalOpen = false)}
+		onImported={handleMaropostImported}
+	/>
+{/if}

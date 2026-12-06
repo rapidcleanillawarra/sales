@@ -25,7 +25,8 @@ export const ORDER_FIELD_LIMITS = {
 	line_name: 250,
 	line_note: 250,
 	customer_instructions: 2000,
-	internal_notes: 2000
+	internal_notes: 2000,
+	shipping_option: 100
 } as const;
 
 export const SALES_CHANNEL_OPTIONS = [
@@ -75,17 +76,20 @@ export type OrderType = (typeof ORDER_TYPE_OPTIONS)[number];
 export type OrderStatus = (typeof ORDER_STATUS_OPTIONS)[number];
 export type OrderLineStatus = (typeof ORDER_LINE_STATUS_OPTIONS)[number];
 export type OrderLineDiscountType = (typeof ORDER_LINE_DISCOUNT_TYPES)[number];
-export type ShippingOption = (typeof SHIPPING_OPTION_OPTIONS)[number];
+export type ShippingOption = string;
 
-export function normalizeShippingOption(raw: string | null | undefined): ShippingOption {
+export function normalizeShippingOption(
+	raw: string | null | undefined,
+	fallbackOption: string = SHIPPING_OPTION_OPTIONS[0]
+): ShippingOption {
 	const trimmed = (raw ?? '').trim();
-	if (SHIPPING_OPTION_OPTIONS.includes(trimmed as ShippingOption)) {
-		return trimmed as ShippingOption;
+	if (!trimmed) {
+		return fallbackOption;
 	}
-	if (trimmed.startsWith('Special Shipping')) {
+	if (trimmed.startsWith('Special Shipping |')) {
 		return 'Special Shipping';
 	}
-	return SHIPPING_OPTION_OPTIONS[0];
+	return trimmed;
 }
 
 export interface OrderLineDraft {
@@ -203,6 +207,7 @@ export interface OrderFormValues {
 	tax_inclusive: boolean;
 	tax_rate: string;
 	shipping_option: ShippingOption;
+	shipping_cost: string;
 	surcharge_percent: string;
 	amount_paid: string;
 	lines: OrderLineDraft[];
@@ -217,7 +222,14 @@ export interface OrderTotalsSummary {
 	discountSubtotal: number;
 	surchargePercent: number;
 	surchargeAmount: number;
+	taxInclusive: boolean;
 	taxRate: number;
+	taxableProductSubtotal: number;
+	taxableShippingSubtotal: number;
+	taxableBase: number;
+	productTaxAmount: number;
+	shippingTaxAmount: number;
+	surchargeTaxAmount: number;
 	taxAmount: number;
 	grandTotal: number;
 	amountPaid: number;
@@ -260,7 +272,9 @@ export function isRequestedProductLine(
 	return Boolean((line.sku.trim() || line.name.trim()) && !line.from_catalog);
 }
 
-export function createEmptyOrderFormValues(): OrderFormValues {
+export function createEmptyOrderFormValues(
+	defaultShippingOption: string = SHIPPING_OPTION_OPTIONS[0]
+): OrderFormValues {
 	return {
 		customer_id: null,
 		shipping_address_id: null,
@@ -306,7 +320,8 @@ export function createEmptyOrderFormValues(): OrderFormValues {
 		internal_notes: '',
 		tax_inclusive: false,
 		tax_rate: DEFAULT_TAX_RATE.toFixed(3),
-		shipping_option: SHIPPING_OPTION_OPTIONS[0],
+		shipping_option: defaultShippingOption || SHIPPING_OPTION_OPTIONS[0],
+		shipping_cost: '0.00',
 		surcharge_percent: '0.00',
 		amount_paid: '0.00',
 		lines: [createEmptyOrderLine('line-1')]

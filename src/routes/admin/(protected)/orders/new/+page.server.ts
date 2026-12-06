@@ -5,7 +5,17 @@ import {
 } from '#lib/orders/constants.ts';
 import { parseAndValidateOrderForm } from '#lib/orders/validation.ts';
 import { requireAdmin } from '#lib/server/auth.ts';
-import { createOrderWithLines, loadCustomerWithAddresses } from '#lib/server/orders.ts';
+import {
+	computeNetProductSubtotal,
+	createOrderWithLines,
+	loadCustomerWithAddresses
+} from '#lib/server/orders.ts';
+import { loadActiveShippingOptions } from '#lib/server/shipping.ts';
+import {
+	findShippingOptionByName,
+	getDefaultShippingOption,
+	resolveShippingRateForOption
+} from '#lib/shipping/constants.ts';
 import type { Actions, PageServerLoad } from './$types';
 
 export const load: PageServerLoad = async ({ locals, url }) => {
@@ -13,8 +23,14 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 	const supabase = locals.supabase!;
 
 	const customerIdRaw = url.searchParams.get('customerId')?.trim() ?? '';
+	const shippingOptions = await loadActiveShippingOptions(supabase);
+	const defaultShippingOption = getDefaultShippingOption(shippingOptions);
+
 	let initialCustomer = null;
-	let initialValues = createEmptyOrderFormValues();
+	let initialValues = createEmptyOrderFormValues(defaultShippingOption?.name);
+	if (defaultShippingOption?.pricing_mode === 'manual') {
+		initialValues.shipping_cost = defaultShippingOption.default_cost.toFixed(2);
+	}
 
 	if (/^\d+$/.test(customerIdRaw)) {
 		const customerId = Number.parseInt(customerIdRaw, 10);
@@ -28,7 +44,8 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 
 	return {
 		initialCustomer,
-		initialValues
+		initialValues,
+		shippingOptions
 	};
 };
 
@@ -37,7 +54,10 @@ export const actions: Actions = {
 		const { user } = await requireAdmin(locals, url);
 		const supabase = locals.supabase!;
 
-		const formData = await request.formData();
+		const [formData, shippingOptions] = await Promise.all([
+			request.formData(),
+			loadActiveShippingOptions(supabase)
+		]);
 		const validated = parseAndValidateOrderForm(formData);
 
 		if (!validated.ok) {
@@ -48,7 +68,36 @@ export const actions: Actions = {
 			});
 		}
 
-		const result = await createOrderWithLines(supabase, user.id, validated.data);
+		const matchedOption = findShippingOptionByName(
+			shippingOptions,
+			validated.data.shipping_option
+		);
+		if (!matchedOption) {
+			return fail(400, {
+				error: 'Selected shipping option is inactive or no longer exists.',
+				fieldErrors: {
+					shipping_option: 'Please select an active shipping option.'
+				},
+				values: validated.values
+			});
+		}
+
+		const netProductSubtotal = computeNetProductSubtotal(validated.data.lines);
+		const resolvedRate = resolveShippingRateForOption(
+			matchedOption,
+			netProductSubtotal,
+			validated.data.shipping_cost,
+			{
+				taxInclusive: validated.data.tax_inclusive,
+				taxRate: validated.data.tax_rate
+			}
+		);
+
+		const result = await createOrderWithLines(supabase, user.id, validated.data, {
+			shippingOption: matchedOption.name,
+			shippingCost: resolvedRate.cost,
+			taxFreeShipping: resolvedRate.taxFree
+		});
 
 		if (!result.ok) {
 			return fail(result.status, {

@@ -2,7 +2,7 @@
 	import { enhance } from '$app/forms';
 	import { beforeNavigate } from '$app/navigation';
 	import { generateCustomerPassword } from '#lib/customers/password-generator.ts';
-	import { calculateOrderTotals } from '#lib/orders/calculations.ts';
+	import { calculateLineMetrics, calculateOrderTotals, roundTo } from '#lib/orders/calculations.ts';
 	import {
 		DEFAULT_TAX_RATE,
 		ORDER_STATUS_OPTIONS,
@@ -25,6 +25,12 @@
 		loadOrderDraft,
 		saveOrderDraft
 	} from '#lib/orders/draft-storage.ts';
+	import {
+		findShippingOptionByName,
+		getDefaultShippingOption,
+		resolveShippingRateForOption,
+		type ShippingOptionItem
+	} from '#lib/shipping/constants.ts';
 	import AddressDetailsSection from './AddressDetailsSection.svelte';
 	import CustomerPickerSection from './CustomerPickerSection.svelte';
 	import OrderLinesSection from './OrderLinesSection.svelte';
@@ -35,6 +41,8 @@
 		action?: string;
 		initialValues: OrderFormValues;
 		initialCustomer?: CustomerSearchOption | null;
+		shippingOptions: ShippingOptionItem[];
+		canManageShipping?: boolean;
 		fieldErrors?: Record<string, string>;
 		formError?: string | null;
 		cancelHref?: string;
@@ -46,6 +54,8 @@
 		action,
 		initialValues,
 		initialCustomer = null,
+		shippingOptions,
+		canManageShipping = false,
 		fieldErrors = {},
 		formError = null,
 		cancelHref = '/admin/orders',
@@ -101,11 +111,13 @@
 	let taxInclusive = $state(false);
 	let taxRate = $state(DEFAULT_TAX_RATE.toFixed(3));
 	let shippingOption = $state<ShippingOption>(SHIPPING_OPTION_OPTIONS[0]);
+	let shippingCost = $state('0.00');
 	let surchargePercent = $state('0.00');
 	let amountPaid = $state('0.00');
 	let lines = $state<OrderLineDraft[]>([createEmptyOrderLine('line-1')]);
 
 	let submitting = $state(false);
+	let newCustomerUsernameTaken = $state(false);
 	let draftHydrated = $state(false);
 	let draftRestored = $state(false);
 	let draftSavedAt = $state<string | null>(null);
@@ -161,6 +173,7 @@
 		taxInclusive = values.tax_inclusive;
 		taxRate = values.tax_rate;
 		shippingOption = values.shipping_option;
+		shippingCost = values.shipping_cost;
 		surchargePercent = values.surcharge_percent;
 		amountPaid = values.amount_paid;
 		lines =
@@ -168,6 +181,10 @@
 				? values.lines.map((item) => ({ ...item }))
 				: [createEmptyOrderLine('line-1')];
 	}
+
+	const defaultShippingOptionName = $derived(
+		getDefaultShippingOption(shippingOptions)?.name ?? SHIPPING_OPTION_OPTIONS[0]
+	);
 
 	function flushPendingDraftSave() {
 		if (draftSaveTimer) {
@@ -180,7 +197,12 @@
 		}
 		const payload = pendingDraft;
 		pendingDraft = null;
-		const saved = saveOrderDraft(draftStorageKey, payload.values, payload.customer);
+		const saved = saveOrderDraft(
+			draftStorageKey,
+			payload.values,
+			payload.customer,
+			defaultShippingOptionName
+		);
 		if (saved) {
 			draftSavedAt = saved.updatedAt;
 		} else {
@@ -200,7 +222,7 @@
 			clearOrderDraft(draftStorageKey);
 		}
 		selectedCustomer = null;
-		applyFormValues(createEmptyOrderFormValues());
+		applyFormValues(createEmptyOrderFormValues(defaultShippingOptionName));
 		draftRestored = false;
 		draftSavedAt = null;
 		confirmClearDraft = false;
@@ -219,8 +241,8 @@
 
 			const hasServerError = Boolean(formError || Object.keys(fieldErrors).length > 0);
 			if (mode === 'create' && draftStorageKey && !hasServerError) {
-				const saved = loadOrderDraft(draftStorageKey);
-				if (saved && hasOrderDraftContent(saved.values)) {
+				const saved = loadOrderDraft(draftStorageKey, defaultShippingOptionName);
+				if (saved && hasOrderDraftContent(saved.values, defaultShippingOptionName)) {
 					if (nextCustomer) {
 						const merged = applyCustomerToOrderFormValues(saved.values, nextCustomer);
 						selectedCustomer = nextCustomer;
@@ -324,6 +346,7 @@
 			tax_inclusive: taxInclusive,
 			tax_rate: taxRate,
 			shipping_option: shippingOption,
+			shipping_cost: shippingCost,
 			surcharge_percent: surchargePercent,
 			amount_paid: amountPaid,
 			lines
@@ -400,7 +423,7 @@
 
 		if (suppressDraftSave) return;
 
-		if (!hasOrderDraftContent(valuesSnapshot)) {
+		if (!hasOrderDraftContent(valuesSnapshot, defaultShippingOptionName)) {
 			if (draftSaveTimer) {
 				clearTimeout(draftSaveTimer);
 				draftSaveTimer = undefined;
@@ -459,13 +482,38 @@
 		});
 	}
 
+	const netProductSubtotal = $derived(
+		roundTo(
+			lines.reduce((sum, line) => sum + calculateLineMetrics(line).lineTotal, 0),
+			2
+		)
+	);
+
+	const selectedShippingOption = $derived(
+		findShippingOptionByName(shippingOptions, shippingOption)
+	);
+
+	const shippingCalculation = $derived(
+		resolveShippingRateForOption(selectedShippingOption, netProductSubtotal, shippingCost, {
+			taxInclusive,
+			taxRate: Number(taxRate) || 0
+		})
+	);
+
+	function handleShippingOptionChange(nextOptionName: string) {
+		const nextOption = findShippingOptionByName(shippingOptions, nextOptionName);
+		if (nextOption?.pricing_mode === 'manual') {
+			shippingCost = nextOption.default_cost.toFixed(2);
+		}
+	}
+
 	const totals = $derived(
 		calculateOrderTotals(lines, {
 			taxInclusive,
 			taxRate,
-			shippingCost: 0,
+			shippingCost: shippingCalculation.cost,
 			shippingDiscountAmount: 0,
-			taxFreeShipping: false,
+			taxFreeShipping: shippingCalculation.taxFree,
 			surchargePercent,
 			amountPaid
 		})
@@ -607,6 +655,7 @@
 		{creatingNewCustomer}
 		bind:newCustomerUsername
 		bind:newCustomerPassword
+		bind:newCustomerUsernameTaken
 		bind:billingFirstName
 		bind:billingLastName
 		bind:billingPhone
@@ -673,7 +722,19 @@
 		bind:customerInstructions
 		bind:internalNotes
 		bind:shippingOption
+		bind:shippingCost
 		bind:surchargePercent
+		{shippingOptions}
+		{selectedShippingOption}
+		matchedTier={shippingCalculation.matchedTier}
+		rawShippingCost={shippingCalculation.rawCost}
+		effectiveShippingCost={shippingCalculation.cost}
+		effectiveTaxFreeShipping={shippingCalculation.taxFree}
+		shippingPriceTaxInclusive={shippingCalculation.taxInclusive}
+		shippingOptionError={fieldErrors.shipping_option ?? null}
+		shippingCostError={fieldErrors.shipping_cost ?? null}
+		{canManageShipping}
+		onShippingOptionChange={handleShippingOptionChange}
 		{totals}
 	/>
 
@@ -686,7 +747,7 @@
 		</a>
 		<button
 			type="submit"
-			disabled={submitting}
+			disabled={submitting || (creatingNewCustomer && newCustomerUsernameTaken)}
 			class="inline-flex min-h-11 items-center justify-center rounded-lg bg-slate-900 px-6 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-slate-800 disabled:opacity-60"
 		>
 			{submitLabel}

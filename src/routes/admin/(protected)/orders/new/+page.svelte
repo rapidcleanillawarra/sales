@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { isSuperAdmin } from '#lib/auth/rbac.ts';
 	import OrderForm from '#lib/components/orders/OrderForm.svelte';
 	import { buildOrderDraftStorageKey } from '#lib/orders/draft-storage.ts';
 	import type { PageProps } from './$types';
@@ -8,6 +9,7 @@
 	const initialValues = $derived(form?.values ?? data.initialValues);
 	const initialCustomer = $derived(data.initialCustomer);
 	const draftStorageKey = $derived(buildOrderDraftStorageKey(data.user?.id));
+	const canManageShipping = $derived(isSuperAdmin(data.role));
 </script>
 
 <svelte:head>
@@ -30,6 +32,8 @@
 		mode="create"
 		{initialValues}
 		{initialCustomer}
+		shippingOptions={data.shippingOptions}
+		{canManageShipping}
 		fieldErrors={form?.fieldErrors ?? {}}
 		formError={form?.error ?? null}
 		cancelHref="/admin/orders"

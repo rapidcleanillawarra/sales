@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { enhance } from '$app/forms';
+	import { isSuperAdmin } from '#lib/auth/rbac.ts';
 	import OrderForm from '#lib/components/orders/OrderForm.svelte';
 	import type { OrderFormValues } from '#lib/orders/constants.ts';
 	import { buildOrderDraftStorageKey, clearOrderDraft } from '#lib/orders/draft-storage.ts';
@@ -9,6 +10,8 @@
 
 	let deleteModalOpen = $state(false);
 	let deleting = $state(false);
+
+	const canManageShipping = $derived(isSuperAdmin(data.role));
 
 	const initialValues: OrderFormValues = $derived(
 		form && 'values' in form && form.values
@@ -89,6 +92,8 @@
 		action="?/update"
 		{initialValues}
 		{initialCustomer}
+		shippingOptions={data.shippingOptions}
+		{canManageShipping}
 		{fieldErrors}
 		formError={form?.error ?? null}
 		cancelHref="/admin/orders"

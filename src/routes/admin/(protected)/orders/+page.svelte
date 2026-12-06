@@ -63,7 +63,7 @@
 
 	const totalPages = $derived(Math.max(1, Math.ceil(data.totalCount / data.pageSize)));
 	const hasActiveFilters = $derived(
-		Boolean(data.filters.q || data.filters.type || data.filters.status)
+		Boolean(data.filters.q || data.filters.type || data.filters.status || data.filters.shipping)
 	);
 
 	function buildPageHref(targetPage: number): string {
@@ -71,6 +71,7 @@
 		if (data.filters.q) params.set('q', data.filters.q);
 		if (data.filters.type) params.set('type', data.filters.type);
 		if (data.filters.status) params.set('status', data.filters.status);
+		if (data.filters.shipping) params.set('shipping', data.filters.shipping);
 		if (targetPage > 1) params.set('page', String(targetPage));
 		const qs = params.toString();
 		return qs ? `/admin/orders?${qs}` : '/admin/orders';
@@ -223,7 +224,7 @@
 		class="rounded-xl border border-slate-200 bg-white p-4 shadow-xs"
 	>
 		<div class="grid gap-3 md:grid-cols-12">
-			<div class="md:col-span-5">
+			<div class="md:col-span-4">
 				<label for="order-search" class="sr-only">Search orders</label>
 				<input
 					id="order-search"
@@ -235,7 +236,7 @@
 				/>
 			</div>
 
-			<div class="md:col-span-3">
+			<div class="md:col-span-2">
 				<label for="filter-order-type" class="sr-only">Filter by Order Type</label>
 				<select
 					id="filter-order-type"
@@ -261,6 +262,21 @@
 					<option value="">All Statuses</option>
 					{#each ORDER_STATUS_OPTIONS as statusOption (statusOption)}
 						<option value={statusOption}>{statusOption}</option>
+					{/each}
+				</select>
+			</div>
+
+			<div class="md:col-span-2">
+				<label for="filter-order-shipping" class="sr-only">Filter by Shipping Option</label>
+				<select
+					id="filter-order-shipping"
+					name="shipping"
+					value={data.filters.shipping}
+					class="block min-h-10 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-slate-900 focus:ring-2 focus:ring-slate-900/10 focus:outline-none"
+				>
+					<option value="">All Shipping</option>
+					{#each data.shippingOptions as shippingOpt (shippingOpt)}
+						<option value={shippingOpt}>{shippingOpt}</option>
 					{/each}
 				</select>
 			</div>
@@ -312,7 +328,7 @@
 					</div>
 
 					<div class="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
-						<span>{order.order_type} · {formatDate(order.created_at)}</span>
+						<span>{order.order_type} · {order.shipping_option} · {formatDate(order.created_at)}</span>
 						<span class="text-sm font-semibold tabular-nums text-slate-900">
 							{formatCurrency(order.grand_total)}
 						</span>
@@ -347,6 +363,7 @@
 						<th class="px-6 py-3.5">Order #</th>
 						<th class="px-6 py-3.5">Type &amp; Status</th>
 						<th class="px-6 py-3.5">Customer</th>
+						<th class="px-6 py-3.5">Shipping</th>
 						<th class="px-6 py-3.5">PO #</th>
 						<th class="px-6 py-3.5 text-right">Total</th>
 						<th class="px-6 py-3.5">Created</th>
@@ -356,7 +373,7 @@
 				<tbody class="divide-y divide-slate-200">
 					{#if data.orders.length === 0}
 						<tr>
-							<td colspan="7" class="px-6 py-10 text-center text-slate-500">
+							<td colspan="8" class="px-6 py-10 text-center text-slate-500">
 								{hasActiveFilters
 									? 'No orders match your filters.'
 									: 'No orders or quotes yet. Create your first order to get started.'}
@@ -388,6 +405,14 @@
 									<div class="font-medium text-slate-900">{customerName}</div>
 									{#if order.billing_email}
 										<div class="mt-0.5 text-xs text-slate-500">{order.billing_email}</div>
+									{/if}
+								</td>
+								<td class="px-6 py-4 whitespace-nowrap">
+									<div class="text-slate-900">{order.shipping_option}</div>
+									{#if order.shipping_cost > 0}
+										<div class="mt-0.5 text-xs tabular-nums text-slate-500">
+											{formatCurrency(order.shipping_cost)}
+										</div>
 									{/if}
 								</td>
 								<td class="px-6 py-4 text-slate-600">

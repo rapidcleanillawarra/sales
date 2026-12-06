@@ -211,7 +211,7 @@
 					</form>
 				{/if}
 
-				{#if data.maropostLinked}
+				{#if data.maropostLinked || data.maropostSyncStatus === 'failed'}
 					<form
 						method="POST"
 						action="?/refreshFromMaropost"

@@ -1,11 +1,11 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { Database } from '#lib/database.types.ts';
-import { calculateOrderTotals } from '#lib/orders/calculations.ts';
+import { calculateOrderTotals, roundTo } from '#lib/orders/calculations.ts';
 import type {
 	CustomerSearchOption,
 	CustomerShippingAddressOption
 } from '#lib/orders/constants.ts';
-import type { ValidatedOrderPayload } from '#lib/orders/validation.ts';
+import type { ValidatedOrderLine, ValidatedOrderPayload } from '#lib/orders/validation.ts';
 import { sanitizeSearchQuery } from './customers.ts';
 import { hashCustomerPassword } from './password.ts';
 
@@ -192,18 +192,32 @@ async function saveShippingAddressToBook(
 	return { id: data.id, error: null };
 }
 
+export interface ResolvedOrderShipping {
+	shippingOption: string;
+	shippingCost: number;
+	taxFreeShipping: boolean;
+}
+
+export function computeNetProductSubtotal(lines: readonly ValidatedOrderLine[]): number {
+	return roundTo(
+		lines.reduce((sum, line) => sum + line.line_total, 0),
+		2
+	);
+}
+
 function buildOrderWriteFields(
 	payload: ValidatedOrderPayload,
 	customerId: number | null,
 	shippingAddressId: number | null,
-	amountPaid: number
+	amountPaid: number,
+	resolvedShipping: ResolvedOrderShipping
 ) {
 	const totals = calculateOrderTotals(payload.lines, {
 		taxInclusive: payload.tax_inclusive,
 		taxRate: payload.tax_rate,
-		shippingCost: 0,
+		shippingCost: resolvedShipping.shippingCost,
 		shippingDiscountAmount: 0,
-		taxFreeShipping: false,
+		taxFreeShipping: resolvedShipping.taxFreeShipping,
 		surchargePercent: payload.surcharge_percent,
 		amountPaid
 	});
@@ -246,11 +260,11 @@ function buildOrderWriteFields(
 		tax_inclusive: payload.tax_inclusive,
 		tax_rate: totals.taxRate,
 		shipping_weight: 0,
-		shipping_option: payload.shipping_option,
+		shipping_option: resolvedShipping.shippingOption,
 		shipping_discount_amount: 0,
 		shipping_discount_percent: 0,
-		shipping_cost: 0,
-		tax_free_shipping: false,
+		shipping_cost: totals.shippingCost,
+		tax_free_shipping: resolvedShipping.taxFreeShipping,
 		signature_required: false,
 		product_subtotal: totals.productSubtotal,
 		shipping_subtotal: totals.shippingSubtotal,
@@ -350,7 +364,8 @@ async function createInlineCustomerForOrder(
 export async function createOrderWithLines(
 	supabase: SupabaseClient<Database>,
 	userId: string,
-	payload: ValidatedOrderPayload
+	payload: ValidatedOrderPayload,
+	resolvedShipping: ResolvedOrderShipping
 ): Promise<OrderMutationResult> {
 	let effectiveCustomerId = payload.customer_id;
 	let shippingAddressId = payload.shipping_address_id;
@@ -424,7 +439,13 @@ export async function createOrderWithLines(
 		.insert({
 			order_number: orderNumber,
 			created_by: userId,
-			...buildOrderWriteFields(payload, effectiveCustomerId, shippingAddressId, 0)
+			...buildOrderWriteFields(
+				payload,
+				effectiveCustomerId,
+				shippingAddressId,
+				0,
+				resolvedShipping
+			)
 		})
 		.select('id')
 		.single();
@@ -476,7 +497,8 @@ export async function createOrderWithLines(
 export async function updateOrderWithLines(
 	supabase: SupabaseClient<Database>,
 	orderId: number,
-	payload: ValidatedOrderPayload
+	payload: ValidatedOrderPayload,
+	resolvedShipping: ResolvedOrderShipping
 ): Promise<OrderMutationResult> {
 	const { data: existingOrder, error: existingOrderError } = await supabase
 		.from('orders')
@@ -565,7 +587,8 @@ export async function updateOrderWithLines(
 				payload,
 				effectiveCustomerId,
 				shippingAddressId,
-				Number(existingOrder.amount_paid ?? 0)
+				Number(existingOrder.amount_paid ?? 0),
+				resolvedShipping
 			)
 		)
 		.eq('id', orderId);

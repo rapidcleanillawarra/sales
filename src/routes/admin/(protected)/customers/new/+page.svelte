@@ -4,11 +4,18 @@
 		MAROPOST_USERNAME_MAX_LENGTH,
 		createEmptyCustomerFormValues
 	} from '#lib/customers/constants.ts';
+	import { buildCustomerDraftStorageKey } from '#lib/customers/draft-storage.ts';
 	import type { PageProps } from './$types';
 
 	let { data, form }: PageProps = $props();
 
-	const initialValues = $derived(form?.values ?? createEmptyCustomerFormValues());
+	const draftStorageKey = $derived(buildCustomerDraftStorageKey(data.user?.id));
+	const initialValues = $derived(
+		form?.values ?? {
+			...createEmptyCustomerFormValues(),
+			account_manager_id: data.defaultAccountManagerId
+		}
+	);
 </script>
 
 <svelte:head>
@@ -26,7 +33,7 @@
 			Add Customer
 		</h1>
 		<p class="mt-1 text-sm text-slate-600">
-			Create a new customer profile with billing, shipping addresses, and payment defaults.
+			Create a new customer profile with billing and shipping addresses.
 		</p>
 	</div>
 
@@ -48,5 +55,9 @@
 		fieldErrors={form?.fieldErrors ?? {}}
 		formError={form?.error ?? null}
 		cancelHref={data.returnTo ?? '/admin/customers'}
+		{draftStorageKey}
+		defaultAccountManagerId={data.defaultAccountManagerId}
+		showPaymentDetails={false}
+		checkMaropostDuplicates={true}
 	/>
 </div>

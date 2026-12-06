@@ -14,8 +14,19 @@ import {
 } from '#lib/orders/constants.ts';
 import { parseAndValidateOrderForm } from '#lib/orders/validation.ts';
 import { requireAdmin } from '#lib/server/auth.ts';
-import { loadCustomerWithAddresses, updateOrderWithLines } from '#lib/server/orders.ts';
+import {
+	computeNetProductSubtotal,
+	loadCustomerWithAddresses,
+	updateOrderWithLines
+} from '#lib/server/orders.ts';
 import { lookupActiveProductsBySkus } from '#lib/server/products.ts';
+import { loadActiveShippingOptions } from '#lib/server/shipping.ts';
+import {
+	findShippingOptionByName,
+	normalizeShippingCostForOrderTaxMode,
+	resolveShippingRateForOption,
+	type ShippingOptionItem
+} from '#lib/shipping/constants.ts';
 import type { Actions, PageServerLoad } from './$types';
 
 function parseOrderId(raw: string): number | null {
@@ -33,14 +44,15 @@ export const load: PageServerLoad = async ({ locals, params, url }) => {
 		error(404, 'Order not found.');
 	}
 
-	const [orderRes, linesRes] = await Promise.all([
+	const [orderRes, linesRes, activeShippingOptions] = await Promise.all([
 		supabase.from('orders').select('*').eq('id', orderId).maybeSingle(),
 		supabase
 			.from('order_lines')
 			.select('*')
 			.eq('order_id', orderId)
 			.order('sort_order', { ascending: true })
-			.order('id', { ascending: true })
+			.order('id', { ascending: true }),
+		loadActiveShippingOptions(supabase)
 	]);
 
 	if (orderRes.error) {
@@ -102,6 +114,43 @@ export const load: PageServerLoad = async ({ locals, params, url }) => {
 		? (order.status as OrderStatus)
 		: 'New';
 
+	const normalizedOrderOption = normalizeShippingOption(
+		order.shipping_option,
+		activeShippingOptions[0]?.name ?? 'North'
+	);
+	const matchedActiveShipping = findShippingOptionByName(
+		activeShippingOptions,
+		normalizedOrderOption
+	);
+	const shippingOptions: ShippingOptionItem[] = matchedActiveShipping
+		? activeShippingOptions
+		: [
+				...activeShippingOptions,
+				{
+					id: -1,
+					name: normalizedOrderOption,
+					description: 'Saved on this order (currently inactive)',
+					pricing_mode: 'flat',
+					default_cost: Number(order.shipping_cost ?? 0),
+					tax_free: order.tax_free_shipping,
+					tax_inclusive: order.tax_inclusive,
+					is_active: false,
+					is_default: false,
+					sort_order: 9999,
+					tiers: []
+				}
+			];
+
+	const initialShippingCost =
+		matchedActiveShipping?.pricing_mode === 'manual'
+			? normalizeShippingCostForOrderTaxMode(Number(order.shipping_cost ?? 0), {
+					shippingTaxFree: matchedActiveShipping.tax_free,
+					shippingTaxInclusive: order.tax_inclusive,
+					orderTaxInclusive: matchedActiveShipping.tax_inclusive,
+					taxRate: Number(order.tax_rate ?? 10)
+				})
+			: Number(order.shipping_cost ?? 0);
+
 	const initialValues: OrderFormValues = {
 		customer_id: order.customer_id,
 		shipping_address_id: order.shipping_address_id,
@@ -147,7 +196,8 @@ export const load: PageServerLoad = async ({ locals, params, url }) => {
 		internal_notes: order.internal_notes ?? '',
 		tax_inclusive: order.tax_inclusive,
 		tax_rate: Number(order.tax_rate ?? 10).toFixed(3),
-		shipping_option: normalizeShippingOption(order.shipping_option),
+		shipping_option: matchedActiveShipping ? matchedActiveShipping.name : normalizedOrderOption,
+		shipping_cost: initialShippingCost.toFixed(2),
 		surcharge_percent: Number(order.surcharge_percent ?? 0).toFixed(2),
 		amount_paid: Number(order.amount_paid ?? 0).toFixed(2),
 		lines: lines.length > 0 ? lines : [createEmptyOrderLine('line-1')]
@@ -163,6 +213,7 @@ export const load: PageServerLoad = async ({ locals, params, url }) => {
 		updatedAt: order.updated_at,
 		initialCustomer,
 		initialValues,
+		shippingOptions,
 		created: url.searchParams.get('created') === '1'
 	};
 };
@@ -177,7 +228,15 @@ export const actions: Actions = {
 			return fail(404, { error: 'Order not found.' });
 		}
 
-		const formData = await request.formData();
+		const [formData, activeShippingOptions, existingOrderRes] = await Promise.all([
+			request.formData(),
+			loadActiveShippingOptions(supabase),
+			supabase
+				.from('orders')
+				.select('shipping_option, shipping_cost, tax_free_shipping')
+				.eq('id', orderId)
+				.maybeSingle()
+		]);
 		const validated = parseAndValidateOrderForm(formData);
 
 		if (!validated.ok) {
@@ -188,7 +247,69 @@ export const actions: Actions = {
 			});
 		}
 
-		const result = await updateOrderWithLines(supabase, orderId, validated.data);
+		if (existingOrderRes.error) {
+			return fail(500, {
+				error: existingOrderRes.error.message,
+				fieldErrors: {},
+				values: validated.values
+			});
+		}
+		if (!existingOrderRes.data) {
+			return fail(404, {
+				error: 'Order not found.',
+				fieldErrors: {},
+				values: validated.values
+			});
+		}
+
+		const existingOrder = existingOrderRes.data;
+		const matchedActive = findShippingOptionByName(
+			activeShippingOptions,
+			validated.data.shipping_option
+		);
+		const normalizedExistingOption = normalizeShippingOption(existingOrder.shipping_option, '');
+
+		let resolvedShipping: {
+			shippingOption: string;
+			shippingCost: number;
+			taxFreeShipping: boolean;
+		};
+
+		if (matchedActive) {
+			const netProductSubtotal = computeNetProductSubtotal(validated.data.lines);
+			const rate = resolveShippingRateForOption(
+				matchedActive,
+				netProductSubtotal,
+				validated.data.shipping_cost,
+				{
+					taxInclusive: validated.data.tax_inclusive,
+					taxRate: validated.data.tax_rate
+				}
+			);
+			resolvedShipping = {
+				shippingOption: matchedActive.name,
+				shippingCost: rate.cost,
+				taxFreeShipping: rate.taxFree
+			};
+		} else if (
+			normalizedExistingOption.toLowerCase() === validated.data.shipping_option.trim().toLowerCase()
+		) {
+			resolvedShipping = {
+				shippingOption: normalizedExistingOption,
+				shippingCost: Number(existingOrder.shipping_cost ?? 0),
+				taxFreeShipping: existingOrder.tax_free_shipping
+			};
+		} else {
+			return fail(400, {
+				error: 'Selected shipping option is inactive or no longer exists.',
+				fieldErrors: {
+					shipping_option: 'Please select an active shipping option.'
+				},
+				values: validated.values
+			});
+		}
+
+		const result = await updateOrderWithLines(supabase, orderId, validated.data, resolvedShipping);
 
 		if (!result.ok) {
 			return fail(result.status, {

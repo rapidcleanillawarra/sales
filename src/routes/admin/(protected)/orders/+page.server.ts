@@ -1,6 +1,8 @@
 import { fail } from '@sveltejs/kit';
+import { normalizeShippingOption } from '#lib/orders/constants.ts';
 import { requireAdmin } from '#lib/server/auth.ts';
 import { sanitizeSearchQuery } from '#lib/server/customers.ts';
+import { loadAllShippingOptionNames } from '#lib/server/shipping.ts';
 import type { Actions, PageServerLoad } from './$types';
 
 const PAGE_SIZE = 25;
@@ -19,6 +21,8 @@ export interface OrderListRow {
 	shipping_first_name: string | null;
 	shipping_last_name: string | null;
 	purchase_order_number: string | null;
+	shipping_option: string;
+	shipping_cost: number;
 	grand_total: number;
 	amount_owed: number;
 	created_at: string;
@@ -31,6 +35,7 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 	const q = url.searchParams.get('q')?.trim() ?? '';
 	const type = url.searchParams.get('type')?.trim() ?? '';
 	const status = url.searchParams.get('status')?.trim() ?? '';
+	const shipping = url.searchParams.get('shipping')?.trim() ?? '';
 	const deleted = url.searchParams.get('deleted') === '1';
 
 	const rawPage = Number.parseInt(url.searchParams.get('page') ?? '1', 10);
@@ -55,6 +60,8 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 			shipping_first_name,
 			shipping_last_name,
 			purchase_order_number,
+			shipping_option,
+			shipping_cost,
 			grand_total,
 			amount_owed,
 			created_at
@@ -80,15 +87,27 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 		query = query.eq('status', status);
 	}
 
-	const { data, count, error } = await query;
+	if (shipping) {
+		if (shipping.toLowerCase() === 'special shipping') {
+			query = query.or('shipping_option.ilike.Special Shipping,shipping_option.ilike.Special Shipping |%');
+		} else {
+			query = query.eq('shipping_option', shipping);
+		}
+	}
+
+	const [{ data, count, error }, shippingOptions] = await Promise.all([
+		query,
+		loadAllShippingOptionNames(supabase)
+	]);
 
 	if (error) {
 		return {
 			orders: [] as OrderListRow[],
+			shippingOptions,
 			totalCount: 0,
 			page,
 			pageSize: PAGE_SIZE,
-			filters: { q, type, status },
+			filters: { q, type, status, shipping },
 			deleted,
 			loadError: error.message
 		};
@@ -108,6 +127,8 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 		shipping_first_name: row.shipping_first_name,
 		shipping_last_name: row.shipping_last_name,
 		purchase_order_number: row.purchase_order_number,
+		shipping_option: normalizeShippingOption(row.shipping_option),
+		shipping_cost: Number(row.shipping_cost ?? 0),
 		grand_total: Number(row.grand_total ?? 0),
 		amount_owed: Number(row.amount_owed ?? 0),
 		created_at: row.created_at
@@ -115,10 +136,11 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 
 	return {
 		orders,
+		shippingOptions,
 		totalCount: count ?? orders.length,
 		page,
 		pageSize: PAGE_SIZE,
-		filters: { q, type, status },
+		filters: { q, type, status, shipping },
 		deleted,
 		loadError: null
 	};

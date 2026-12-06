@@ -1,5 +1,5 @@
 import { json } from '@sveltejs/kit';
-import { requireAdmin } from '#lib/server/auth.ts';
+import { requireRole } from '#lib/server/auth.ts';
 import {
 	importOrRefreshMaropostCustomer,
 	lookupMaropostCustomers,
@@ -11,7 +11,7 @@ import type { RequestHandler } from './$types';
 const VALID_MODES = new Set<MaropostLookupMode>(['username', 'email', 'company']);
 
 export const POST: RequestHandler = async ({ request, locals, url, fetch }) => {
-	const { user } = await requireAdmin(locals, url);
+	const { user } = await requireRole(locals, url, ['superadmin']);
 	const supabase = locals.supabase!;
 
 	let body: Record<string, unknown>;

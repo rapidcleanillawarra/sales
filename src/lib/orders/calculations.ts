@@ -189,6 +189,15 @@ export function calculateOrderTotals(
 
 	const taxableShipping = options.taxFreeShipping ? 0 : shippingSubtotal;
 	const taxableBase = taxableProductsSum + taxableShipping + surchargeAmount;
+	const taxMultiplier = options.taxInclusive
+		? taxRate > 0
+			? taxRate / (100 + taxRate)
+			: 0
+		: taxRate / 100;
+
+	const productTaxAmount = roundTo(taxableProductsSum * taxMultiplier, 2);
+	const shippingTaxAmount = roundTo(taxableShipping * taxMultiplier, 2);
+	const surchargeTaxAmount = roundTo(surchargeAmount * taxMultiplier, 2);
 
 	let taxAmount = 0;
 	let grandTotal = 0;
@@ -213,7 +222,14 @@ export function calculateOrderTotals(
 		discountSubtotal,
 		surchargePercent,
 		surchargeAmount,
+		taxInclusive: options.taxInclusive,
 		taxRate,
+		taxableProductSubtotal: roundTo(taxableProductsSum, 2),
+		taxableShippingSubtotal: taxableShipping,
+		taxableBase: roundTo(taxableBase, 2),
+		productTaxAmount,
+		shippingTaxAmount,
+		surchargeTaxAmount,
 		taxAmount,
 		grandTotal,
 		amountPaid,

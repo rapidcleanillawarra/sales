@@ -271,7 +271,7 @@ export const actions: Actions = {
 
 		const { data: existing, error: lookupError } = await supabase
 			.from('customers')
-			.select('id, username')
+			.select('id, username, email')
 			.eq('id', customerId)
 			.maybeSingle();
 
@@ -286,7 +286,9 @@ export const actions: Actions = {
 			supabase,
 			fetch,
 			userId: user.id,
-			username: existing.username
+			username: existing.username,
+			fallbackEmail: existing.email,
+			localCustomerId: existing.id
 		});
 
 		if (!result.ok) {
@@ -294,7 +296,10 @@ export const actions: Actions = {
 		}
 
 		return {
-			actionNotice: 'Customer refreshed from Maropost successfully.'
+			actionNotice:
+				result.username !== existing.username
+					? `Customer refreshed from Maropost successfully (username updated to @${result.username}).`
+					: 'Customer refreshed from Maropost successfully.'
 		};
 	},
 

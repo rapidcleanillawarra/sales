@@ -9,6 +9,17 @@ import type { Actions, PageServerLoad } from './$types';
 const PAGE_SIZE = 25;
 const VALID_SYNC_FILTERS = new Set<MaropostSyncStatus>(['synced', 'failed', 'local_only', 'pending']);
 
+export interface CustomerSyncErrorRow {
+	id: number;
+	username: string;
+	company: string | null;
+	first_name: string | null;
+	last_name: string | null;
+	email: string;
+	maropost_sync_error: string | null;
+	updated_at: string;
+}
+
 export interface CustomerListRow {
 	id: number;
 	username: string;
@@ -96,8 +107,34 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 		query = query.eq('maropost_sync_status', sync);
 	}
 
-	const [customersRes, accountManagers] = await Promise.all([query, loadAccountManagers(supabase)]);
+	const failedSyncQuery = supabase
+		.from('customers')
+		.select(
+			'id, username, company, first_name, last_name, email, maropost_sync_error, updated_at',
+			{ count: 'exact' }
+		)
+		.eq('maropost_sync_status', 'failed')
+		.order('updated_at', { ascending: false })
+		.limit(20);
+
+	const [customersRes, accountManagers, failedSyncRes] = await Promise.all([
+		query,
+		loadAccountManagers(supabase),
+		failedSyncQuery
+	]);
 	const isMaropostConfigured = getMaropostConfig().isConfigured;
+
+	const failedSyncCustomers: CustomerSyncErrorRow[] = (failedSyncRes.data ?? []).map((row) => ({
+		id: row.id,
+		username: row.username,
+		company: row.company,
+		first_name: row.first_name,
+		last_name: row.last_name,
+		email: row.email,
+		maropost_sync_error: row.maropost_sync_error ?? null,
+		updated_at: row.updated_at
+	}));
+	const failedSyncCount = failedSyncRes.count ?? failedSyncCustomers.length;
 
 	if (customersRes.error) {
 		return {
@@ -107,6 +144,8 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 			pageSize: PAGE_SIZE,
 			filters: { q, group, manager, sync },
 			accountManagers,
+			failedSyncCustomers,
+			failedSyncCount,
 			deleted,
 			isMaropostConfigured,
 			loadError: customersRes.error.message
@@ -141,6 +180,8 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 		pageSize: PAGE_SIZE,
 		filters: { q, group, manager, sync },
 		accountManagers,
+		failedSyncCustomers,
+		failedSyncCount,
 		deleted,
 		isMaropostConfigured,
 		loadError: null

@@ -1,12 +1,13 @@
 import {
+	ORDER_FIELD_LIMITS,
 	ORDER_LINE_STATUS_OPTIONS,
 	ORDER_STATUS_OPTIONS,
 	ORDER_TYPE_OPTIONS,
-	SHIPPING_OPTION_OPTIONS,
 	WAREHOUSE_OPTIONS,
 	createClientKey,
 	createEmptyOrderFormValues,
 	createEmptyOrderLine,
+	normalizeShippingOption,
 	type CustomerSearchOption,
 	type CustomerShippingAddressOption,
 	type OrderFormValues,
@@ -54,8 +55,11 @@ export function isLineBlankForDraft(line: OrderLineDraft): boolean {
 	);
 }
 
-export function hasOrderDraftContent(values: OrderFormValues): boolean {
-	const defaults = createEmptyOrderFormValues();
+export function hasOrderDraftContent(
+	values: OrderFormValues,
+	defaultShippingOption?: string
+): boolean {
+	const defaults = createEmptyOrderFormValues(defaultShippingOption);
 
 	const scalarKeys = (Object.keys(defaults) as Array<keyof OrderFormValues>).filter(
 		(key) => key !== 'lines' && key !== 'new_customer_password'
@@ -154,10 +158,13 @@ function sanitizeLine(raw: unknown, index: number, usedKeys: Set<string>): Order
 	};
 }
 
-function sanitizeOrderFormValues(raw: unknown): OrderFormValues | null {
+function sanitizeOrderFormValues(
+	raw: unknown,
+	defaultShippingOption?: string
+): OrderFormValues | null {
 	if (!isRecord(raw)) return null;
 
-	const defaults = createEmptyOrderFormValues();
+	const defaults = createEmptyOrderFormValues(defaultShippingOption);
 
 	const orderTypeRaw = readString(raw.order_type, defaults.order_type);
 	const order_type: OrderType = ORDER_TYPE_OPTIONS.includes(orderTypeRaw as OrderType)
@@ -170,11 +177,11 @@ function sanitizeOrderFormValues(raw: unknown): OrderFormValues | null {
 		: defaults.status;
 
 	const shippingOptionRaw = readString(raw.shipping_option, defaults.shipping_option);
-	const shipping_option: ShippingOption = SHIPPING_OPTION_OPTIONS.includes(
-		shippingOptionRaw as ShippingOption
-	)
-		? (shippingOptionRaw as ShippingOption)
-		: defaults.shipping_option;
+	const normalizedShipping = normalizeShippingOption(shippingOptionRaw, defaults.shipping_option);
+	const shipping_option: ShippingOption =
+		normalizedShipping.length > 0 && normalizedShipping.length <= ORDER_FIELD_LIMITS.shipping_option
+			? normalizedShipping
+			: defaults.shipping_option;
 
 	const usedKeys = new Set<string>();
 	const lines: OrderLineDraft[] =
@@ -247,6 +254,7 @@ function sanitizeOrderFormValues(raw: unknown): OrderFormValues | null {
 		tax_inclusive: readBoolean(raw.tax_inclusive, defaults.tax_inclusive),
 		tax_rate: readString(raw.tax_rate, defaults.tax_rate),
 		shipping_option,
+		shipping_cost: readString(raw.shipping_cost, defaults.shipping_cost),
 		surcharge_percent: readString(raw.surcharge_percent, defaults.surcharge_percent),
 		amount_paid: readString(raw.amount_paid, defaults.amount_paid),
 		lines
@@ -336,7 +344,10 @@ export function clearOrderDraft(storageKey: string): void {
 	}
 }
 
-export function loadOrderDraft(storageKey: string): SavedOrderDraft | null {
+export function loadOrderDraft(
+	storageKey: string,
+	defaultShippingOption?: string
+): SavedOrderDraft | null {
 	if (typeof window === 'undefined') return null;
 
 	let rawText: string | null = null;
@@ -355,13 +366,13 @@ export function loadOrderDraft(storageKey: string): SavedOrderDraft | null {
 			return null;
 		}
 
-		const values = sanitizeOrderFormValues(parsed.values);
+		const values = sanitizeOrderFormValues(parsed.values, defaultShippingOption);
 		if (!values) {
 			clearOrderDraft(storageKey);
 			return null;
 		}
 
-		if (!hasOrderDraftContent(values)) {
+		if (!hasOrderDraftContent(values, defaultShippingOption)) {
 			clearOrderDraft(storageKey);
 			return null;
 		}
@@ -387,7 +398,8 @@ export function loadOrderDraft(storageKey: string): SavedOrderDraft | null {
 export function saveOrderDraft(
 	storageKey: string,
 	values: OrderFormValues,
-	selectedCustomer: CustomerSearchOption | null
+	selectedCustomer: CustomerSearchOption | null,
+	defaultShippingOption?: string
 ): SavedOrderDraft | null {
 	if (typeof window === 'undefined') return null;
 
@@ -397,7 +409,7 @@ export function saveOrderDraft(
 		lines: values.lines.map((line) => ({ ...line }))
 	};
 
-	if (!hasOrderDraftContent(valuesToSave)) {
+	if (!hasOrderDraftContent(valuesToSave, defaultShippingOption)) {
 		clearOrderDraft(storageKey);
 		return null;
 	}

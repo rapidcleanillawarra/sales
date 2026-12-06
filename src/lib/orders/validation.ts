@@ -1,6 +1,7 @@
 import {
 	CUSTOMER_FIELD_LIMITS,
 	DOCUMENT_TEMPLATE_OPTIONS,
+	MAROPOST_USERNAME_MAX_LENGTH,
 	USER_GROUP_OPTIONS
 } from '#lib/customers/constants.ts';
 import { calculateLineMetrics, roundTo } from './calculations.ts';
@@ -91,6 +92,7 @@ export interface ValidatedOrderPayload {
 	tax_inclusive: boolean;
 	tax_rate: number;
 	shipping_option: ShippingOption;
+	shipping_cost: number;
 	surcharge_percent: number;
 	lines: ValidatedOrderLine[];
 }
@@ -231,7 +233,9 @@ export function parseAndValidateOrderForm(formData: FormData): OrderValidationRe
 
 	const tax_inclusive = readCheckbox(formData, 'tax_inclusive');
 	const taxRateRaw = readString(formData, 'tax_rate') || DEFAULT_TAX_RATE.toFixed(3);
-	const shipping_option = normalizeShippingOption(readString(formData, 'shipping_option'));
+	const rawShippingOption = readString(formData, 'shipping_option');
+	const shipping_option = rawShippingOption ? normalizeShippingOption(rawShippingOption, '') : '';
+	const shippingCostRaw = readString(formData, 'shipping_cost') || '0.00';
 	const surchargePercentRaw = readString(formData, 'surcharge_percent') || '0.00';
 	const amountPaidRaw = readString(formData, 'amount_paid') || '0.00';
 
@@ -356,6 +360,7 @@ export function parseAndValidateOrderForm(formData: FormData): OrderValidationRe
 		tax_inclusive,
 		tax_rate: taxRateRaw,
 		shipping_option,
+		shipping_cost: shippingCostRaw,
 		surcharge_percent: surchargePercentRaw,
 		amount_paid: amountPaidRaw,
 		lines: parsedDraftLines.length > 0 ? parsedDraftLines : [createEmptyOrderLine('line-1')]
@@ -371,7 +376,7 @@ export function parseAndValidateOrderForm(formData: FormData): OrderValidationRe
 				fieldErrors,
 				'new_customer_username',
 				new_customer_username,
-				CUSTOMER_FIELD_LIMITS.username,
+				MAROPOST_USERNAME_MAX_LENGTH,
 				'Username'
 			);
 		}
@@ -613,6 +618,23 @@ export function parseAndValidateOrderForm(formData: FormData): OrderValidationRe
 		fieldErrors.surcharge_percent = 'Surcharge % must be between 0 and 100.';
 	}
 
+	if (!shipping_option) {
+		fieldErrors.shipping_option = 'Shipping Option is required.';
+	} else {
+		checkMaxLength(
+			fieldErrors,
+			'shipping_option',
+			shipping_option,
+			ORDER_FIELD_LIMITS.shipping_option,
+			'Shipping Option'
+		);
+	}
+
+	const shippingCostParsed = parseFiniteNonNegative(shippingCostRaw, 0);
+	if (!shippingCostParsed.valid) {
+		fieldErrors.shipping_cost = 'Shipping Cost must be 0 or greater.';
+	}
+
 	const validatedLines: ValidatedOrderLine[] = [];
 
 	for (let i = 0; i < parsedDraftLines.length; i++) {
@@ -781,6 +803,7 @@ export function parseAndValidateOrderForm(formData: FormData): OrderValidationRe
 			tax_inclusive,
 			tax_rate: roundTo(taxRateParsed.value, 3),
 			shipping_option,
+			shipping_cost: roundTo(shippingCostParsed.value, 2),
 			surcharge_percent: roundTo(surchargePercentParsed.value, 2),
 			lines: validatedLines
 		}

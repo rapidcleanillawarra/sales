@@ -4,6 +4,7 @@ import {
 	MAROPOST_EMAIL_MAX_LENGTH,
 	MAROPOST_USERNAME_MAX_LENGTH,
 	countryNameToIso2,
+	formatCustomerDisplayName,
 	iso2ToCountryName,
 	type MaropostSyncStatus
 } from '#lib/customers/constants.ts';
@@ -180,7 +181,6 @@ export function buildMaropostCustomerPayload(
 		Username: username,
 		...(options.mode === 'add' ? { Type: 'Customer' as const } : {}),
 		EmailAddress: email,
-		DefaultDiscounts: Number(customer.default_discount_percentage ?? 0).toFixed(2),
 		DefaultDocumentTemplate: customer.default_document_template,
 		DefaultInvoiceTerms: customer.default_invoice_terms,
 		InternalNotes: customer.internal_note ?? '',
@@ -189,6 +189,11 @@ export function buildMaropostCustomerPayload(
 		UserGroup: customer.user_group,
 		BillingAddress: billingAddress
 	};
+
+	const discount = Number(customer.default_discount_percentage ?? 0);
+	if (Number.isFinite(discount) && discount > 0) {
+		payload.DefaultDiscounts = Math.round(discount * 100) / 100;
+	}
 
 	const secondaryEmail = firstSecondaryEmailForMaropost(customer.secondary_emails);
 	if (secondaryEmail) {
@@ -205,8 +210,8 @@ export function buildMaropostCustomerPayload(
 		const shipCountryIso = countryNameToIso2(shippingAddress.country);
 		const mappedShipping: MaropostShippingAddress = {
 			ShipTitle: shippingAddress.title,
-			ShipFirstName: firstName,
-			ShipLastName: lastName,
+			ShipFirstName: firstName.slice(0, 50),
+			ShipLastName: lastName.slice(0, 50),
 			ShipCompany: customer.company ?? '',
 			ShipStreetLine1: shippingAddress.street_address ?? '',
 			ShipStreetLine2: shippingAddress.street_address_2 ?? '',
@@ -233,6 +238,17 @@ function selectPrimaryShippingAddress(
 		if (matched) return matched;
 	}
 	return addresses.find((addr) => addr.status === 'active') ?? null;
+}
+
+function isMaropostCustomerNotFoundError(err: unknown): boolean {
+	if (!(err instanceof MaropostApiError)) return false;
+	const texts = [
+		err.message,
+		...(err.details ?? []).flatMap((entry) => [entry.Message ?? '', entry.Description ?? ''])
+	];
+	return texts.some((text) =>
+		/customer\s+does\s+not\s+exist|customer\s+not\s+found|username\s+does\s+not\s+exist/i.test(text)
+	);
 }
 
 export async function syncCustomerToMaropost(params: {
@@ -285,18 +301,29 @@ export async function syncCustomerToMaropost(params: {
 	const isLinkedUpdate = customer.maropost_linked === true;
 
 	try {
+		let maropostCustomerId = customer.maropost_customer_id;
 		const payload = buildMaropostCustomerPayload(customer, shippingAddress, {
 			mode: isLinkedUpdate ? 'update' : 'add',
 			plaintextPassword
 		});
 
 		if (isLinkedUpdate) {
-			await updateMaropostCustomer(payload, { fetch: fetchFn });
+			try {
+				await updateMaropostCustomer(payload, { fetch: fetchFn });
+			} catch (updateErr) {
+				if (!isMaropostCustomerNotFoundError(updateErr)) {
+					throw updateErr;
+				}
+				const addPayload = buildMaropostCustomerPayload(customer, shippingAddress, {
+					mode: 'add',
+					plaintextPassword
+				});
+				await addMaropostCustomer(addPayload, { fetch: fetchFn });
+				maropostCustomerId = null;
+			}
 		} else {
 			await addMaropostCustomer(payload, { fetch: fetchFn });
 		}
-
-		let maropostCustomerId = customer.maropost_customer_id;
 		if (!maropostCustomerId) {
 			try {
 				const lookup = await getMaropostCustomers(
@@ -463,45 +490,108 @@ function parseMaropostDiscount(value: unknown): number {
 	return Math.round(num * 100) / 100;
 }
 
+function pickBestEmailFallbackRecord(
+	records: MaropostCustomerRecord[],
+	targetEmail: string,
+	targetUsername: string
+): MaropostCustomerRecord | undefined {
+	if (records.length === 0) return undefined;
+
+	const emailLower = targetEmail.toLowerCase();
+	const exactEmailMatches = records.filter(
+		(item) =>
+			typeof item.EmailAddress === 'string' &&
+			item.EmailAddress.trim().toLowerCase() === emailLower
+	);
+	const candidates = exactEmailMatches.length > 0 ? exactEmailMatches : records;
+
+	const targetUserLower = targetUsername.toLowerCase();
+	if (targetUserLower) {
+		const prefixMatch = candidates.find((item) => {
+			if (typeof item.Username !== 'string') return false;
+			const candidateLower = item.Username.trim().toLowerCase();
+			return (
+				candidateLower.length > 0 &&
+				(targetUserLower.startsWith(candidateLower) || candidateLower.startsWith(targetUserLower))
+			);
+		});
+		if (prefixMatch) return prefixMatch;
+	}
+
+	return candidates[0];
+}
+
 export async function importOrRefreshMaropostCustomer(params: {
 	supabase: SupabaseClient<Database>;
 	fetch: typeof fetch;
 	userId: string;
 	username: string;
+	fallbackEmail?: string | null;
+	localCustomerId?: number | null;
 }): Promise<MaropostImportResult> {
-	const { supabase, fetch: fetchFn, userId, username } = params;
+	const { supabase, fetch: fetchFn, userId, username, fallbackEmail, localCustomerId } = params;
 	const targetUsername = username.trim();
+	const targetEmail = typeof fallbackEmail === 'string' ? fallbackEmail.trim() : '';
 
-	if (!targetUsername) {
-		return { ok: false, status: 400, error: 'Username is required.' };
+	if (!targetUsername && !targetEmail) {
+		return { ok: false, status: 400, error: 'Username or email is required.' };
 	}
 
-	let response;
-	try {
-		response = await getMaropostCustomers(
-			{
-				Username: [targetUsername],
-				Limit: 1,
-				OutputSelector: [...MAROPOST_CUSTOMER_OUTPUT_SELECTOR]
-			},
-			{ fetch: fetchFn }
-		);
-	} catch (err) {
-		const message =
-			err instanceof MaropostApiError || err instanceof Error
-				? err.message
-				: 'Failed to fetch customer from Maropost.';
-		return { ok: false, status: 502, error: message };
+	let record: MaropostCustomerRecord | undefined;
+	let usernameLookupError: string | null = null;
+
+	if (targetUsername) {
+		try {
+			const response = await getMaropostCustomers(
+				{
+					Username: [targetUsername],
+					Limit: 1,
+					OutputSelector: [...MAROPOST_CUSTOMER_OUTPUT_SELECTOR]
+				},
+				{ fetch: fetchFn }
+			);
+			record =
+				response.Customer.find(
+					(item) =>
+						typeof item.Username === 'string' &&
+						item.Username.trim().toLowerCase() === targetUsername.toLowerCase()
+				) ?? response.Customer[0];
+		} catch (err) {
+			usernameLookupError =
+				err instanceof MaropostApiError || err instanceof Error
+					? err.message
+					: 'Failed to fetch customer from Maropost.';
+		}
 	}
 
-	const record: MaropostCustomerRecord | undefined =
-		response.Customer.find(
-			(item) =>
-				typeof item.Username === 'string' &&
-				item.Username.trim().toLowerCase() === targetUsername.toLowerCase()
-		) ?? response.Customer[0];
+	if (!record && targetEmail) {
+		try {
+			const emailResponse = await getMaropostCustomers(
+				{
+					Email: [targetEmail],
+					Limit: 5,
+					OutputSelector: [...MAROPOST_CUSTOMER_OUTPUT_SELECTOR]
+				},
+				{ fetch: fetchFn }
+			);
+			record = pickBestEmailFallbackRecord(
+				emailResponse.Customer,
+				targetEmail,
+				targetUsername
+			);
+		} catch (err) {
+			const message =
+				err instanceof MaropostApiError || err instanceof Error
+					? err.message
+					: 'Failed to fetch customer from Maropost.';
+			return { ok: false, status: 502, error: message };
+		}
+	}
 
 	if (!record) {
+		if (usernameLookupError) {
+			return { ok: false, status: 502, error: usernameLookupError };
+		}
 		return { ok: false, status: 404, error: 'Customer not found in Maropost.' };
 	}
 
@@ -580,21 +670,52 @@ export async function importOrRefreshMaropostCustomer(params: {
 		maropost_sync_error: null
 	};
 
-	const safeUsernamePattern = mpUsername.replace(/[,()*%\\]/g, '');
-	const { data: existingByUsername } = await supabase
-		.from('customers')
-		.select('id, default_shipping_address_id')
-		.ilike('username', safeUsernamePattern)
-		.maybeSingle();
+	const safeUsernamePattern = escapeLikeLiteral(mpUsername);
+	let existingCustomer: { id: number; default_shipping_address_id: number | null } | null = null;
 
-	let existingCustomer = existingByUsername;
-	if (!existingCustomer && maropostId) {
-		const { data: existingById } = await supabase
+	if (typeof localCustomerId === 'number' && Number.isInteger(localCustomerId) && localCustomerId > 0) {
+		const { data: targetRow } = await supabase
 			.from('customers')
 			.select('id, default_shipping_address_id')
-			.eq('maropost_customer_id', maropostId)
+			.eq('id', localCustomerId)
 			.maybeSingle();
-		existingCustomer = existingById;
+
+		if (targetRow) {
+			const { data: conflictingRow } = await supabase
+				.from('customers')
+				.select('id')
+				.neq('id', localCustomerId)
+				.ilike('username', safeUsernamePattern)
+				.maybeSingle();
+
+			if (conflictingRow) {
+				return {
+					ok: false,
+					status: 409,
+					error: `Cannot update username to "@${mpUsername}" because another local customer already uses it.`
+				};
+			}
+
+			existingCustomer = targetRow;
+		}
+	}
+
+	if (!existingCustomer) {
+		const { data: existingByUsername } = await supabase
+			.from('customers')
+			.select('id, default_shipping_address_id')
+			.ilike('username', safeUsernamePattern)
+			.maybeSingle();
+
+		existingCustomer = existingByUsername;
+		if (!existingCustomer && maropostId) {
+			const { data: existingById } = await supabase
+				.from('customers')
+				.select('id, default_shipping_address_id')
+				.eq('maropost_customer_id', maropostId)
+				.maybeSingle();
+			existingCustomer = existingById;
+		}
 	}
 
 	let customerId: number;
@@ -607,6 +728,13 @@ export async function importOrRefreshMaropostCustomer(params: {
 			.eq('id', existingCustomer.id);
 
 		if (updateError) {
+			if (updateError.code === '23505') {
+				return {
+					ok: false,
+					status: 409,
+					error: `Cannot update username to "@${mpUsername}" because another local customer already uses it.`
+				};
+			}
 			return { ok: false, status: 500, error: updateError.message };
 		}
 
@@ -704,5 +832,194 @@ export async function importOrRefreshMaropostCustomer(params: {
 		customerId,
 		mode: resultMode,
 		username: mpUsername
+	};
+}
+
+export interface CustomerAvailabilityMatch {
+	source: 'maropost' | 'local';
+	localCustomerId: number | null;
+	maropostId: string | null;
+	username: string;
+	email: string | null;
+	displayName: string;
+	active: boolean;
+}
+
+export interface CustomerFieldAvailability {
+	value: string;
+	existsInMaropost: boolean;
+	existsLocally: boolean;
+	maropostMatches: CustomerAvailabilityMatch[];
+	localMatches: CustomerAvailabilityMatch[];
+	maropostError: string | null;
+}
+
+export interface CustomerAvailabilityResult {
+	isMaropostConfigured: boolean;
+	username: CustomerFieldAvailability | null;
+	email: CustomerFieldAvailability | null;
+}
+
+const CHECK_EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+function escapeLikeLiteral(value: string): string {
+	return value.replace(/[\\%_]/g, '\\$&');
+}
+
+function formatMaropostRecordDisplayName(record: MaropostCustomerRecord, username: string): string {
+	const billing = unwrapAddress(record.BillingAddress);
+	return formatCustomerDisplayName({
+		company: cleanOptionalText(billing?.BillCompany),
+		first_name: cleanOptionalText(billing?.BillFirstName),
+		last_name: cleanOptionalText(billing?.BillLastName),
+		username
+	});
+}
+
+async function checkSingleFieldAvailability(params: {
+	supabase: SupabaseClient<Database>;
+	fetch: typeof fetch;
+	kind: 'username' | 'email';
+	value: string;
+	isMaropostConfigured: boolean;
+}): Promise<CustomerFieldAvailability> {
+	const { supabase, fetch: fetchFn, kind, value, isMaropostConfigured } = params;
+	const escaped = escapeLikeLiteral(value);
+
+	const localPromise = supabase
+		.from('customers')
+		.select('id, username, company, first_name, last_name, email, is_active')
+		.ilike(kind, escaped)
+		.limit(5);
+
+	const maropostPromise = isMaropostConfigured
+		? getMaropostCustomers(
+				{
+					...(kind === 'username' ? { Username: [value] } : { Email: [value] }),
+					Limit: 5,
+					OutputSelector: ['ID', 'Username', 'EmailAddress', 'Active', 'BillingAddress']
+				},
+				{ fetch: fetchFn }
+			)
+				.then((res) => ({ ok: true as const, records: res.Customer ?? [] }))
+				.catch((err: unknown) => ({
+					ok: false as const,
+					error:
+						err instanceof MaropostApiError || err instanceof Error
+							? err.message
+							: 'Failed to query Maropost.'
+				}))
+		: Promise.resolve({ ok: true as const, records: [] as MaropostCustomerRecord[] });
+
+	const [localRes, maropostRes] = await Promise.all([localPromise, maropostPromise]);
+
+	const localMatches: CustomerAvailabilityMatch[] = (localRes.data ?? []).map((row) => ({
+		source: 'local',
+		localCustomerId: row.id,
+		maropostId: null,
+		username: row.username,
+		email: row.email,
+		displayName: formatCustomerDisplayName({
+			company: row.company,
+			first_name: row.first_name,
+			last_name: row.last_name,
+			username: row.username
+		}),
+		active: Boolean(row.is_active)
+	}));
+
+	const localIdByUsername = new Map<string, number>();
+	for (const localMatch of localMatches) {
+		localIdByUsername.set(localMatch.username.toLowerCase(), localMatch.localCustomerId!);
+	}
+
+	let maropostError: string | null = null;
+	let maropostMatches: CustomerAvailabilityMatch[] = [];
+
+	if (!maropostRes.ok) {
+		maropostError = maropostRes.error;
+	} else {
+		const targetLower = value.toLowerCase();
+		maropostMatches = maropostRes.records
+			.map((rec): CustomerAvailabilityMatch | null => {
+				const recUsername = cleanOptionalText(rec.Username);
+				const recEmail = cleanOptionalText(rec.EmailAddress);
+				if (!recUsername) return null;
+				if (kind === 'username' && recUsername.toLowerCase() !== targetLower) {
+					return null;
+				}
+				if (kind === 'email' && (!recEmail || recEmail.toLowerCase() !== targetLower)) {
+					return null;
+				}
+				return {
+					source: 'maropost',
+					localCustomerId: localIdByUsername.get(recUsername.toLowerCase()) ?? null,
+					maropostId:
+						rec.ID !== undefined && rec.ID !== null ? String(rec.ID).trim() || null : null,
+					username: recUsername,
+					email: recEmail,
+					displayName: formatMaropostRecordDisplayName(rec, recUsername),
+					active: parseMaropostBool(rec.Active, true)
+				};
+			})
+			.filter((item): item is CustomerAvailabilityMatch => item !== null);
+	}
+
+	return {
+		value,
+		existsInMaropost: maropostMatches.length > 0,
+		existsLocally: localMatches.length > 0,
+		maropostMatches,
+		localMatches,
+		maropostError
+	};
+}
+
+export async function checkCustomerAvailability(params: {
+	supabase: SupabaseClient<Database>;
+	fetch: typeof fetch;
+	username?: string | null;
+	email?: string | null;
+}): Promise<CustomerAvailabilityResult> {
+	const { supabase, fetch: fetchFn, username, email } = params;
+	const isMaropostConfigured = getMaropostConfig().isConfigured;
+
+	const trimmedUsername = typeof username === 'string' ? username.trim() : '';
+	const trimmedEmail = typeof email === 'string' ? email.trim() : '';
+
+	const shouldCheckUsername =
+		trimmedUsername.length > 0 &&
+		!/\s/.test(trimmedUsername) &&
+		trimmedUsername.length <= CUSTOMER_FIELD_LIMITS.username;
+	const shouldCheckEmail =
+		trimmedEmail.length > 0 &&
+		trimmedEmail.length <= CUSTOMER_FIELD_LIMITS.email &&
+		CHECK_EMAIL_PATTERN.test(trimmedEmail);
+
+	const [usernameResult, emailResult] = await Promise.all([
+		shouldCheckUsername
+			? checkSingleFieldAvailability({
+					supabase,
+					fetch: fetchFn,
+					kind: 'username',
+					value: trimmedUsername,
+					isMaropostConfigured
+				})
+			: Promise.resolve(null),
+		shouldCheckEmail
+			? checkSingleFieldAvailability({
+					supabase,
+					fetch: fetchFn,
+					kind: 'email',
+					value: trimmedEmail,
+					isMaropostConfigured
+				})
+			: Promise.resolve(null)
+	]);
+
+	return {
+		isMaropostConfigured,
+		username: usernameResult,
+		email: emailResult
 	};
 }

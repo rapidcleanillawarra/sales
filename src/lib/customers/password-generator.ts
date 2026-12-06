@@ -91,7 +91,7 @@ export function buildNameBasedUsername(
 			.toLowerCase()
 			.replace(/[^a-z0-9]/g, '');
 
-	const base = `${normalizePart(firstName)}${normalizePart(lastName)}`;
+	const base = `${normalizePart(firstName).slice(0, 3)}${normalizePart(lastName).slice(0, 3)}`;
 	if (!base) return '';
 
 	const digitSuffix =

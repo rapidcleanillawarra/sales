@@ -175,6 +175,15 @@
 	)}
 
 	{#if superadmin}
+		{@render navLink(
+			'/admin/shipping',
+			'Shipping',
+			'shipping',
+			pathname.startsWith('/admin/shipping'),
+			mobile,
+			collapsed
+		)}
+
 		<div class="relative">
 			<button
 				type="button"

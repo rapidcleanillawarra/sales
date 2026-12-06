@@ -17,14 +17,18 @@ function getSafeReturnTo(raw: string | null): string | null {
 }
 
 export const load: PageServerLoad = async ({ locals, url }) => {
-	await requireAdmin(locals, url);
+	const { user } = await requireAdmin(locals, url);
 	const supabase = locals.supabase!;
 
 	const [accountManagers] = await Promise.all([loadAccountManagers(supabase)]);
 	const returnTo = getSafeReturnTo(url.searchParams.get('returnTo'));
+	const defaultAccountManagerId = accountManagers.some((manager) => manager.id === user.id)
+		? user.id
+		: '';
 
 	return {
 		accountManagers,
+		defaultAccountManagerId,
 		returnTo,
 		isMaropostConfigured: getMaropostConfig().isConfigured
 	};

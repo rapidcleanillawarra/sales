@@ -55,7 +55,7 @@ export const COUNTRY_OPTIONS = [
 	'Singapore'
 ] as const;
 
-export const MAROPOST_USERNAME_MAX_LENGTH = 25;
+export const MAROPOST_USERNAME_MAX_LENGTH = 15;
 export const MAROPOST_EMAIL_MAX_LENGTH = 50;
 
 export type MaropostSyncStatus = 'local_only' | 'pending' | 'synced' | 'failed';

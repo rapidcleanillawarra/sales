@@ -2,6 +2,7 @@
 	import { untrack } from 'svelte';
 	import {
 		CUSTOMER_FIELD_LIMITS,
+		MAROPOST_USERNAME_MAX_LENGTH,
 		formatCustomerDisplayName
 	} from '#lib/customers/constants.ts';
 	import {
@@ -11,12 +12,18 @@
 		generateRandomUsername
 	} from '#lib/customers/password-generator.ts';
 	import { ORDER_FIELD_LIMITS, type CustomerSearchOption } from '#lib/orders/constants.ts';
+	import type {
+		CustomerAvailabilityMatch,
+		CustomerAvailabilityResult,
+		CustomerFieldAvailability
+	} from '#lib/server/customer-maropost.ts';
 
 	interface Props {
 		selectedCustomer: CustomerSearchOption | null;
 		creatingNewCustomer: boolean;
 		newCustomerUsername: string;
 		newCustomerPassword: string;
+		newCustomerUsernameTaken?: boolean;
 		billingFirstName: string;
 		billingLastName: string;
 		billingPhone: string;
@@ -35,6 +42,7 @@
 		creatingNewCustomer,
 		newCustomerUsername = $bindable(),
 		newCustomerPassword = $bindable(),
+		newCustomerUsernameTaken = $bindable(false),
 		billingFirstName = $bindable(),
 		billingLastName = $bindable(),
 		billingPhone = $bindable(),
@@ -64,6 +72,70 @@
 	let usernameSuffix = $state('');
 	let prevCreatingNewCustomer = false;
 
+	type FieldCheckUiState =
+		| { status: 'checking'; value: string }
+		| { status: 'done'; result: CustomerFieldAvailability; isMaropostConfigured: boolean }
+		| { status: 'error'; value: string; message: string }
+		| null;
+
+	let usernameCheck = $state<FieldCheckUiState>(null);
+	let emailCheck = $state<FieldCheckUiState>(null);
+
+	let lastCheckedUsername = '';
+	let lastCheckedEmail = '';
+	let checkTimer: ReturnType<typeof setTimeout> | undefined;
+	let checkAbortController: AbortController | null = null;
+	let checkSeq = 0;
+
+	const EMAIL_CHECK_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+	const isUsernameTooLong = $derived(
+		newCustomerUsername.trim().length > MAROPOST_USERNAME_MAX_LENGTH
+	);
+	const isUsernameTaken = $derived(
+		usernameCheck?.status === 'done' &&
+			(usernameCheck.result.existsInMaropost || usernameCheck.result.existsLocally)
+	);
+
+	function formatRemaining(max: number, value: string): string {
+		const left = Math.max(0, max - value.length);
+		return `${left} ${left === 1 ? 'character' : 'characters'} left.`;
+	}
+
+	function combineFieldMatches(result: CustomerFieldAvailability): CustomerAvailabilityMatch[] {
+		const combined: CustomerAvailabilityMatch[] = [...result.maropostMatches];
+		const seenUsernames = new Set(combined.map((m) => m.username.toLowerCase()));
+		for (const localMatch of result.localMatches) {
+			if (!seenUsernames.has(localMatch.username.toLowerCase())) {
+				combined.push(localMatch);
+				seenUsernames.add(localMatch.username.toLowerCase());
+			}
+		}
+		return combined;
+	}
+
+	function resetAvailabilityChecks() {
+		if (checkTimer) {
+			clearTimeout(checkTimer);
+			checkTimer = undefined;
+		}
+		if (checkAbortController) {
+			checkAbortController.abort();
+			checkAbortController = null;
+		}
+		checkSeq++;
+		lastCheckedUsername = '';
+		lastCheckedEmail = '';
+		usernameCheck = null;
+		emailCheck = null;
+	}
+
+	$effect(() => {
+		newCustomerUsernameTaken = Boolean(
+			creatingNewCustomer && (isUsernameTooLong || isUsernameTaken)
+		);
+	});
+
 	$effect(() => {
 		if (creatingNewCustomer && !prevCreatingNewCustomer) {
 			const currentUsername = untrack(() => newCustomerUsername);
@@ -79,6 +151,7 @@
 			usernameSuffix = '';
 			showPassword = false;
 			passwordCopied = false;
+			resetAvailabilityChecks();
 		}
 		prevCreatingNewCustomer = creatingNewCustomer;
 	});
@@ -86,19 +159,152 @@
 	$effect(() => {
 		if (!creatingNewCustomer || usernameManuallyEdited) return;
 		const suffix = usernameSuffix || (usernameSuffix = generateRandomDigits(4));
-		newCustomerUsername = buildNameBasedUsername(billingFirstName, billingLastName, suffix);
+		newCustomerUsername = buildNameBasedUsername(
+			billingFirstName,
+			billingLastName,
+			suffix,
+			MAROPOST_USERNAME_MAX_LENGTH
+		);
+	});
+
+	$effect(() => {
+		if (!creatingNewCustomer) return;
+
+		const trimmedUsername = newCustomerUsername.trim();
+		const trimmedEmail = billingEmail.trim();
+
+		const usernameValid =
+			trimmedUsername.length > 0 &&
+			!/\s/.test(trimmedUsername) &&
+			trimmedUsername.length <= MAROPOST_USERNAME_MAX_LENGTH;
+		const emailValid =
+			trimmedEmail.length > 0 &&
+			trimmedEmail.length <= CUSTOMER_FIELD_LIMITS.email &&
+			EMAIL_CHECK_PATTERN.test(trimmedEmail);
+
+		if (!usernameValid) {
+			lastCheckedUsername = '';
+			usernameCheck = null;
+		}
+		if (!emailValid) {
+			lastCheckedEmail = '';
+			emailCheck = null;
+		}
+
+		const needUsernameCheck = usernameValid && trimmedUsername !== lastCheckedUsername;
+		const needEmailCheck = emailValid && trimmedEmail !== lastCheckedEmail;
+
+		if (!needUsernameCheck && !needEmailCheck) {
+			return;
+		}
+
+		if (checkTimer) {
+			clearTimeout(checkTimer);
+			checkTimer = undefined;
+		}
+		if (checkAbortController) {
+			checkAbortController.abort();
+			checkAbortController = null;
+		}
+
+		if (needUsernameCheck) {
+			usernameCheck = { status: 'checking', value: trimmedUsername };
+		}
+		if (needEmailCheck) {
+			emailCheck = { status: 'checking', value: trimmedEmail };
+		}
+
+		const targetUsername = usernameValid ? trimmedUsername : '';
+		const targetEmail = emailValid ? trimmedEmail : '';
+		const seq = ++checkSeq;
+
+		checkTimer = setTimeout(async () => {
+			checkTimer = undefined;
+			const controller = new AbortController();
+			checkAbortController = controller;
+
+			try {
+				const response = await fetch('/admin/customers/api/check', {
+					method: 'POST',
+					headers: { 'Content-Type': 'application/json' },
+					signal: controller.signal,
+					body: JSON.stringify({
+						username: targetUsername || undefined,
+						email: targetEmail || undefined
+					})
+				});
+
+				if (!response.ok) {
+					throw new Error(`Availability check failed (HTTP ${response.status}).`);
+				}
+
+				const payload = (await response.json()) as CustomerAvailabilityResult;
+				if (seq !== checkSeq) return;
+
+				if (targetUsername && newCustomerUsername.trim() === targetUsername) {
+					lastCheckedUsername = targetUsername;
+					usernameCheck = payload.username
+						? {
+								status: 'done',
+								result: payload.username,
+								isMaropostConfigured: payload.isMaropostConfigured
+							}
+						: null;
+				}
+				if (targetEmail && billingEmail.trim() === targetEmail) {
+					lastCheckedEmail = targetEmail;
+					emailCheck = payload.email
+						? {
+								status: 'done',
+								result: payload.email,
+								isMaropostConfigured: payload.isMaropostConfigured
+							}
+						: null;
+				}
+			} catch (err) {
+				if (controller.signal.aborted || seq !== checkSeq) return;
+				const message =
+					err instanceof Error ? err.message : 'Unable to check availability in Maropost.';
+				if (targetUsername && newCustomerUsername.trim() === targetUsername) {
+					usernameCheck = { status: 'error', value: targetUsername, message };
+				}
+				if (targetEmail && billingEmail.trim() === targetEmail) {
+					emailCheck = { status: 'error', value: targetEmail, message };
+				}
+			} finally {
+				if (checkAbortController === controller) {
+					checkAbortController = null;
+				}
+			}
+		}, 450);
+
+		return () => {
+			if (checkTimer) {
+				clearTimeout(checkTimer);
+				checkTimer = undefined;
+			}
+			if (checkAbortController) {
+				checkAbortController.abort();
+				checkAbortController = null;
+			}
+		};
 	});
 
 	function handleGenerateUsername() {
 		const nextSuffix = generateRandomDigits(4);
 		usernameSuffix = nextSuffix;
-		const derived = buildNameBasedUsername(billingFirstName, billingLastName, nextSuffix);
+		const derived = buildNameBasedUsername(
+			billingFirstName,
+			billingLastName,
+			nextSuffix,
+			MAROPOST_USERNAME_MAX_LENGTH
+		);
 		if (derived) {
 			usernameManuallyEdited = false;
 			newCustomerUsername = derived;
 		} else {
 			usernameManuallyEdited = true;
-			newCustomerUsername = generateRandomUsername(15).toLowerCase();
+			newCustomerUsername = generateRandomUsername(MAROPOST_USERNAME_MAX_LENGTH).toLowerCase();
 		}
 	}
 
@@ -563,6 +769,61 @@
 								{#if fieldErrors.billing_email}
 									<p class="mt-1 text-xs text-red-600">{fieldErrors.billing_email}</p>
 								{/if}
+								{#if emailCheck}
+									{#if emailCheck.status === 'checking'}
+										<p class="mt-1.5 text-xs text-slate-500">Checking email in Maropost...</p>
+									{:else if emailCheck.status === 'error'}
+										<p class="mt-1.5 text-xs text-amber-700">{emailCheck.message}</p>
+									{:else if emailCheck.result.existsInMaropost || emailCheck.result.existsLocally}
+										{@const matches = combineFieldMatches(emailCheck.result)}
+										<div
+											role="status"
+											class="mt-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-950"
+										>
+											<p class="font-semibold">
+												A customer with this email already exists
+												{#if emailCheck.result.existsInMaropost && emailCheck.result.existsLocally}
+													in Maropost and locally:
+												{:else if emailCheck.result.existsInMaropost}
+													in Maropost:
+												{:else}
+													in local customers:
+												{/if}
+											</p>
+											<ul class="mt-1 space-y-1">
+												{#each matches as match (`${match.source}-${match.username}`)}
+													<li class="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-amber-900">
+														<span class="font-medium">{match.displayName}</span>
+														<span class="font-mono text-amber-800">@{match.username}</span>
+														<span class="rounded bg-white px-1.5 py-0.5 text-[10px] font-medium ring-1 ring-amber-300">
+															{match.source === 'maropost' ? 'Maropost' : 'Local'}
+														</span>
+														{#if match.localCustomerId}
+															<a
+																href={`/admin/customers/${match.localCustomerId}`}
+																target="_blank"
+																rel="noopener noreferrer"
+																class="font-semibold underline hover:text-amber-700"
+															>
+																Open customer
+															</a>
+														{/if}
+													</li>
+												{/each}
+											</ul>
+										</div>
+									{:else if emailCheck.result.maropostError}
+										<p class="mt-1.5 text-xs text-amber-700">
+											Could not check Maropost: {emailCheck.result.maropostError}
+										</p>
+									{:else}
+										<p class="mt-1.5 text-xs text-emerald-700">
+											{emailCheck.isMaropostConfigured
+												? 'No existing customer with this email in Maropost'
+												: 'No existing customer with this email locally'}
+										</p>
+									{/if}
+								{/if}
 							</div>
 						</div>
 					</div>
@@ -694,20 +955,22 @@
 											name="new_customer_username"
 											type="text"
 											required
-											maxlength={CUSTOMER_FIELD_LIMITS.username}
+											maxlength={MAROPOST_USERNAME_MAX_LENGTH}
 											bind:value={newCustomerUsername}
 											oninput={() => (usernameManuallyEdited = true)}
-											placeholder="e.g. janedoe4821"
+											placeholder="e.g. jandoe4821"
 											autocomplete="off"
-											class="block min-w-0 flex-1 rounded-xl border bg-white px-3.5 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-green-700 focus:ring-2 focus:ring-green-600/15 focus:outline-none {fieldErrors.new_customer_username
+											class="block min-w-0 flex-1 rounded-xl border bg-white px-3.5 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-green-700 focus:ring-2 focus:ring-green-600/15 focus:outline-none {fieldErrors.new_customer_username ||
+											isUsernameTooLong ||
+											isUsernameTaken
 												? 'border-red-400'
 												: 'border-slate-300'}"
 										/>
 										<button
 											type="button"
 											onclick={handleGenerateUsername}
-											title="Generate random username"
-											aria-label="Generate random username"
+											title="Generate username"
+											aria-label="Generate username"
 											class="inline-flex h-9.5 w-9.5 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-slate-50 text-slate-600 transition-colors hover:bg-green-50 hover:text-green-700"
 										>
 											<svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
@@ -715,8 +978,72 @@
 											</svg>
 										</button>
 									</div>
+									<p class="mt-1 text-xs {isUsernameTooLong ? 'text-red-600' : 'text-slate-500'}">
+										{formatRemaining(MAROPOST_USERNAME_MAX_LENGTH, newCustomerUsername)}
+									</p>
 									{#if fieldErrors.new_customer_username}
 										<p class="mt-1 text-xs text-red-600">{fieldErrors.new_customer_username}</p>
+									{/if}
+									{#if usernameCheck}
+										{#if usernameCheck.status === 'checking'}
+											<p class="mt-1.5 text-xs text-slate-500">Checking username in Maropost...</p>
+										{:else if usernameCheck.status === 'error'}
+											<p class="mt-1.5 text-xs text-amber-700">{usernameCheck.message}</p>
+										{:else if usernameCheck.result.existsInMaropost || usernameCheck.result.existsLocally}
+											{@const matches = combineFieldMatches(usernameCheck.result)}
+											<div
+												role="alert"
+												class="mt-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800"
+											>
+												<div class="flex flex-wrap items-center justify-between gap-2">
+													<p class="font-semibold">
+														Username already exists
+														{#if usernameCheck.result.existsInMaropost && usernameCheck.result.existsLocally}
+															in Maropost and locally.
+														{:else if usernameCheck.result.existsInMaropost}
+															in Maropost.
+														{:else}
+															in local customers.
+														{/if}
+													</p>
+													<button
+														type="button"
+														onclick={handleGenerateUsername}
+														class="rounded border border-red-300 bg-white px-2 py-0.5 text-[11px] font-semibold text-red-700 transition-colors hover:bg-red-100"
+													>
+														Generate another
+													</button>
+												</div>
+												{#each matches as match (`${match.source}-${match.username}`)}
+													<div class="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-red-700">
+														<span class="font-medium">{match.displayName}</span>
+														{#if match.email}
+															<span>· {match.email}</span>
+														{/if}
+														{#if match.localCustomerId}
+															<a
+																href={`/admin/customers/${match.localCustomerId}`}
+																target="_blank"
+																rel="noopener noreferrer"
+																class="font-semibold underline hover:text-red-900"
+															>
+																Open customer
+															</a>
+														{/if}
+													</div>
+												{/each}
+											</div>
+										{:else if usernameCheck.result.maropostError}
+											<p class="mt-1.5 text-xs text-amber-700">
+												Could not check Maropost: {usernameCheck.result.maropostError}
+											</p>
+										{:else}
+											<p class="mt-1.5 text-xs text-emerald-700">
+												{usernameCheck.isMaropostConfigured
+													? 'Available in Maropost'
+													: 'Available locally'}
+											</p>
+										{/if}
 									{/if}
 								</div>
 							</div>

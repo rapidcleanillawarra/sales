@@ -634,6 +634,103 @@ export type Database = {
         }
         Relationships: []
       }
+      shipping_option_tiers: {
+        Row: {
+          created_at: string
+          id: number
+          max_subtotal: number | null
+          min_subtotal: number
+          shipping_cost: number
+          shipping_option_id: number
+          sort_order: number
+          tax_inclusive: boolean
+          updated_at: string
+        }
+        ComputedFields: never
+        Insert: {
+          created_at?: string
+          id?: never
+          max_subtotal?: number | null
+          min_subtotal?: number
+          shipping_cost?: number
+          shipping_option_id: number
+          sort_order?: number
+          tax_inclusive?: boolean
+          updated_at?: string
+        }
+        Update: {
+          created_at?: string
+          id?: never
+          max_subtotal?: number | null
+          min_subtotal?: number
+          shipping_cost?: number
+          shipping_option_id?: number
+          sort_order?: number
+          tax_inclusive?: boolean
+          updated_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "shipping_option_tiers_shipping_option_id_fkey"
+            columns: ["shipping_option_id"]
+            isOneToOne: false
+            referencedRelation: "shipping_options"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      shipping_options: {
+        Row: {
+          created_at: string
+          created_by: string | null
+          default_cost: number
+          description: string | null
+          id: number
+          is_active: boolean
+          is_default: boolean
+          name: string
+          pricing_mode: string
+          sort_order: number
+          tax_free: boolean
+          tax_inclusive: boolean
+          updated_at: string
+          updated_by: string | null
+        }
+        ComputedFields: never
+        Insert: {
+          created_at?: string
+          created_by?: string | null
+          default_cost?: number
+          description?: string | null
+          id?: never
+          is_active?: boolean
+          is_default?: boolean
+          name: string
+          pricing_mode?: string
+          sort_order?: number
+          tax_free?: boolean
+          tax_inclusive?: boolean
+          updated_at?: string
+          updated_by?: string | null
+        }
+        Update: {
+          created_at?: string
+          created_by?: string | null
+          default_cost?: number
+          description?: string | null
+          id?: never
+          is_active?: boolean
+          is_default?: boolean
+          name?: string
+          pricing_mode?: string
+          sort_order?: number
+          tax_free?: boolean
+          tax_inclusive?: boolean
+          updated_at?: string
+          updated_by?: string | null
+        }
+        Relationships: []
+      }
       user_roles: {
         Row: {
           created_at: string
@@ -661,6 +758,13 @@ export type Database = {
       [_ in never]: never
     }
     Functions: {
+      get_shipping_option_order_counts: {
+        Args: Record<PropertyKey, never>
+        Returns: {
+          order_count: number
+          shipping_option: string
+        }[]
+      }
       list_account_managers: {
         Args: Record<PropertyKey, never>
         Returns: {
@@ -673,6 +777,10 @@ export type Database = {
       next_order_number: { Args: { p_order_type?: string }; Returns: string }
       set_customer_password_hash: {
         Args: { p_customer_id: number; p_password_hash: string }
+        Returns: undefined
+      }
+      set_default_shipping_option: {
+        Args: { p_option_id: number }
         Returns: undefined
       }
     }

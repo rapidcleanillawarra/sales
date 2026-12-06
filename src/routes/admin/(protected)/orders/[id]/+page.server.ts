@@ -94,6 +94,11 @@ export const load: PageServerLoad = async ({ locals, params, url }) => {
 			: Number.isFinite(savedBuyPrice) && savedBuyPrice > 0
 				? savedBuyPrice.toFixed(2)
 				: '';
+		const savedUnitPrice = Number(line.unit_price ?? 0);
+		const unitPrice =
+			!matchedProduct && (!Number.isFinite(savedUnitPrice) || savedUnitPrice <= 0)
+				? ''
+				: String(savedUnitPrice);
 		return {
 			clientKey: `db-line-${line.id}`,
 			id: line.id,
@@ -106,7 +111,7 @@ export const load: PageServerLoad = async ({ locals, params, url }) => {
 			name: line.name,
 			warehouse: line.warehouse,
 			buy_price: buyPrice,
-			unit_price: String(Number(line.unit_price ?? 0)),
+			unit_price: unitPrice,
 			discount_type: line.discount_type === 'amount' ? 'amount' : 'percent',
 			discount_percent: String(Number(line.discount_percent ?? 0)),
 			discount_amount: String(Number(line.discount_amount ?? 0)),

@@ -168,7 +168,14 @@ function isValidIsoDate(value: string): boolean {
 	return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value;
 }
 
-export function parseAndValidateOrderForm(formData: FormData): OrderValidationResult {
+export function requiresRequestedLinePricing(status: OrderStatus): boolean {
+	return status !== 'For Review' && status !== 'Cancelled';
+}
+
+export function parseAndValidateOrderForm(
+	formData: FormData,
+	options?: { statusOverride?: OrderStatus }
+): OrderValidationResult {
 	const fieldErrors: Record<string, string> = {};
 
 	const customer_id = parseOptionalPositiveInt(readString(formData, 'customer_id'));
@@ -192,9 +199,11 @@ export function parseAndValidateOrderForm(formData: FormData): OrderValidationRe
 		: 'Sales Order';
 
 	const rawStatus = readString(formData, 'status') || 'For Review';
-	const status: OrderStatus = ORDER_STATUS_OPTIONS.includes(rawStatus as OrderStatus)
-		? (rawStatus as OrderStatus)
-		: 'For Review';
+	const status: OrderStatus =
+		options?.statusOverride ??
+		(ORDER_STATUS_OPTIONS.includes(rawStatus as OrderStatus)
+			? (rawStatus as OrderStatus)
+			: 'For Review');
 
 	const doc_template = readString(formData, 'doc_template') || DOCUMENT_TEMPLATE_OPTIONS[0];
 
@@ -702,13 +711,13 @@ export function parseAndValidateOrderForm(formData: FormData): OrderValidationRe
 			fieldErrors.lines = `Order line #${i + 1}: Buy price must be 0 or greater.`;
 			break;
 		}
-		if (!draft.from_catalog) {
+		if (!draft.from_catalog && requiresRequestedLinePricing(status)) {
 			if (!hasPrice || priceNum <= 0) {
-				fieldErrors.lines = `Order line #${i + 1}: List price must be greater than 0 for requested products.`;
+				fieldErrors.lines = `Order line #${i + 1}: List price must be greater than 0 for requested products when status is "${status}".`;
 				break;
 			}
 			if (!hasBuyPrice || buyPriceNum <= 0) {
-				fieldErrors.lines = `Order line #${i + 1}: Buy price must be greater than 0 for requested products.`;
+				fieldErrors.lines = `Order line #${i + 1}: Buy price must be greater than 0 for requested products when status is "${status}".`;
 				break;
 			}
 		}

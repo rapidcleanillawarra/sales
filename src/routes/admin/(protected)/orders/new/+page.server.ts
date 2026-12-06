@@ -64,7 +64,9 @@ export const actions: Actions = {
 			request.formData(),
 			loadActiveShippingOptions(supabase)
 		]);
-		const validated = parseAndValidateOrderForm(formData);
+		const validated = parseAndValidateOrderForm(formData, {
+			statusOverride: 'For Review'
+		});
 
 		if (!validated.ok) {
 			return fail(400, {

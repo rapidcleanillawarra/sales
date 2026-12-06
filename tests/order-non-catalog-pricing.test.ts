@@ -13,7 +13,10 @@ import {
 	loadOrderDraft
 } from '../src/lib/orders/draft-storage.ts';
 import { hydrateImportedLines, parseImportLinesText } from '../src/lib/orders/import-lines.ts';
-import { parseAndValidateOrderForm } from '../src/lib/orders/validation.ts';
+import {
+	parseAndValidateOrderForm,
+	requiresRequestedLinePricing
+} from '../src/lib/orders/validation.ts';
 
 function buildOrderFormData(lines: unknown[], overrides: Record<string, string> = {}): FormData {
 	const fd = new FormData();
@@ -128,90 +131,179 @@ describe('non-catalog ("Will be requested") product pricing', () => {
 			assert.equal(result.values.lines[0].buy_price, '24.55555');
 		});
 
-		it('rejects missing or zero buy_price on requested lines and preserves submitted values', () => {
-			for (const badBuyPrice of ['', '0', '0.00']) {
-				const fd = buildOrderFormData([
-					{
-						sku: 'REQ-002',
-						name: 'Special Order Bucket',
-						qty: '1',
-						buy_price: badBuyPrice,
-						unit_price: '50.00',
-						discount_type: 'percent',
-						discount_percent: '0',
-						discount_amount: '0',
-						coupon_discount: '0',
-						tax_free: false,
-						from_catalog: false
-					}
-				]);
-
-				const result = parseAndValidateOrderForm(fd);
-				assert.equal(result.ok, false);
-				if (result.ok) return;
-
-				assert.match(
-					result.fieldErrors.lines ?? '',
-					/Buy price must be greater than 0 for requested products/
-				);
-				assert.equal(result.values.lines[0].buy_price, badBuyPrice);
-				assert.equal(result.values.lines[0].unit_price, '50.00');
-			}
-		});
-
-		it('rejects missing or zero unit_price on requested lines and preserves submitted values', () => {
-			for (const badUnitPrice of ['', '0', '0.00']) {
-				const fd = buildOrderFormData([
-					{
-						sku: 'REQ-003',
-						name: 'Special Order Pad',
-						qty: '2',
-						buy_price: '12.50',
-						unit_price: badUnitPrice,
-						discount_type: 'percent',
-						discount_percent: '0',
-						discount_amount: '0',
-						coupon_discount: '0',
-						tax_free: false,
-						from_catalog: false
-					}
-				]);
-
-				const result = parseAndValidateOrderForm(fd);
-				assert.equal(result.ok, false);
-				if (result.ok) return;
-
-				assert.match(
-					result.fieldErrors.lines ?? '',
-					/List price must be greater than 0 for requested products/
-				);
-				assert.equal(result.values.lines[0].buy_price, '12.50');
-				assert.equal(result.values.lines[0].unit_price, badUnitPrice);
-			}
-		});
-
-		it('rejects negative buy_price', () => {
-			const fd = buildOrderFormData([
+		it('allows blank or zero buy_price and unit_price on requested lines when status is For Review, Cancelled, or overridden to For Review', () => {
+			for (const statusCase of [
+				{ label: 'omitted (defaults to For Review)', overrides: {} as Record<string, string>, options: undefined },
+				{ label: 'explicit For Review', overrides: { status: 'For Review' }, options: undefined },
+				{ label: 'Cancelled', overrides: { status: 'Cancelled' }, options: undefined },
 				{
-					sku: 'REQ-004',
-					name: 'Special Order Hose',
-					qty: '1',
-					buy_price: '-5.00',
-					unit_price: '25.00',
-					discount_type: 'percent',
-					discount_percent: '0',
-					discount_amount: '0',
-					coupon_discount: '0',
-					tax_free: false,
-					from_catalog: false
+					label: 'statusOverride For Review',
+					overrides: { status: 'Approved' },
+					options: { statusOverride: 'For Review' as const }
 				}
-			]);
+			]) {
+				for (const [badPrice, badBuy] of [
+					['', ''],
+					['0', '0'],
+					['0.00', '0.00'],
+					['', '10.00'],
+					['25.00', '']
+				]) {
+					const fd = buildOrderFormData(
+						[
+							{
+								sku: 'REQ-OPT',
+								name: 'Requested Optional Price Item',
+								qty: '2',
+								buy_price: badBuy,
+								unit_price: badPrice,
+								discount_type: 'percent',
+								discount_percent: '0',
+								discount_amount: '0',
+								coupon_discount: '0',
+								tax_free: false,
+								from_catalog: false
+							}
+						],
+						statusCase.overrides
+					);
 
-			const result = parseAndValidateOrderForm(fd);
-			assert.equal(result.ok, false);
-			if (result.ok) return;
+					const result = parseAndValidateOrderForm(fd, statusCase.options);
+					assert.equal(
+						result.ok,
+						true,
+						`Expected ${statusCase.label} with unit_price="${badPrice}", buy_price="${badBuy}" to pass`
+					);
+					if (!result.ok) return;
 
-			assert.match(result.fieldErrors.lines ?? '', /Buy price must be 0 or greater/);
+					assert.equal(result.data.lines[0].unit_price, badPrice ? Number(badPrice) : 0);
+					assert.equal(result.data.lines[0].buy_price, badBuy ? Number(badBuy) : 0);
+				}
+			}
+		});
+
+		it('rejects missing or zero buy_price on requested lines when status moves out of For Review and preserves submitted values', () => {
+			for (const status of ORDER_STATUS_OPTIONS.filter((s) => requiresRequestedLinePricing(s))) {
+				for (const badBuyPrice of ['', '0', '0.00']) {
+					const fd = buildOrderFormData(
+						[
+							{
+								sku: 'REQ-002',
+								name: 'Special Order Bucket',
+								qty: '1',
+								buy_price: badBuyPrice,
+								unit_price: '50.00',
+								discount_type: 'percent',
+								discount_percent: '0',
+								discount_amount: '0',
+								coupon_discount: '0',
+								tax_free: false,
+								from_catalog: false
+							}
+						],
+						{ status }
+					);
+
+					const result = parseAndValidateOrderForm(fd);
+					assert.equal(result.ok, false);
+					if (result.ok) return;
+
+					assert.match(
+						result.fieldErrors.lines ?? '',
+						/Buy price must be greater than 0 for requested products/
+					);
+					assert.equal(result.values.lines[0].buy_price, badBuyPrice);
+					assert.equal(result.values.lines[0].unit_price, '50.00');
+				}
+			}
+		});
+
+		it('rejects missing or zero unit_price on requested lines when status moves out of For Review and preserves submitted values', () => {
+			for (const status of ORDER_STATUS_OPTIONS.filter((s) => requiresRequestedLinePricing(s))) {
+				for (const badUnitPrice of ['', '0', '0.00']) {
+					const fd = buildOrderFormData(
+						[
+							{
+								sku: 'REQ-003',
+								name: 'Special Order Pad',
+								qty: '2',
+								buy_price: '12.50',
+								unit_price: badUnitPrice,
+								discount_type: 'percent',
+								discount_percent: '0',
+								discount_amount: '0',
+								coupon_discount: '0',
+								tax_free: false,
+								from_catalog: false
+							}
+						],
+						{ status }
+					);
+
+					const result = parseAndValidateOrderForm(fd);
+					assert.equal(result.ok, false);
+					if (result.ok) return;
+
+					assert.match(
+						result.fieldErrors.lines ?? '',
+						/List price must be greater than 0 for requested products/
+					);
+					assert.equal(result.values.lines[0].buy_price, '12.50');
+					assert.equal(result.values.lines[0].unit_price, badUnitPrice);
+				}
+			}
+		});
+
+		it('rejects negative buy_price and unit_price even when status is For Review', () => {
+			const fdNegBuy = buildOrderFormData(
+				[
+					{
+						sku: 'REQ-004',
+						name: 'Special Order Hose',
+						qty: '1',
+						buy_price: '-5.00',
+						unit_price: '25.00',
+						discount_type: 'percent',
+						discount_percent: '0',
+						discount_amount: '0',
+						coupon_discount: '0',
+						tax_free: false,
+						from_catalog: false
+					}
+				],
+				{ status: 'For Review' }
+			);
+
+			const resNegBuy = parseAndValidateOrderForm(fdNegBuy);
+			assert.equal(resNegBuy.ok, false);
+			if (!resNegBuy.ok) {
+				assert.match(resNegBuy.fieldErrors.lines ?? '', /Buy price must be 0 or greater/);
+			}
+
+			const fdNegList = buildOrderFormData(
+				[
+					{
+						sku: 'REQ-005',
+						name: 'Special Order Nozzle',
+						qty: '1',
+						buy_price: '5.00',
+						unit_price: '-1.00',
+						discount_type: 'percent',
+						discount_percent: '0',
+						discount_amount: '0',
+						coupon_discount: '0',
+						tax_free: false,
+						from_catalog: false
+					}
+				],
+				{ status: 'For Review' }
+			);
+
+			const resNegList = parseAndValidateOrderForm(fdNegList);
+			assert.equal(resNegList.ok, false);
+			if (!resNegList.ok) {
+				assert.match(resNegList.fieldErrors.lines ?? '', /Price must be 0 or greater/);
+			}
 		});
 
 		it('still allows catalog lines with zero or blank buy_price and discounts', () => {

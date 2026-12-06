@@ -86,7 +86,9 @@
 		</div>
 	{:else if data.created}
 		<div class="rounded-lg border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-800" role="status">
-			{data.orderType} created successfully.
+			{data.status === 'For Review'
+				? `${data.orderType} submitted for review.`
+				: `${data.orderType} created successfully.`}
 		</div>
 	{/if}
 

@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict';
 import { afterEach, describe, it } from 'node:test';
 import { calculateLineGrossProfit } from '../src/lib/orders/calculations.ts';
-import { createEmptyOrderFormValues, createEmptyOrderLine } from '../src/lib/orders/constants.ts';
+import {
+	ORDER_STATUS_OPTIONS,
+	createEmptyOrderFormValues,
+	createEmptyOrderLine
+} from '../src/lib/orders/constants.ts';
 import {
 	ORDER_DRAFT_STORAGE_VERSION,
 	hasOrderDraftContent,
@@ -351,6 +355,58 @@ describe('non-catalog ("Will be requested") product pricing', () => {
 			assert.equal(hydrated.lines[2].from_catalog, false);
 			assert.equal(hydrated.lines[2].unit_price, '');
 			assert.equal(hydrated.lines[2].buy_price, '');
+		});
+	});
+
+	describe('order submission status defaults', () => {
+		it('includes "For Review" in ORDER_STATUS_OPTIONS and defaults new orders to "For Review"', () => {
+			assert.equal(ORDER_STATUS_OPTIONS.includes('For Review'), true);
+			assert.equal(createEmptyOrderFormValues('North').status, 'For Review');
+
+			const omittedStatusFd = buildOrderFormData([
+				{
+					sku: 'CAT-010',
+					name: 'Catalog Cleaner',
+					qty: '1',
+					buy_price: '10.00',
+					unit_price: '25.00',
+					discount_type: 'percent',
+					discount_percent: '0',
+					discount_amount: '0',
+					coupon_discount: '0',
+					tax_free: false,
+					from_catalog: true
+				}
+			]);
+			const omittedResult = parseAndValidateOrderForm(omittedStatusFd);
+			assert.equal(omittedResult.ok, true);
+			if (omittedResult.ok) {
+				assert.equal(omittedResult.data.status, 'For Review');
+			}
+
+			const explicitStatusFd = buildOrderFormData(
+				[
+					{
+						sku: 'CAT-010',
+						name: 'Catalog Cleaner',
+						qty: '1',
+						buy_price: '10.00',
+						unit_price: '25.00',
+						discount_type: 'percent',
+						discount_percent: '0',
+						discount_amount: '0',
+						coupon_discount: '0',
+						tax_free: false,
+						from_catalog: true
+					}
+				],
+				{ status: 'For Review' }
+			);
+			const explicitResult = parseAndValidateOrderForm(explicitStatusFd);
+			assert.equal(explicitResult.ok, true);
+			if (explicitResult.ok) {
+				assert.equal(explicitResult.data.status, 'For Review');
+			}
 		});
 	});
 });

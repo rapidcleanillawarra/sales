@@ -81,7 +81,7 @@
 	let newCustomerIsActive = $state(true);
 	let salesChannel = $state('Control Panel');
 	let orderType = $state<OrderType>('Sales Order');
-	let orderStatus = $state<OrderStatus>('New');
+	let orderStatus = $state<OrderStatus>('For Review');
 	let docTemplate = $state('Default');
 
 	let billingFirstName = $state('');
@@ -641,13 +641,7 @@
 	);
 
 	const submitLabel = $derived(
-		submitting
-			? mode === 'create'
-				? `Saving ${orderType}...`
-				: `Updating ${orderType}...`
-			: mode === 'create'
-				? `Save ${orderType}`
-				: `Update ${orderType}`
+		submitting ? 'Submitting for Review...' : 'Submit for Review'
 	);
 </script>
 
@@ -886,7 +880,7 @@
 		<button
 			type="submit"
 			disabled={submitting || (creatingNewCustomer && newCustomerUsernameTaken)}
-			class="inline-flex min-h-11 items-center justify-center rounded-lg bg-slate-900 px-6 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-slate-800 disabled:opacity-60"
+			class="inline-flex min-h-11 items-center justify-center rounded-lg bg-green-700 px-6 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-green-800 disabled:opacity-60"
 		>
 			{submitLabel}
 		</button>

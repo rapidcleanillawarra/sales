@@ -123,7 +123,7 @@ export const load: PageServerLoad = async ({ locals, params, url }) => {
 
 	const orderStatus: OrderStatus = ORDER_STATUS_OPTIONS.includes(order.status as OrderStatus)
 		? (order.status as OrderStatus)
-		: 'New';
+		: 'For Review';
 
 	const normalizedOrderOption = normalizeShippingOption(
 		order.shipping_option,

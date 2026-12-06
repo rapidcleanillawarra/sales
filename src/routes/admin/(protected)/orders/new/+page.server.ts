@@ -126,11 +126,16 @@ export const actions: Actions = {
 			}
 		);
 
-		const result = await createOrderWithLines(supabase, user.id, validated.data, {
-			shippingOption: matchedOption.name,
-			shippingCost: resolvedRate.cost,
-			taxFreeShipping: resolvedRate.taxFree
-		});
+		const result = await createOrderWithLines(
+			supabase,
+			user.id,
+			{ ...validated.data, status: 'For Review' },
+			{
+				shippingOption: matchedOption.name,
+				shippingCost: resolvedRate.cost,
+				taxFreeShipping: resolvedRate.taxFree
+			}
+		);
 
 		if (!result.ok) {
 			await cleanupUploadedOrderLineImages(supabase, uploadedPaths);

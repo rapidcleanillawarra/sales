@@ -191,10 +191,10 @@ export function parseAndValidateOrderForm(formData: FormData): OrderValidationRe
 		? (rawOrderType as OrderType)
 		: 'Sales Order';
 
-	const rawStatus = readString(formData, 'status') || 'New';
+	const rawStatus = readString(formData, 'status') || 'For Review';
 	const status: OrderStatus = ORDER_STATUS_OPTIONS.includes(rawStatus as OrderStatus)
 		? (rawStatus as OrderStatus)
-		: 'New';
+		: 'For Review';
 
 	const doc_template = readString(formData, 'doc_template') || DOCUMENT_TEMPLATE_OPTIONS[0];
 

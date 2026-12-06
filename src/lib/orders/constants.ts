@@ -40,6 +40,7 @@ export const SALES_CHANNEL_OPTIONS = [
 export const ORDER_TYPE_OPTIONS = ['Sales Order', 'Quote'] as const;
 
 export const ORDER_STATUS_OPTIONS = [
+	'For Review',
 	'New',
 	'Pending',
 	'Approved',
@@ -286,7 +287,7 @@ export function createEmptyOrderFormValues(
 		new_customer_is_active: true,
 		sales_channel: SALES_CHANNEL_OPTIONS[0],
 		order_type: 'Sales Order',
-		status: 'New',
+		status: 'For Review',
 		doc_template: DOCUMENT_TEMPLATE_OPTIONS[0],
 		billing_first_name: '',
 		billing_last_name: '',

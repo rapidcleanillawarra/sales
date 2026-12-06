@@ -100,6 +100,7 @@
 			case 'Pick':
 			case 'Pack':
 				return 'bg-indigo-50 text-indigo-700 ring-indigo-600/20';
+			case 'For Review':
 			case 'Pending':
 				return 'bg-amber-50 text-amber-800 ring-amber-600/20';
 			default:

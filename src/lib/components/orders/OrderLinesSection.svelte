@@ -897,6 +897,29 @@
 		inlineSearching = false;
 	}
 
+	function handleRequestInlineProduct() {
+		if (!inlineTarget) return;
+		const targetKey = inlineTarget.clientKey;
+		lines = lines.map((item) => {
+			if (item.clientKey !== targetKey) return item;
+			return {
+				...item,
+				...(item.from_catalog
+					? {
+							buy_price: '',
+							unit_price: '',
+							image_url: null
+						}
+					: {}),
+				from_catalog: false,
+				discount_type: 'percent',
+				discount_percent: '0.00',
+				discount_amount: '0.00'
+			};
+		});
+		closeInlineDropdown();
+	}
+
 	function positionInlineDropdown() {
 		if (!inlineAnchorEl || typeof window === 'undefined') return;
 		const rect = inlineAnchorEl.getBoundingClientRect();
@@ -3299,9 +3322,38 @@
 								<span>Searching products...</span>
 							</div>
 						{:else if searchResults.length === 0}
-							<div class="px-4 py-3 text-xs text-slate-500">
-								No matching active products found. Press <span class="font-semibold">Add Line</span> to add a manual item.
+							<div class="border-b border-slate-100 px-3.5 py-2 text-xs text-slate-500">
+								No matching active products found.
 							</div>
+							<button
+								type="button"
+								role="option"
+								aria-selected="false"
+								onclick={handleQuickAdd}
+								class="flex w-full items-center gap-3 px-3.5 py-2.5 text-left transition-colors hover:bg-blue-50/70 focus:bg-blue-50/70 focus:outline-none"
+							>
+								<span
+									class="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-blue-100 text-blue-700"
+									aria-hidden="true"
+								>
+									<svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+										<path stroke-linecap="round" stroke-linejoin="round" d="M12 5v14M5 12h14" />
+									</svg>
+								</span>
+								<span class="min-w-0 flex-1">
+									<span class="block text-sm font-semibold text-blue-900">
+										Request/Add this product
+									</span>
+									<span class="block truncate text-xs text-slate-500">
+										{quickAddQuery.trim()
+											? `Add "${quickAddQuery.trim()}" as a requested product line`
+											: 'Add a new manual / requested product line'}
+									</span>
+								</span>
+								<span class="inline-flex shrink-0 items-center rounded-md bg-blue-100 px-2 py-0.5 text-[11px] font-semibold text-blue-800 ring-1 ring-blue-600/20 ring-inset">
+									Will be requested
+								</span>
+							</button>
 						{:else}
 							{#if searching}
 								<div
@@ -3486,9 +3538,37 @@
 					<span>Searching products...</span>
 				</div>
 			{:else if inlineResults.length === 0}
-				<div class="px-4 py-3 text-xs text-slate-500">
-					No matching active products found. Keep typing to use a custom value.
+				<div class="border-b border-slate-100 px-3.5 py-2 text-xs text-slate-500">
+					No matching active products found.
 				</div>
+				<button
+					type="button"
+					role="option"
+					aria-selected="false"
+					onmousedown={(e) => e.preventDefault()}
+					onclick={handleRequestInlineProduct}
+					class="flex w-full items-center gap-3 px-3.5 py-2.5 text-left transition-colors hover:bg-blue-50/70 focus:bg-blue-50/70 focus:outline-none"
+				>
+					<span
+						class="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-blue-100 text-blue-700"
+						aria-hidden="true"
+					>
+						<svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+							<path stroke-linecap="round" stroke-linejoin="round" d="M12 5v14M5 12h14" />
+						</svg>
+					</span>
+					<span class="min-w-0 flex-1">
+						<span class="block text-xs font-semibold text-blue-900">
+							Request/Add this product
+						</span>
+						<span class="block truncate text-[11px] text-slate-500">
+							Use current entry as a requested product
+						</span>
+					</span>
+					<span class="inline-flex shrink-0 items-center rounded-md bg-blue-100 px-1.5 py-0.5 text-[10px] font-semibold text-blue-800 ring-1 ring-blue-600/20 ring-inset">
+						Will be requested
+					</span>
+				</button>
 			{:else}
 				{#if inlineSearching}
 					<div

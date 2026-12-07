@@ -233,20 +233,17 @@ describe('Maropost customer groups and AddItem payload builder', () => {
 		);
 	});
 
-	it('builds AddItem payload with taxable RRP, markup multipliers, PriceGroups, and optional Images', () => {
-		const taxablePayload = buildMaropostAddItemPayload(
-			{
-				sku: ' REQ-101 ',
-				name: ' Heavy Duty Degreaser ',
-				brand: ' RapidClean ',
-				supplier_id: ' 3MAustralia ',
-				buy_price: 12.5,
-				unit_price: 25,
-				tax_free: false,
-				image_url: 'https://example.supabase.co/storage/v1/object/public/test.jpg'
-			},
-			['1', '2', '7']
-		);
+	it('builds AddItem payload with taxable RRP, markup multipliers, PriceGroups 1 and 2 only, and optional Images', () => {
+		const taxablePayload = buildMaropostAddItemPayload({
+			sku: ' REQ-101 ',
+			name: ' Heavy Duty Degreaser ',
+			brand: ' RapidClean ',
+			supplier_id: ' 3MAustralia ',
+			buy_price: 12.5,
+			unit_price: 25,
+			tax_free: false,
+			image_url: 'https://example.supabase.co/storage/v1/object/public/test.jpg'
+		});
 
 		assert.deepEqual(taxablePayload, {
 			SKU: 'REQ-101',
@@ -262,8 +259,7 @@ describe('Maropost customer groups and AddItem payload builder', () => {
 			PriceGroups: {
 				PriceGroup: [
 					{ Group: '1', Price: 25 },
-					{ Group: '2', Price: 25 },
-					{ Group: '7', Price: 25 }
+					{ Group: '2', Price: 25 }
 				]
 			},
 			TaxInclusive: false,
@@ -280,44 +276,38 @@ describe('Maropost customer groups and AddItem payload builder', () => {
 			}
 		});
 
-		const taxFreeFallbackPayload = buildMaropostAddItemPayload(
-			{
-				sku: 'REQ-102',
-				name: 'Tax Free Item',
-				brand: '3M',
-				supplier_id: '0',
-				buy_price: 10,
-				unit_price: 15,
-				tax_free: true,
-				image_url: null
-			},
-			[]
-		);
+		const taxFreePayload = buildMaropostAddItemPayload({
+			sku: 'REQ-102',
+			name: 'Tax Free Item',
+			brand: '3M',
+			supplier_id: '0',
+			buy_price: 10,
+			unit_price: 15,
+			tax_free: true,
+			image_url: null
+		});
 
-		assert.equal(taxFreeFallbackPayload.RRP, 15);
-		assert.equal(taxFreeFallbackPayload.TaxFreeItem, true);
-		assert.equal(taxFreeFallbackPayload.PrimarySupplier, '0');
-		assert.deepEqual(taxFreeFallbackPayload.PriceGroups.PriceGroup, [
+		assert.equal(taxFreePayload.RRP, 15);
+		assert.equal(taxFreePayload.TaxFreeItem, true);
+		assert.equal(taxFreePayload.PrimarySupplier, '0');
+		assert.deepEqual(taxFreePayload.PriceGroups.PriceGroup, [
 			{ Group: '1', Price: 15 },
 			{ Group: '2', Price: 15 }
 		]);
-		assert.equal('Images' in taxFreeFallbackPayload, false);
+		assert.equal('Images' in taxFreePayload, false);
 	});
 
 	it('builds maropost_created_products log record from AddItem payload and response', () => {
-		const addItemPayload = buildMaropostAddItemPayload(
-			{
-				sku: 'REQ-LOG-1',
-				name: 'Logged Mop Head',
-				brand: 'RapidClean',
-				supplier_id: '3MAustralia',
-				buy_price: 10.5,
-				unit_price: 21,
-				tax_free: false,
-				image_url: 'https://example.supabase.co/storage/v1/object/public/mop.png'
-			},
-			['1', '2']
-		);
+		const addItemPayload = buildMaropostAddItemPayload({
+			sku: 'REQ-LOG-1',
+			name: 'Logged Mop Head',
+			brand: 'RapidClean',
+			supplier_id: '3MAustralia',
+			buy_price: 10.5,
+			unit_price: 21,
+			tax_free: false,
+			image_url: 'https://example.supabase.co/storage/v1/object/public/mop.png'
+		});
 
 		const logRecord = buildMaropostCreatedProductLogRecord({
 			orderId: 12,

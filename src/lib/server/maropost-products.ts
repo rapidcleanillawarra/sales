@@ -291,20 +291,16 @@ export async function createMaropostProduct(params: {
 		};
 	}
 
-	const customerGroupIds = await fetchMaropostCustomerGroupIds({ fetch: params.fetch });
-	const addItemPayload = buildMaropostAddItemPayload(
-		{
-			sku,
-			name,
-			brand,
-			supplier_id,
-			buy_price,
-			unit_price,
-			tax_free,
-			image_url: normalizedImageUrl
-		},
-		customerGroupIds
-	);
+	const addItemPayload = buildMaropostAddItemPayload({
+		sku,
+		name,
+		brand,
+		supplier_id,
+		buy_price,
+		unit_price,
+		tax_free,
+		image_url: normalizedImageUrl
+	});
 
 	const maropostResponse = await addMaropostItem(addItemPayload, { fetch: params.fetch });
 	const warnings = maropostResponse.Warnings ?? [];

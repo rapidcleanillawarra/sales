@@ -500,16 +500,14 @@ export function normalizeMaropostHttpImageUrl(rawUrl: string | null | undefined)
 	return trimmed;
 }
 
-export function buildMaropostAddItemPayload(
-	input: CreateMaropostProductFields,
-	customerGroupIds: readonly string[]
-) {
+export const MAROPOST_CREATE_PRICE_GROUP_IDS = ['1', '2'] as const;
+
+export function buildMaropostAddItemPayload(input: CreateMaropostProductFields) {
 	const listPrice = roundDecimal(input.unit_price, 2);
 	const buyPrice = roundDecimal(input.buy_price, 4);
 	const rrp = roundDecimal(input.tax_free ? listPrice : listPrice * 1.1, 2);
 	const markupMultiplier = buyPrice > 0 ? roundDecimal(listPrice / buyPrice, 4) : 1;
-	const groupIds = customerGroupIds.length > 0 ? customerGroupIds : ['1', '2'];
-	const priceGroups = groupIds.map((groupId) => ({
+	const priceGroups = MAROPOST_CREATE_PRICE_GROUP_IDS.map((groupId) => ({
 		Group: groupId,
 		Price: listPrice
 	}));

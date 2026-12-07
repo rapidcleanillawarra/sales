@@ -656,7 +656,8 @@
 					discount_amount: '0.00',
 					tax_free: Boolean(created.tax_free),
 					image_url: resolvedImageUrl,
-					from_catalog: true
+					from_catalog: true,
+					ignore_backorder: false
 				};
 			});
 
@@ -936,7 +937,8 @@
 					tax_free: populated.tax_free,
 					image_url: populated.image_url,
 					qty: '1',
-					from_catalog: true
+					from_catalog: true,
+					ignore_backorder: false
 				}
 			];
 		} else {
@@ -1001,6 +1003,7 @@
 						}
 					: {}),
 				from_catalog: false,
+				ignore_backorder: false,
 				discount_type: 'percent',
 				discount_percent: '0.00',
 				discount_amount: '0.00'
@@ -1095,7 +1098,8 @@
 				unit_price: baseline.unit_price,
 				tax_free: baseline.tax_free,
 				image_url: baseline.image_url,
-				from_catalog: true
+				from_catalog: true,
+				ignore_backorder: false
 			};
 		});
 		setMobileLineEdit(clientKey, false);
@@ -1846,7 +1850,8 @@
 						{@const isRequested = isRequestedProductLine(line)}
 						{@const lineStock = !markedForRemoval ? getLineProductStock(line) : null}
 						{@const lineStockLoading = !markedForRemoval && isLineStockLoading(line)}
-						{@const isBackorder = !markedForRemoval && isLineBackordered(line.qty, lineStock)}
+						{@const isBackorderDetected = !markedForRemoval && isLineBackordered(line.qty, lineStock)}
+						{@const isBackorder = isBackorderDetected && !line.ignore_backorder}
 						{@const maropostConflict = !markedForRemoval ? getMaropostSkuConflict(line) : null}
 						{@const maropostConflictMessage = maropostConflict
 							? formatMaropostSkuConflictMessage(maropostConflict)
@@ -2094,16 +2099,27 @@
 							</td>
 
 							<td class="px-2 py-3 text-center">
-								{#if isBackorder}
+								{#if isBackorderDetected}
 									<div class="mb-1 flex justify-center">
-										<span
-											title={lineStock
-												? formatProductStockTooltip(lineStock)
-												: 'Ordered quantity exceeds available stock'}
-											class="inline-flex items-center rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-semibold tracking-wide text-amber-800 ring-1 ring-amber-600/25 ring-inset"
+										<label
+											title={isBackorder
+												? `${lineStock ? formatProductStockTooltip(lineStock) : 'Ordered quantity exceeds available stock'} — Untick if stock is actually available`
+												: 'Maropost stock shortage ignored — full quantity will be sent to Maropost'}
+											class="inline-flex cursor-pointer items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold tracking-wide ring-1 ring-inset select-none transition-colors {isBackorder
+												? 'bg-amber-100 text-amber-800 ring-amber-600/25 hover:bg-amber-200/70'
+												: 'bg-slate-100 text-slate-500 ring-slate-300/80 hover:bg-slate-200/70'}"
 										>
-											Backorder
-										</span>
+											<input
+												type="checkbox"
+												checked={isBackorder}
+												onchange={(e) => {
+													line.ignore_backorder = !e.currentTarget.checked;
+												}}
+												aria-label={`Treat ${line.sku || 'item'} as backorder`}
+												class="h-3 w-3 rounded border-amber-400 accent-amber-600"
+											/>
+											<span>Backorder</span>
+										</label>
 									</div>
 								{/if}
 								<div
@@ -2482,7 +2498,9 @@
 				{@const isRequested = isRequestedProductLine(line)}
 				{@const mobileLineStock = !markedForRemoval ? getLineProductStock(line) : null}
 				{@const mobileLineStockLoading = !markedForRemoval && isLineStockLoading(line)}
-				{@const mobileIsBackorder = !markedForRemoval && isLineBackordered(line.qty, mobileLineStock)}
+				{@const mobileIsBackorderDetected =
+					!markedForRemoval && isLineBackordered(line.qty, mobileLineStock)}
+				{@const mobileIsBackorder = mobileIsBackorderDetected && !line.ignore_backorder}
 				{@const mobileMaropostConflict = !markedForRemoval ? getMaropostSkuConflict(line) : null}
 				{@const mobileMaropostConflictMessage = mobileMaropostConflict
 					? formatMaropostSkuConflictMessage(mobileMaropostConflict)
@@ -3297,15 +3315,26 @@
 							<div>
 								<div class="flex items-center justify-between gap-1">
 									<span class="block text-[11px] font-semibold text-slate-600">Qty</span>
-									{#if mobileIsBackorder}
-										<span
-											title={mobileLineStock
-												? formatProductStockTooltip(mobileLineStock)
-												: 'Ordered quantity exceeds available stock'}
-											class="inline-flex items-center rounded-full bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800 ring-1 ring-amber-600/25 ring-inset"
+									{#if mobileIsBackorderDetected}
+										<label
+											title={mobileIsBackorder
+												? `${mobileLineStock ? formatProductStockTooltip(mobileLineStock) : 'Ordered quantity exceeds available stock'} — Untick if stock is actually available`
+												: 'Maropost stock shortage ignored — full quantity will be sent to Maropost'}
+											class="inline-flex cursor-pointer items-center gap-1 rounded-full px-1.5 py-0.5 text-[10px] font-semibold ring-1 ring-inset select-none transition-colors {mobileIsBackorder
+												? 'bg-amber-100 text-amber-800 ring-amber-600/25 hover:bg-amber-200/70'
+												: 'bg-slate-100 text-slate-500 ring-slate-300/80 hover:bg-slate-200/70'}"
 										>
-											Backorder
-										</span>
+											<input
+												type="checkbox"
+												checked={mobileIsBackorder}
+												onchange={(e) => {
+													line.ignore_backorder = !e.currentTarget.checked;
+												}}
+												aria-label={`Treat ${line.sku || 'item'} as backorder`}
+												class="h-3 w-3 rounded border-amber-400 accent-amber-600"
+											/>
+											<span>Backorder</span>
+										</label>
 									{/if}
 								</div>
 								<div

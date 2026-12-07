@@ -135,6 +135,7 @@ export interface OrderLineDraft {
 	line_note: string;
 	image_url: string | null;
 	from_catalog: boolean;
+	ignore_backorder?: boolean;
 }
 
 export interface ProductSearchOption {
@@ -286,7 +287,8 @@ export function createEmptyOrderLine(clientKey?: string): OrderLineDraft {
 		tax_free: false,
 		line_note: '',
 		image_url: null,
-		from_catalog: false
+		from_catalog: false,
+		ignore_backorder: false
 	};
 }
 

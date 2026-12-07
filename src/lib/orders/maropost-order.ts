@@ -1,5 +1,5 @@
 import { countryNameToIso2 } from '#lib/customers/constants.ts';
-import { calculateLineMetrics, roundTo } from './calculations.ts';
+import { calculateLineMetrics, calculateOrderTotals, roundTo } from './calculations.ts';
 import type { ProductStockInfo } from './product-stock.ts';
 
 export interface SplitSourceOrderLine {
@@ -21,6 +21,7 @@ export interface SplitSourceOrderLine {
 	tax_free: boolean;
 	line_note: string | null;
 	image_url: string | null;
+	ignore_backorder?: boolean;
 }
 
 export interface SplitLineAllocation {
@@ -28,6 +29,8 @@ export interface SplitLineAllocation {
 	orderedQty: number;
 	availableQty: number | null;
 	isVirtual: boolean;
+	stockShortageDetected: boolean;
+	ignoreBackorder: boolean;
 	fulfillQty: number;
 	backorderQty: number;
 	fulfillLine: SplitSourceOrderLine | null;
@@ -44,6 +47,16 @@ export interface OrderStockSplitPlan {
 	totalOrderedQty: number;
 	totalFulfillQty: number;
 	totalBackorderQty: number;
+}
+
+export interface MaropostOrderSplitPricingConfig {
+	taxInclusive: boolean;
+	taxRate: number;
+	shippingCost: number;
+	shippingDiscountAmount: number;
+	taxFreeShipping: boolean;
+	surchargePercent: number;
+	amountPaid: number;
 }
 
 export interface MaropostOrderSplitPreview {
@@ -63,6 +76,8 @@ export interface MaropostOrderSplitPreview {
 	totalOrderedQty: number;
 	totalFulfillQty: number;
 	totalBackorderQty: number;
+	pricingConfig: MaropostOrderSplitPricingConfig;
+	stockBySku: Record<string, ProductStockInfo>;
 }
 
 const SUBMITTABLE_ORDER_STATUSES = new Set([
@@ -157,9 +172,11 @@ export function computeOrderStockSplit(
 		const stock = stockBySku[line.sku.trim().toLowerCase()] ?? null;
 		const isVirtual = Boolean(stock?.isVirtual);
 		const availableQty = stock ? stock.availableQty : null;
+		const stockShortageDetected = !isVirtual && (stock === null || orderedQty > stock.availableQty);
+		const ignoreBackorder = Boolean(line.ignore_backorder);
 
 		let fulfillQty = 0;
-		if (isVirtual) {
+		if (isVirtual || ignoreBackorder) {
 			fulfillQty = orderedQty;
 		} else if (stock) {
 			fulfillQty = Math.max(0, Math.min(orderedQty, stock.availableQty));
@@ -235,6 +252,8 @@ export function computeOrderStockSplit(
 			orderedQty,
 			availableQty,
 			isVirtual,
+			stockShortageDetected,
+			ignoreBackorder,
 			fulfillQty,
 			backorderQty,
 			fulfillLine,
@@ -257,6 +276,44 @@ export function computeOrderStockSplit(
 		totalOrderedQty,
 		totalFulfillQty,
 		totalBackorderQty
+	};
+}
+
+export function recomputeMaropostSplitPreview(
+	preview: MaropostOrderSplitPreview,
+	ignoreBackorderLineIds: Iterable<number>
+): MaropostOrderSplitPreview {
+	const ignoreSet = new Set(ignoreBackorderLineIds);
+	const updatedLines = preview.allocations.map((alloc) => ({
+		...alloc.line,
+		ignore_backorder: ignoreSet.has(alloc.line.id)
+	}));
+
+	const split = computeOrderStockSplit(updatedLines, preview.stockBySku);
+	const fulfillTotals = calculateOrderTotals(split.fulfillLines, preview.pricingConfig);
+	const backorderTotals = calculateOrderTotals(split.backorderLines, {
+		taxInclusive: preview.pricingConfig.taxInclusive,
+		taxRate: preview.pricingConfig.taxRate,
+		shippingCost: 0,
+		shippingDiscountAmount: 0,
+		taxFreeShipping: true,
+		surchargePercent: preview.pricingConfig.surchargePercent,
+		amountPaid: 0
+	});
+
+	return {
+		...preview,
+		mode: split.mode,
+		hasZeroInStock: split.fulfillLines.length === 0,
+		allocations: split.allocations,
+		fulfillProductSubtotal: roundTo(fulfillTotals.productSubtotal, 2),
+		fulfillShippingCost: roundTo(fulfillTotals.shippingSubtotal, 2),
+		fulfillGrandTotal: roundTo(fulfillTotals.grandTotal, 2),
+		backorderProductSubtotal: roundTo(backorderTotals.productSubtotal, 2),
+		backorderGrandTotal: roundTo(backorderTotals.grandTotal, 2),
+		totalOrderedQty: split.totalOrderedQty,
+		totalFulfillQty: split.totalFulfillQty,
+		totalBackorderQty: split.totalBackorderQty
 	};
 }
 

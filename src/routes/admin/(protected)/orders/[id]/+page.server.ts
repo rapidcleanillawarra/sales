@@ -175,7 +175,8 @@ export const load: PageServerLoad = async ({ locals, params, url }) => {
 			tax_free: line.tax_free,
 			line_note: line.line_note ?? '',
 			image_url: line.image_url ?? matchedProduct?.image_url ?? null,
-			from_catalog: Boolean(matchedProduct)
+			from_catalog: Boolean(matchedProduct),
+			ignore_backorder: Boolean(line.ignore_backorder)
 		};
 	});
 

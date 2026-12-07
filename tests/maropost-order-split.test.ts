@@ -6,7 +6,9 @@ import {
 	canSubmitOrderToMaropost,
 	computeOrderStockSplit,
 	isMaropostCustomerNotFoundMessage,
+	recomputeMaropostSplitPreview,
 	shouldCreateMaropostOrderOnSave,
+	type MaropostOrderSplitPreview,
 	type SplitSourceOrderLine
 } from '../src/lib/orders/maropost-order.ts';
 import type { ProductStockInfo } from '../src/lib/orders/product-stock.ts';
@@ -206,6 +208,69 @@ describe('computeOrderStockSplit', () => {
 		assert.equal(split.fulfillLines.length, 0);
 		assert.equal(split.backorderLines.length, 1);
 		assert.equal(split.totalBackorderQty, 2);
+		assert.equal(split.allocations[0].stockShortageDetected, true);
+		assert.equal(split.allocations[0].ignoreBackorder, false);
+	});
+
+	it('respects ignore_backorder overrides and toggles modes cleanly in recomputeMaropostSplitPreview', () => {
+		const lines = [
+			makeLine({ id: 101, sku: 'AGAR', qty: 3, unit_price: 20, line_total: 60, ignore_backorder: true }),
+			makeLine({ id: 102, sku: 'BLEACH', qty: 5, unit_price: 10, line_total: 50, ignore_backorder: false })
+		];
+		const stock = {
+			agar: makeStock('AGAR', -1, false),
+			bleach: makeStock('BLEACH', 2, false)
+		};
+
+		const initialSplit = computeOrderStockSplit(lines, stock);
+		assert.equal(initialSplit.mode, 'partial');
+		assert.equal(initialSplit.allocations[0].stockShortageDetected, true);
+		assert.equal(initialSplit.allocations[0].ignoreBackorder, true);
+		assert.equal(initialSplit.allocations[0].fulfillQty, 3);
+		assert.equal(initialSplit.allocations[0].backorderQty, 0);
+		assert.equal(initialSplit.allocations[1].fulfillQty, 2);
+		assert.equal(initialSplit.allocations[1].backorderQty, 3);
+
+		const basePreview: MaropostOrderSplitPreview = {
+			orderId: 50,
+			orderNumber: 'SO-00050',
+			status: 'Quote Ready',
+			customerUsername: 'acme',
+			billingEmail: 'accounts@acme.com.au',
+			mode: initialSplit.mode,
+			hasZeroInStock: false,
+			allocations: initialSplit.allocations,
+			fulfillProductSubtotal: 80,
+			fulfillShippingCost: 15,
+			fulfillGrandTotal: 104.5,
+			backorderProductSubtotal: 30,
+			backorderGrandTotal: 33,
+			totalOrderedQty: 8,
+			totalFulfillQty: 5,
+			totalBackorderQty: 3,
+			pricingConfig: {
+				taxInclusive: false,
+				taxRate: 10,
+				shippingCost: 15,
+				shippingDiscountAmount: 0,
+				taxFreeShipping: false,
+				surchargePercent: 0,
+				amountPaid: 0
+			},
+			stockBySku: stock
+		};
+
+		const bothIgnored = recomputeMaropostSplitPreview(basePreview, [101, 102]);
+		assert.equal(bothIgnored.mode, 'full');
+		assert.equal(bothIgnored.totalFulfillQty, 8);
+		assert.equal(bothIgnored.totalBackorderQty, 0);
+		assert.equal(bothIgnored.fulfillProductSubtotal, 110);
+
+		const noneIgnored = recomputeMaropostSplitPreview(basePreview, []);
+		assert.equal(noneIgnored.mode, 'partial');
+		assert.equal(noneIgnored.totalFulfillQty, 2);
+		assert.equal(noneIgnored.totalBackorderQty, 6);
+		assert.equal(noneIgnored.fulfillProductSubtotal, 20);
 	});
 });
 

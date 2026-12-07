@@ -70,7 +70,8 @@ function mapDbLineToSplitSource(row: OrderLineRow): SplitSourceOrderLine {
 		line_total: Number(row.line_total ?? 0),
 		tax_free: Boolean(row.tax_free),
 		line_note: row.line_note ?? null,
-		image_url: row.image_url ?? null
+		image_url: row.image_url ?? null,
+		ignore_backorder: Boolean(row.ignore_backorder)
 	};
 }
 
@@ -145,6 +146,7 @@ async function evaluateOrderSplit(params: {
 	fetch: typeof fetch;
 	orderId: number;
 	allowAnyCurrentStatus?: boolean;
+	ignoreBackorderLineIds?: readonly number[];
 }): Promise<
 	| {
 			ok: true;
@@ -166,7 +168,17 @@ async function evaluateOrderSplit(params: {
 	if (!loaded.ok) return loaded;
 
 	const { bundle } = loaded;
-	const { order, lines } = bundle;
+	const { order } = bundle;
+	const ignoreOverrideSet =
+		params.ignoreBackorderLineIds !== undefined
+			? new Set(params.ignoreBackorderLineIds)
+			: null;
+	const lines = ignoreOverrideSet
+		? bundle.lines.map((line) => ({
+				...line,
+				ignore_backorder: ignoreOverrideSet.has(line.id)
+			}))
+		: bundle.lines;
 
 	if (order.maropost_order_id && order.maropost_order_id.trim()) {
 		return {
@@ -238,7 +250,7 @@ async function evaluateOrderSplit(params: {
 
 	const split = computeOrderStockSplit(lines, stockResult.stockBySku);
 
-	const fulfillTotals = calculateOrderTotals(split.fulfillLines, {
+	const pricingConfig = {
 		taxInclusive: order.tax_inclusive,
 		taxRate: order.tax_rate,
 		shippingCost: order.shipping_cost,
@@ -246,7 +258,9 @@ async function evaluateOrderSplit(params: {
 		taxFreeShipping: order.tax_free_shipping,
 		surchargePercent: order.surcharge_percent,
 		amountPaid: order.amount_paid
-	});
+	};
+
+	const fulfillTotals = calculateOrderTotals(split.fulfillLines, pricingConfig);
 
 	const backorderTotals = calculateOrderTotals(split.backorderLines, {
 		taxInclusive: order.tax_inclusive,
@@ -262,7 +276,7 @@ async function evaluateOrderSplit(params: {
 
 	return {
 		ok: true,
-		bundle,
+		bundle: { ...bundle, lines },
 		split,
 		preview: {
 			orderId: order.id,
@@ -280,7 +294,9 @@ async function evaluateOrderSplit(params: {
 			backorderGrandTotal: roundTo(backorderTotals.grandTotal, 2),
 			totalOrderedQty: split.totalOrderedQty,
 			totalFulfillQty: split.totalFulfillQty,
-			totalBackorderQty: split.totalBackorderQty
+			totalBackorderQty: split.totalBackorderQty,
+			pricingConfig,
+			stockBySku: stockResult.stockBySku
 		}
 	};
 }
@@ -316,12 +332,33 @@ export async function executeOrderMaropostPush(params: {
 	targetStatus?: OrderStatus;
 	allowAnyCurrentStatus?: boolean;
 	newCustomerPassword?: string | null;
+	ignoreBackorderLineIds?: readonly number[];
 }): Promise<ExecuteOrderMaropostPushResult> {
+	if (params.ignoreBackorderLineIds !== undefined) {
+		const ignoreSet = new Set(params.ignoreBackorderLineIds);
+		const { data: currentOrderLines } = await params.writeClient
+			.from('order_lines')
+			.select('id, ignore_backorder')
+			.eq('order_id', params.orderId);
+
+		for (const row of currentOrderLines ?? []) {
+			const desired = ignoreSet.has(row.id);
+			if (Boolean(row.ignore_backorder) !== desired) {
+				await params.writeClient
+					.from('order_lines')
+					.update({ ignore_backorder: desired })
+					.eq('id', row.id)
+					.eq('order_id', params.orderId);
+			}
+		}
+	}
+
 	const evaluated = await evaluateOrderSplit({
 		supabase: params.supabase,
 		fetch: params.fetch,
 		orderId: params.orderId,
-		allowAnyCurrentStatus: params.allowAnyCurrentStatus
+		allowAnyCurrentStatus: params.allowAnyCurrentStatus,
+		ignoreBackorderLineIds: params.ignoreBackorderLineIds
 	});
 	if (!evaluated.ok) {
 		if (evaluated.status !== 404 && evaluated.status !== 409) {

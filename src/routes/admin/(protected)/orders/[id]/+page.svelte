@@ -13,6 +13,7 @@
 	import { clearLocalLineImagesForScope } from '#lib/orders/local-image-storage.ts';
 	import {
 		canSubmitOrderToMaropost,
+		recomputeMaropostSplitPreview,
 		type MaropostOrderSplitPreview
 	} from '#lib/orders/maropost-order.ts';
 	import { toast } from '#lib/toast.svelte.ts';
@@ -30,6 +31,7 @@
 	let maropostPreviewLoading = $state(false);
 	let maropostPreviewError = $state<string | null>(null);
 	let maropostPreview = $state<MaropostOrderSplitPreview | null>(null);
+	let modalIgnoreBackorderIds = $state<number[]>([]);
 	let holdWholeOrderAsBackorder = $state(false);
 	let maropostSubmitting = $state(false);
 	let maropostActionResult = $state<{
@@ -64,12 +66,31 @@
 				data.maropostOrderId.trim().toLowerCase() !== data.orderNumber.trim().toLowerCase()
 		)
 	);
+	const effectiveMaropostPreview = $derived(
+		maropostPreview
+			? recomputeMaropostSplitPreview(maropostPreview, modalIgnoreBackorderIds)
+			: null
+	);
+	const shortageAllocations = $derived(
+		effectiveMaropostPreview
+			? effectiveMaropostPreview.allocations.filter((alloc) => alloc.stockShortageDetected)
+			: []
+	);
+
+	function toggleModalBackorder(lineId: number, treatAsBackorder: boolean) {
+		if (treatAsBackorder) {
+			modalIgnoreBackorderIds = modalIgnoreBackorderIds.filter((id) => id !== lineId);
+		} else if (!modalIgnoreBackorderIds.includes(lineId)) {
+			modalIgnoreBackorderIds = [...modalIgnoreBackorderIds, lineId];
+		}
+	}
 
 	async function openMaropostModal() {
 		maropostModalOpen = true;
 		maropostPreviewLoading = true;
 		maropostPreviewError = null;
 		maropostPreview = null;
+		modalIgnoreBackorderIds = [];
 		holdWholeOrderAsBackorder = false;
 
 		try {
@@ -91,6 +112,9 @@
 				return;
 			}
 			maropostPreview = payload.preview;
+			modalIgnoreBackorderIds = payload.preview.allocations
+				.filter((alloc) => alloc.ignoreBackorder)
+				.map((alloc) => alloc.line.id);
 		} catch (err) {
 			maropostPreviewError =
 				err instanceof Error ? err.message : 'Network error while checking Maropost stock.';
@@ -105,7 +129,7 @@
 	}
 
 	async function handleConfirmMaropostOrder() {
-		if (maropostSubmitting || !maropostPreview) return;
+		if (maropostSubmitting || !effectiveMaropostPreview) return;
 		maropostSubmitting = true;
 		maropostPreviewError = null;
 
@@ -117,8 +141,9 @@
 					action: 'submit',
 					orderId: data.orderId,
 					holdWholeOrder:
-						maropostPreview.hasZeroInStock ||
-						(maropostPreview.mode === 'partial' && holdWholeOrderAsBackorder)
+						effectiveMaropostPreview.hasZeroInStock ||
+						(effectiveMaropostPreview.mode === 'partial' && holdWholeOrderAsBackorder),
+					ignoreBackorderLineIds: modalIgnoreBackorderIds
 				})
 			});
 
@@ -772,7 +797,7 @@
 					</svg>
 					<span>Checking live Maropost stock...</span>
 				</div>
-			{:else if maropostPreviewError && !maropostPreview}
+			{:else if maropostPreviewError && !effectiveMaropostPreview}
 				<div class="mt-4 rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-700" role="alert">
 					{maropostPreviewError}
 				</div>
@@ -792,7 +817,7 @@
 						Retry Stock Check
 					</button>
 				</div>
-			{:else if maropostPreview}
+			{:else if effectiveMaropostPreview}
 				<div class="mt-4 space-y-4">
 					{#if maropostPreviewError}
 						<div class="rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-700" role="alert">
@@ -800,33 +825,68 @@
 						</div>
 					{/if}
 
-					{#if !maropostPreview.billingEmail && !maropostPreview.hasZeroInStock}
+					{#if !effectiveMaropostPreview.billingEmail && !effectiveMaropostPreview.hasZeroInStock}
 						<div class="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
 							A billing email address is required on the order before creating it in Maropost.
 						</div>
 					{/if}
 
-					{#if maropostPreview.hasZeroInStock}
+					{#if shortageAllocations.length > 0}
+						<div class="rounded-xl border border-amber-200 bg-amber-50/70 p-3.5">
+							<p class="text-xs font-semibold text-amber-950">
+								Maropost Stock Shortages Detected
+							</p>
+							<p class="mt-0.5 text-[11px] text-amber-800">
+								Tick <strong>Backorder</strong> to split out-of-stock qty locally, or untick if Maropost stock is inaccurate and stock is actually available.
+							</p>
+							<div class="mt-2.5 space-y-1.5">
+								{#each shortageAllocations as alloc (alloc.line.id)}
+									{@const checked = !modalIgnoreBackorderIds.includes(alloc.line.id)}
+									<label class="flex cursor-pointer items-center justify-between gap-3 rounded-lg border border-amber-200/80 bg-white px-3 py-2 text-xs select-none hover:bg-amber-50/40">
+										<div class="min-w-0">
+											<span class="font-mono font-semibold text-slate-900">{alloc.line.sku}</span>
+											<span class="mx-1.5 text-slate-300">|</span>
+											<span class="text-slate-600">
+												Ordered {alloc.orderedQty}, Maropost Avail {alloc.availableQty ?? 0}
+											</span>
+										</div>
+										<span class="inline-flex shrink-0 items-center gap-1.5 font-semibold {checked ? 'text-amber-800' : 'text-slate-500'}">
+											<input
+												type="checkbox"
+												{checked}
+												onchange={(e) =>
+													toggleModalBackorder(alloc.line.id, e.currentTarget.checked)}
+												class="h-4 w-4 rounded border-amber-400 accent-amber-600"
+											/>
+											<span>Backorder</span>
+										</span>
+									</label>
+								{/each}
+							</div>
+						</div>
+					{/if}
+
+					{#if effectiveMaropostPreview.hasZeroInStock}
 						<div class="rounded-lg border border-orange-200 bg-orange-50 p-3.5 text-sm text-orange-900">
 							None of the items on this order currently have available stock in Maropost. Moving it to{' '}
 							<strong>Backorder</strong> will hold it locally until stock arrives.
 						</div>
-					{:else if maropostPreview.mode === 'partial' && !holdWholeOrderAsBackorder}
+					{:else if effectiveMaropostPreview.mode === 'partial' && !holdWholeOrderAsBackorder}
 						<div class="rounded-lg border border-amber-200 bg-amber-50 p-3.5 text-xs text-amber-900">
-							Partial stock detected: in-stock items ({maropostPreview.totalFulfillQty} units) will be
-							sent to Maropost with shipping, and out-of-stock items ({maropostPreview.totalBackorderQty}{' '}
+							Partial stock detected: in-stock items ({effectiveMaropostPreview.totalFulfillQty} units) will be
+							sent to Maropost with shipping, and out-of-stock items ({effectiveMaropostPreview.totalBackorderQty}{' '}
 							units) will move to a linked local <strong>Backorder</strong> ($0.00 shipping).
 						</div>
 					{/if}
 
-					{#if !maropostPreview.hasZeroInStock && !holdWholeOrderAsBackorder}
+					{#if !effectiveMaropostPreview.hasZeroInStock && !holdWholeOrderAsBackorder}
 						<div class="overflow-hidden rounded-xl border border-emerald-200 bg-emerald-50/30">
 							<div class="flex items-center justify-between border-b border-emerald-200 bg-emerald-50/80 px-4 py-2">
 								<span class="text-xs font-semibold text-emerald-900">
-									Sending to Maropost Now ({maropostPreview.totalFulfillQty} units)
+									Sending to Maropost Now ({effectiveMaropostPreview.totalFulfillQty} units)
 								</span>
 								<span class="text-xs font-semibold tabular-nums text-emerald-900">
-									Total: {formatCurrency(maropostPreview.fulfillGrandTotal, 2)} (incl. {formatCurrency(maropostPreview.fulfillShippingCost, 2)} shipping)
+									Total: {formatCurrency(effectiveMaropostPreview.fulfillGrandTotal, 2)} (incl. {formatCurrency(effectiveMaropostPreview.fulfillShippingCost, 2)} shipping)
 								</span>
 							</div>
 							<table class="min-w-full divide-y divide-emerald-100 text-left text-xs">
@@ -839,7 +899,7 @@
 									</tr>
 								</thead>
 								<tbody class="divide-y divide-emerald-100 bg-white">
-									{#each maropostPreview.allocations.filter((a) => a.fulfillLine !== null) as alloc (alloc.line.id)}
+									{#each effectiveMaropostPreview.allocations.filter((a) => a.fulfillLine !== null) as alloc (alloc.line.id)}
 										<tr>
 											<td class="px-3 py-2">
 												<div class="font-mono font-semibold text-slate-900">{alloc.line.sku}</div>
@@ -861,13 +921,13 @@
 						</div>
 					{/if}
 
-					{#if maropostPreview.totalBackorderQty > 0 || holdWholeOrderAsBackorder}
+					{#if effectiveMaropostPreview.totalBackorderQty > 0 || holdWholeOrderAsBackorder}
 						<div class="overflow-hidden rounded-xl border border-orange-200 bg-orange-50/30">
 							<div class="flex items-center justify-between border-b border-orange-200 bg-orange-50/90 px-4 py-2">
 								<span class="text-xs font-semibold text-orange-900">
 									Holding Locally as Backorder ({holdWholeOrderAsBackorder
-										? maropostPreview.totalOrderedQty
-										: maropostPreview.totalBackorderQty} units)
+										? effectiveMaropostPreview.totalOrderedQty
+										: effectiveMaropostPreview.totalBackorderQty} units)
 								</span>
 								<span class="text-xs font-medium text-orange-800">
 									Shipping: $0.00
@@ -883,7 +943,7 @@
 									</tr>
 								</thead>
 								<tbody class="divide-y divide-orange-100 bg-white">
-									{#each maropostPreview.allocations.filter((a) => holdWholeOrderAsBackorder || a.backorderLine !== null) as alloc (alloc.line.id)}
+									{#each effectiveMaropostPreview.allocations.filter((a) => holdWholeOrderAsBackorder || a.backorderLine !== null) as alloc (alloc.line.id)}
 										<tr>
 											<td class="px-3 py-2">
 												<div class="font-mono font-semibold text-slate-900">{alloc.line.sku}</div>
@@ -910,7 +970,7 @@
 						</div>
 					{/if}
 
-					{#if maropostPreview.mode === 'partial'}
+					{#if effectiveMaropostPreview.mode === 'partial'}
 						<label class="flex cursor-pointer items-center gap-2.5 rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs font-medium text-slate-700 select-none hover:bg-slate-100">
 							<input
 								type="checkbox"
@@ -934,11 +994,11 @@
 					<button
 						type="button"
 						disabled={maropostSubmitting ||
-							(!maropostPreview.hasZeroInStock &&
+							(!effectiveMaropostPreview.hasZeroInStock &&
 								!holdWholeOrderAsBackorder &&
-								!maropostPreview.billingEmail)}
+								!effectiveMaropostPreview.billingEmail)}
 						onclick={() => void handleConfirmMaropostOrder()}
-						class="inline-flex min-h-10 items-center justify-center gap-2 rounded-lg px-4 py-2 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-60 {maropostPreview.hasZeroInStock ||
+						class="inline-flex min-h-10 items-center justify-center gap-2 rounded-lg px-4 py-2 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-60 {effectiveMaropostPreview.hasZeroInStock ||
 						holdWholeOrderAsBackorder
 							? 'bg-orange-600 hover:bg-orange-700'
 							: 'bg-green-700 hover:bg-green-800'}"
@@ -949,9 +1009,9 @@
 								<path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v3a5 5 0 00-5 5H4z"></path>
 							</svg>
 							<span>Processing...</span>
-						{:else if maropostPreview.hasZeroInStock || holdWholeOrderAsBackorder}
+						{:else if effectiveMaropostPreview.hasZeroInStock || holdWholeOrderAsBackorder}
 							<span>Move Order to Backorder</span>
-						{:else if maropostPreview.mode === 'partial'}
+						{:else if effectiveMaropostPreview.mode === 'partial'}
 							<span>Split &amp; Create Order in Maropost</span>
 						{:else}
 							<span>Create Order in Maropost</span>

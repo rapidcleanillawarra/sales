@@ -44,6 +44,7 @@ export interface ValidatedOrderLine {
 	tax_free: boolean;
 	line_note: string | null;
 	image_url: string | null;
+	ignore_backorder: boolean;
 }
 
 export interface ValidatedOrderPayload {
@@ -318,7 +319,8 @@ export function parseAndValidateOrderForm(
 							typeof obj.image_url === 'string' && obj.image_url.trim().length > 0
 								? obj.image_url.trim().slice(0, 500)
 								: null,
-						from_catalog: Boolean(obj.from_catalog)
+						from_catalog: Boolean(obj.from_catalog),
+						ignore_backorder: Boolean(obj.ignore_backorder)
 					};
 				});
 			}
@@ -771,7 +773,8 @@ export function parseAndValidateOrderForm(
 			line_total: lineMetrics.lineTotal,
 			tax_free: draft.tax_free,
 			line_note: nullIfEmpty(draft.line_note),
-			image_url: draft.image_url
+			image_url: draft.image_url,
+			ignore_backorder: Boolean(draft.ignore_backorder)
 		});
 	}
 

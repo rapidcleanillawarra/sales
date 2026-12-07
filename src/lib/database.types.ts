@@ -340,6 +340,7 @@ export type Database = {
           discount_percent: number
           discount_type: string
           id: number
+          ignore_backorder: boolean
           image_url: string | null
           line_note: string | null
           line_total: number
@@ -364,6 +365,7 @@ export type Database = {
           discount_percent?: number
           discount_type?: string
           id?: never
+          ignore_backorder?: boolean
           image_url?: string | null
           line_note?: string | null
           line_total?: number
@@ -387,6 +389,7 @@ export type Database = {
           discount_percent?: number
           discount_type?: string
           id?: never
+          ignore_backorder?: boolean
           image_url?: string | null
           line_note?: string | null
           line_total?: number

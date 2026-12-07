@@ -161,7 +161,8 @@ function sanitizeLine(raw: unknown, index: number, usedKeys: Set<string>): Order
 		tax_free: readBoolean(raw.tax_free, fallback.tax_free),
 		line_note: readString(raw.line_note, fallback.line_note),
 		image_url: imageUrl,
-		from_catalog: readBoolean(raw.from_catalog, Boolean(imageUrl))
+		from_catalog: readBoolean(raw.from_catalog, Boolean(imageUrl)),
+		ignore_backorder: readBoolean(raw.ignore_backorder, false)
 	};
 }
 

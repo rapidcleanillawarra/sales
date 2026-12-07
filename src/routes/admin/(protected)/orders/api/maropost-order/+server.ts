@@ -46,12 +46,18 @@ export const POST: RequestHandler = async ({ request, locals, url, fetch }) => {
 
 		if (action === 'submit') {
 			const holdWholeOrder = Boolean(body.holdWholeOrder);
+			const ignoreBackorderLineIds = Array.isArray(body.ignoreBackorderLineIds)
+				? body.ignoreBackorderLineIds.filter(
+						(id): id is number => typeof id === 'number' && Number.isSafeInteger(id) && id > 0
+					)
+				: undefined;
 			const result = await executeOrderMaropostPush({
 				supabase,
 				writeClient,
 				fetch,
 				orderId,
-				holdWholeOrder
+				holdWholeOrder,
+				ignoreBackorderLineIds
 			});
 			if (!result.ok) {
 				return json({ error: result.error }, { status: result.status });

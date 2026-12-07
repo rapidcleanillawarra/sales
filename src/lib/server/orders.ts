@@ -483,7 +483,8 @@ export async function createOrderWithLines(
 				line_total: line.line_total,
 				tax_free: line.tax_free,
 				line_note: line.line_note,
-				image_url: line.image_url
+				image_url: line.image_url,
+				ignore_backorder: line.ignore_backorder
 			}))
 		);
 
@@ -668,7 +669,8 @@ export async function updateOrderWithLines(
 				line_total: line.line_total,
 				tax_free: line.tax_free,
 				line_note: line.line_note,
-				image_url: line.image_url
+				image_url: line.image_url,
+				ignore_backorder: line.ignore_backorder
 			})
 			.eq('id', line.id)
 			.eq('order_id', orderId);
@@ -702,7 +704,8 @@ export async function updateOrderWithLines(
 				line_total: line.line_total,
 				tax_free: line.tax_free,
 				line_note: line.line_note,
-				image_url: line.image_url
+				image_url: line.image_url,
+				ignore_backorder: line.ignore_backorder
 			}))
 		);
 

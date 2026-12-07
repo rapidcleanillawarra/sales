@@ -120,7 +120,7 @@ export const load: PageServerLoad = async ({ locals, params, url }) => {
 			coupon_discount: Number(line.coupon_discount ?? 0).toFixed(2),
 			tax_free: line.tax_free,
 			line_note: line.line_note ?? '',
-			image_url: line.image_url ?? null,
+			image_url: line.image_url ?? matchedProduct?.image_url ?? null,
 			from_catalog: Boolean(matchedProduct)
 		};
 	});

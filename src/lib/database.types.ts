@@ -235,6 +235,101 @@ export type Database = {
         }
         Relationships: []
       }
+      maropost_created_products: {
+        Row: {
+          approved: boolean
+          brand: string
+          buy_price: number
+          created_at: string
+          created_by: string | null
+          id: number
+          image_url: string | null
+          list_price: number
+          markup_multiplier: number
+          maropost_inventory_id: string | null
+          maropost_payload: NonNullable<Json>
+          maropost_response: NonNullable<Json>
+          model: string
+          order_id: number | null
+          order_line_id: number | null
+          product_id: number | null
+          rrp: number
+          sku: string
+          supplier_id: string
+          supplier_name: string
+          tax_free: boolean
+        }
+        ComputedFields: never
+        Insert: {
+          approved?: boolean
+          brand: string
+          buy_price?: number
+          created_at?: string
+          created_by?: string | null
+          id?: never
+          image_url?: string | null
+          list_price?: number
+          markup_multiplier?: number
+          maropost_inventory_id?: string | null
+          maropost_payload?: NonNullable<Json>
+          maropost_response?: NonNullable<Json>
+          model: string
+          order_id?: number | null
+          order_line_id?: number | null
+          product_id?: number | null
+          rrp?: number
+          sku: string
+          supplier_id: string
+          supplier_name?: string
+          tax_free?: boolean
+        }
+        Update: {
+          approved?: boolean
+          brand?: string
+          buy_price?: number
+          created_at?: string
+          created_by?: string | null
+          id?: never
+          image_url?: string | null
+          list_price?: number
+          markup_multiplier?: number
+          maropost_inventory_id?: string | null
+          maropost_payload?: NonNullable<Json>
+          maropost_response?: NonNullable<Json>
+          model?: string
+          order_id?: number | null
+          order_line_id?: number | null
+          product_id?: number | null
+          rrp?: number
+          sku?: string
+          supplier_id?: string
+          supplier_name?: string
+          tax_free?: boolean
+        }
+        Relationships: [
+          {
+            foreignKeyName: "maropost_created_products_order_id_fkey"
+            columns: ["order_id"]
+            isOneToOne: false
+            referencedRelation: "orders"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "maropost_created_products_order_line_id_fkey"
+            columns: ["order_line_id"]
+            isOneToOne: false
+            referencedRelation: "order_lines"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "maropost_created_products_product_id_fkey"
+            columns: ["product_id"]
+            isOneToOne: false
+            referencedRelation: "products"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       order_lines: {
         Row: {
           bko: number

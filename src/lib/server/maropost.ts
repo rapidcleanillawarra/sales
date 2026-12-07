@@ -87,6 +87,7 @@ export interface MaropostItem {
 	DateUpdated?: string;
 	Images?: MaropostItemImage[] | MaropostItemImage;
 	WarehouseQuantity?: unknown;
+	PriceGroups?: unknown;
 	[key: string]: unknown;
 }
 
@@ -186,6 +187,96 @@ export interface MaropostGetCustomerResponse extends MaropostBaseResponse {
 
 export interface MaropostCustomerMutationResponse extends MaropostBaseResponse {
 	Customer: Array<{ Username?: string }>;
+	Warnings: MaropostMessageEntry[];
+}
+
+export interface MaropostGetSupplierFilter {
+	SupplierID?: string | string[];
+	LeadTime1?: number | number[];
+	LeadTime2?: number | number[];
+	SupplierCompany?: string | string[];
+	SupplierCurrencyCode?: string | string[];
+	SupplierCity?: string | string[];
+	SupplierState?: string | string[];
+	SupplierCountry?: string | string[];
+	SupplierEmail?: string | string[];
+	Page?: number;
+	Limit?: number;
+	OutputSelector?: string[];
+	[key: string]: unknown;
+}
+
+export interface MaropostSupplierRecord {
+	ID?: string | number;
+	SupplierID?: string | number;
+	SupplierReference?: string;
+	SupplierCompany?: string;
+	SupplierEmail?: string;
+	SupplierPhone?: string;
+	SupplierCurrencyCode?: string;
+	AccountCode?: string;
+	[key: string]: unknown;
+}
+
+export interface MaropostGetSupplierResponse extends MaropostBaseResponse {
+	Supplier: MaropostSupplierRecord[];
+}
+
+export interface MaropostGetContentFilter {
+	Active?: boolean;
+	ContentType?: number | string;
+	Page?: number;
+	Limit?: number;
+	OutputSelector?: string[];
+	[key: string]: unknown;
+}
+
+export interface MaropostContentRecord {
+	ContentID?: string | number;
+	ContentName?: string;
+	ContentType?: string | number;
+	[key: string]: unknown;
+}
+
+export interface MaropostGetContentResponse extends MaropostBaseResponse {
+	Content: MaropostContentRecord[];
+}
+
+export interface MaropostAddItemPriceGroup {
+	Group: string;
+	Price: number;
+}
+
+export interface MaropostAddItemImage {
+	Name: string;
+	URL: string;
+}
+
+export interface MaropostAddItemInput {
+	SKU: string;
+	Model: string;
+	Brand: string;
+	PrimarySupplier: string;
+	DefaultPurchasePrice: number;
+	RRP: number;
+	Misc02: number;
+	Misc09: number;
+	Active: boolean;
+	Approved: boolean;
+	PriceGroups: {
+		PriceGroup: MaropostAddItemPriceGroup[];
+	};
+	TaxInclusive: boolean;
+	TaxFreeItem: boolean;
+	SortOrder1: number;
+	SortOrder2: number;
+	Images?: {
+		Image: MaropostAddItemImage[];
+	};
+}
+
+export interface MaropostAddItemResponse extends MaropostBaseResponse {
+	Item: Array<{ SKU?: string; InventoryID?: string | number }>;
 	Warnings: MaropostMessageEntry[];
 }
 
@@ -470,4 +561,51 @@ export async function updateMaropostCustomer(
 	options: MaropostRequestOptions = {}
 ): Promise<MaropostCustomerMutationResponse> {
 	return mutateMaropostCustomer('UpdateCustomer', customer, options);
+}
+
+export async function getMaropostSuppliers(
+	filter: MaropostGetSupplierFilter,
+	options: MaropostRequestOptions = {}
+): Promise<MaropostGetSupplierResponse> {
+	const response = await maropostRequest<
+		MaropostBaseResponse & { Supplier?: MaropostSupplierRecord | MaropostSupplierRecord[] }
+	>('GetSupplier', { Filter: filter }, options);
+
+	return {
+		...response,
+		Supplier: toArray(response.Supplier)
+	};
+}
+
+export async function getMaropostContent(
+	filter: MaropostGetContentFilter,
+	options: MaropostRequestOptions = {}
+): Promise<MaropostGetContentResponse> {
+	const response = await maropostRequest<
+		MaropostBaseResponse & { Content?: MaropostContentRecord | MaropostContentRecord[] }
+	>('GetContent', { Filter: filter }, options);
+
+	return {
+		...response,
+		Content: toArray(response.Content)
+	};
+}
+
+export async function addMaropostItem(
+	item: MaropostAddItemInput | MaropostAddItemInput[],
+	options: MaropostRequestOptions = {}
+): Promise<MaropostAddItemResponse> {
+	const response = await maropostRequest<
+		MaropostBaseResponse & {
+			Item?:
+				| Array<{ SKU?: string; InventoryID?: string | number }>
+				| { SKU?: string; InventoryID?: string | number };
+		}
+	>('AddItem', { Item: toArray(item) }, options);
+
+	return {
+		...response,
+		Item: toArray(response.Item),
+		Warnings: extractMaropostWarnings(response.Messages)
+	};
 }

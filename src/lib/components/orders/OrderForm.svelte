@@ -34,6 +34,7 @@
 		saveLocalLineImage
 	} from '#lib/orders/local-image-storage.ts';
 	import { buildOrderErrorToastPayload, summarizeInvalidFieldLabels } from '#lib/orders/error-toast.ts';
+	import { requiresRequestedLinePricing } from '#lib/orders/validation.ts';
 	import {
 		findShippingOptionByName,
 		getDefaultShippingOption,
@@ -48,6 +49,8 @@
 
 	interface Props {
 		mode: 'create' | 'edit';
+		orderId?: number | null;
+		isSuperadmin?: boolean;
 		action?: string;
 		initialValues: OrderFormValues;
 		initialCustomer?: CustomerSearchOption | null;
@@ -63,6 +66,8 @@
 
 	let {
 		mode,
+		orderId = null,
+		isSuperadmin = false,
 		action,
 		initialValues,
 		initialCustomer = null,
@@ -725,6 +730,12 @@
 			: ORDER_STATUS_OPTIONS.filter((option) => option !== 'Under Review')
 	);
 
+	const isSuperadminReviewMode = $derived(
+		mode === 'edit' && isSuperadmin && orderStatus === 'Under Review'
+	);
+
+	const requiresRequestedPricing = $derived(requiresRequestedLinePricing(orderStatus));
+
 	const submitLabel = $derived(
 		submitting
 			? 'Submitting for Review...'
@@ -946,6 +957,9 @@
 
 	<OrderLinesSection
 		{mode}
+		{orderId}
+		{isSuperadminReviewMode}
+		{requiresRequestedPricing}
 		bind:lines
 		bind:taxInclusive
 		{taxRate}

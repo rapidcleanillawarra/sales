@@ -170,6 +170,8 @@
 
 	<OrderForm
 		mode="edit"
+		orderId={data.orderId}
+		isSuperadmin={isSuperadminUser}
 		action="?/update"
 		{initialValues}
 		{initialCustomer}

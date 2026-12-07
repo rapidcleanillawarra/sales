@@ -52,17 +52,50 @@ describe('order review workflow constants and RBAC locking', () => {
 });
 
 describe('Under Review requested product pricing', () => {
-	it('does not require requested line pricing while status is Under Review', () => {
-		assert.equal(requiresRequestedLinePricing('Under Review'), false);
+	it('requires requested line pricing while status is Under Review', () => {
+		assert.equal(requiresRequestedLinePricing('Under Review'), true);
 
+		for (const [unitPrice, buyPrice, expectedPattern] of [
+			['0', '', /List price must be greater than 0 for requested products/],
+			['', '25.00', /List price must be greater than 0 for requested products/],
+			['45.00', '', /Buy price must be greater than 0 for requested products/],
+			['45.00', '0', /Buy price must be greater than 0 for requested products/]
+		] as const) {
+			const fd = buildOrderFormData(
+				[
+					{
+						sku: 'REQ-REVIEW-1',
+						name: 'Requested Unpriced Item',
+						qty: '2',
+						buy_price: buyPrice,
+						unit_price: unitPrice,
+						discount_type: 'percent',
+						discount_percent: '0',
+						discount_amount: '0',
+						coupon_discount: '0',
+						tax_free: false,
+						from_catalog: false
+					}
+				],
+				{ status: 'Under Review' }
+			);
+
+			const result = parseAndValidateOrderForm(fd);
+			assert.equal(result.ok, false);
+			if (result.ok) return;
+			assert.match(result.fieldErrors.lines ?? '', expectedPattern);
+		}
+	});
+
+	it('accepts positive list and buy prices on requested lines when status is Under Review', () => {
 		const fd = buildOrderFormData(
 			[
 				{
-					sku: 'REQ-REVIEW-1',
-					name: 'Requested Unpriced Item',
+					sku: 'REQ-REVIEW-2',
+					name: 'Requested Priced Item',
 					qty: '2',
-					buy_price: '',
-					unit_price: '0',
+					buy_price: '20.50',
+					unit_price: '45.00',
 					discount_type: 'percent',
 					discount_percent: '0',
 					discount_amount: '0',
@@ -79,7 +112,7 @@ describe('Under Review requested product pricing', () => {
 		if (!result.ok) return;
 
 		assert.equal(result.data.status, 'Under Review');
-		assert.equal(result.data.lines[0].unit_price, 0);
-		assert.equal(result.data.lines[0].buy_price, 0);
+		assert.equal(result.data.lines[0].unit_price, 45);
+		assert.equal(result.data.lines[0].buy_price, 20.5);
 	});
 });

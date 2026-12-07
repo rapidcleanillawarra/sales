@@ -1,3 +1,27 @@
+<script module lang="ts">
+	import type { SupplierOption } from '#lib/orders/requested-product-meta.ts';
+
+	const SUPPLIER_CLIENT_CACHE_TTL_MS = 5 * 60 * 1000;
+	let cachedSuppliers: SupplierOption[] | null = null;
+	let cachedSuppliersFetchedAt = 0;
+	let cachedSuppliersConfigured = true;
+	let inFlightSuppliersPromise: Promise<{
+		configured: boolean;
+		suppliers: SupplierOption[];
+		error: string | null;
+	}> | null = null;
+
+	const BRAND_CLIENT_CACHE_TTL_MS = 5 * 60 * 1000;
+	let cachedBrands: string[] | null = null;
+	let cachedBrandsFetchedAt = 0;
+	let cachedBrandsConfigured = true;
+	let inFlightBrandsPromise: Promise<{
+		configured: boolean;
+		brands: string[];
+		error: string | null;
+	}> | null = null;
+</script>
+
 <script lang="ts">
 	import {
 		calculateLineGrossProfit,
@@ -24,7 +48,22 @@
 		ORDER_LINE_IMAGE_ACCEPT,
 		validateLineImageFile
 	} from '#lib/orders/line-images.ts';
+	import {
+		createEmptyRequestedProductMetaStore,
+		formatMaropostSkuConflictMessage,
+		getMissingMaropostProductFields,
+		loadRequestedProductMetaMap,
+		removeRequestedLineMeta,
+		resolveRequestedLineMeta,
+		saveRequestedProductMetaMap,
+		upsertRequestedLineMeta,
+		type MaropostSkuConflict,
+		type RequestedLineProductMeta,
+		type RequestedProductMetaStore,
+		type SearchableDropdownOption
+	} from '#lib/orders/requested-product-meta.ts';
 	import { toast } from '#lib/toast.svelte.ts';
+	import SearchableDropdown from './SearchableDropdown.svelte';
 
 	interface PendingLineImage {
 		file: File;
@@ -33,6 +72,9 @@
 
 	interface Props {
 		mode?: 'create' | 'edit';
+		orderId?: number | null;
+		isSuperadminReviewMode?: boolean;
+		requiresRequestedPricing?: boolean;
 		lines: OrderLineDraft[];
 		taxInclusive: boolean;
 		taxRate?: number | string;
@@ -46,6 +88,9 @@
 
 	let {
 		mode = 'create',
+		orderId = null,
+		isSuperadminReviewMode = false,
+		requiresRequestedPricing = false,
 		lines = $bindable(),
 		taxInclusive = $bindable(),
 		taxRate = DEFAULT_TAX_RATE,
@@ -132,6 +177,433 @@
 	const inFlightSkuRefreshes = new Map<string, Promise<ProductRefreshResponse | null>>();
 	const hydratedBuyPriceKeys = new Set<string>();
 	let destroyed = false;
+
+	let requestedMetaStore = $state<RequestedProductMetaStore>(
+		createEmptyRequestedProductMetaStore()
+	);
+	let hydratedMetaOrderId: number | null = null;
+	let brandOptions = $state<string[]>(cachedBrands ?? []);
+	let brandsLoading = $state(false);
+	let brandsError = $state<string | null>(null);
+	let brandsConfigured = $state(cachedBrandsConfigured);
+	let supplierOptions = $state<SupplierOption[]>(cachedSuppliers ?? []);
+	let suppliersLoading = $state(false);
+	let suppliersError = $state<string | null>(null);
+	let suppliersConfigured = $state(cachedSuppliersConfigured);
+	let creatingLineKeys = $state<Record<string, boolean>>({});
+	let maropostSkuConflicts = $state<Record<string, MaropostSkuConflict>>({});
+	let skuConflictTooltip = $state<{
+		clientKey: string;
+		message: string;
+		top: number;
+		left: number;
+	} | null>(null);
+	const checkedMaropostSkus = new Set<string>();
+	const inFlightMaropostSkus = new Set<string>();
+	let hasRunInitialMaropostSkuCheck = false;
+	let maropostSkuCheckTimer: ReturnType<typeof setTimeout> | undefined;
+
+	const brandDropdownOptions = $derived<SearchableDropdownOption[]>(
+		brandOptions.map((brand) => ({ value: brand, label: brand }))
+	);
+
+	const supplierDropdownOptions = $derived<SearchableDropdownOption[]>(
+		supplierOptions.map((supplier) => ({
+			value: supplier.supplier_id,
+			label: supplier.supplier_name,
+			sublabel: supplier.supplier_id
+		}))
+	);
+
+	function isMissingRequiredPrice(value: string | number | null | undefined): boolean {
+		const trimmed = String(value ?? '').trim();
+		if (!trimmed) return true;
+		const parsed = Number(trimmed);
+		return !Number.isFinite(parsed) || parsed <= 0;
+	}
+
+	function getLineMeta(line: OrderLineDraft): RequestedLineProductMeta | null {
+		return resolveRequestedLineMeta(requestedMetaStore, line);
+	}
+
+	function updateLineMeta(
+		line: OrderLineDraft,
+		patch: Partial<Pick<RequestedLineProductMeta, 'brand' | 'supplier_id' | 'supplier_name'>>
+	) {
+		const next = upsertRequestedLineMeta(requestedMetaStore, line, patch);
+		requestedMetaStore = next;
+		if (orderId !== null) {
+			saveRequestedProductMetaMap(orderId, next);
+		}
+	}
+
+	function deleteLineMeta(line: OrderLineDraft) {
+		const next = removeRequestedLineMeta(requestedMetaStore, line);
+		requestedMetaStore = next;
+		if (orderId !== null) {
+			saveRequestedProductMetaMap(orderId, next);
+		}
+	}
+
+	async function ensureSuppliersLoaded(forceRefresh = false) {
+		const now = Date.now();
+		if (
+			!forceRefresh &&
+			cachedSuppliers !== null &&
+			now - cachedSuppliersFetchedAt < SUPPLIER_CLIENT_CACHE_TTL_MS
+		) {
+			supplierOptions = cachedSuppliers;
+			suppliersConfigured = cachedSuppliersConfigured;
+			suppliersError = null;
+			return;
+		}
+
+		suppliersLoading = true;
+		suppliersError = null;
+
+		try {
+			if (!inFlightSuppliersPromise || forceRefresh) {
+				inFlightSuppliersPromise = (async () => {
+					try {
+						const res = await fetch('/admin/orders/api/suppliers');
+						const payload = (await res.json().catch(() => ({}))) as {
+							configured?: boolean;
+							suppliers?: SupplierOption[];
+							error?: string;
+						};
+						if (!res.ok) {
+							return {
+								configured: true,
+								suppliers: [],
+								error: payload.error || `Failed to load suppliers (HTTP ${res.status}).`
+							};
+						}
+						const configured = payload.configured !== false;
+						const suppliers = Array.isArray(payload.suppliers) ? payload.suppliers : [];
+						cachedSuppliers = suppliers;
+						cachedSuppliersConfigured = configured;
+						cachedSuppliersFetchedAt = Date.now();
+						return { configured, suppliers, error: null };
+					} catch (err) {
+						return {
+							configured: true,
+							suppliers: [],
+							error:
+								err instanceof Error ? err.message : 'Unable to load suppliers from Maropost.'
+						};
+					} finally {
+						inFlightSuppliersPromise = null;
+					}
+				})();
+			}
+
+			const result = await inFlightSuppliersPromise;
+			if (destroyed) return;
+			suppliersConfigured = result.configured;
+			if (result.error) {
+				suppliersError = result.error;
+			} else {
+				supplierOptions = result.suppliers;
+				suppliersError = null;
+			}
+		} finally {
+			if (!destroyed) {
+				suppliersLoading = false;
+			}
+		}
+	}
+
+	async function ensureBrandsLoaded(forceRefresh = false) {
+		const now = Date.now();
+		if (
+			!forceRefresh &&
+			cachedBrands !== null &&
+			now - cachedBrandsFetchedAt < BRAND_CLIENT_CACHE_TTL_MS
+		) {
+			brandOptions = cachedBrands;
+			brandsConfigured = cachedBrandsConfigured;
+			brandsError = null;
+			return;
+		}
+
+		brandsLoading = true;
+		brandsError = null;
+
+		try {
+			if (!inFlightBrandsPromise || forceRefresh) {
+				inFlightBrandsPromise = (async () => {
+					try {
+						const res = await fetch('/admin/orders/api/brands');
+						const payload = (await res.json().catch(() => ({}))) as {
+							configured?: boolean;
+							brands?: string[];
+							error?: string;
+						};
+						if (!res.ok) {
+							return {
+								configured: true,
+								brands: [],
+								error: payload.error || `Failed to load brands (HTTP ${res.status}).`
+							};
+						}
+						const configured = payload.configured !== false;
+						const brands = Array.isArray(payload.brands) ? payload.brands : [];
+						cachedBrands = brands;
+						cachedBrandsConfigured = configured;
+						cachedBrandsFetchedAt = Date.now();
+						return { configured, brands, error: null };
+					} catch (err) {
+						return {
+							configured: true,
+							brands: [],
+							error: err instanceof Error ? err.message : 'Unable to load brands from Maropost.'
+						};
+					} finally {
+						inFlightBrandsPromise = null;
+					}
+				})();
+			}
+
+			const result = await inFlightBrandsPromise;
+			if (destroyed) return;
+			brandsConfigured = result.configured;
+			if (result.error) {
+				brandsError = result.error;
+			} else {
+				brandOptions = result.brands;
+				brandsError = null;
+			}
+		} finally {
+			if (!destroyed) {
+				brandsLoading = false;
+			}
+		}
+	}
+
+	function setLineCreating(clientKey: string, active: boolean) {
+		if (active) {
+			creatingLineKeys = { ...creatingLineKeys, [clientKey]: true };
+		} else if (clientKey in creatingLineKeys) {
+			const { [clientKey]: _removed, ...rest } = creatingLineKeys;
+			creatingLineKeys = rest;
+		}
+	}
+
+	function getMaropostSkuConflict(line: OrderLineDraft): MaropostSkuConflict | null {
+		if (!isRequestedProductLine(line)) return null;
+		const trimmed = line.sku.trim();
+		if (!trimmed) return null;
+		return maropostSkuConflicts[trimmed.toLowerCase()] ?? null;
+	}
+
+	function showSkuConflictTooltip(clientKey: string, message: string, target: HTMLElement) {
+		const rect = target.getBoundingClientRect();
+		const left = Math.min(Math.max(12, rect.right + 10), Math.max(12, window.innerWidth - 300));
+		const top = Math.min(Math.max(24, rect.top + rect.height / 2), window.innerHeight - 24);
+		skuConflictTooltip = { clientKey, message, top, left };
+	}
+
+	function hideSkuConflictTooltip(clientKey?: string) {
+		if (!clientKey || skuConflictTooltip?.clientKey === clientKey) {
+			skuConflictTooltip = null;
+		}
+	}
+
+	async function checkMaropostSkus(skus: string[]) {
+		const batch: string[] = [];
+		const seen = new Set<string>();
+
+		for (const rawSku of skus) {
+			const trimmed = rawSku.trim();
+			if (!trimmed) continue;
+			const lower = trimmed.toLowerCase();
+			if (checkedMaropostSkus.has(lower) || inFlightMaropostSkus.has(lower) || seen.has(lower)) {
+				continue;
+			}
+			seen.add(lower);
+			batch.push(trimmed);
+		}
+
+		if (batch.length === 0) return;
+
+		for (const sku of batch) {
+			inFlightMaropostSkus.add(sku.toLowerCase());
+		}
+
+		try {
+			const res = await fetch('/admin/orders/api/products/check-skus', {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({ skus: batch })
+			});
+			if (!res.ok || destroyed) return;
+
+			const payload = (await res.json().catch(() => ({}))) as {
+				configured?: boolean;
+				existing?: Record<string, MaropostSkuConflict>;
+			};
+			if (destroyed || payload.configured === false) return;
+
+			for (const sku of batch) {
+				checkedMaropostSkus.add(sku.toLowerCase());
+			}
+
+			if (payload.existing && Object.keys(payload.existing).length > 0) {
+				maropostSkuConflicts = {
+					...maropostSkuConflicts,
+					...payload.existing
+				};
+			}
+		} catch {
+			// Ignore transient Maropost SKU check failures
+		} finally {
+			for (const sku of batch) {
+				inFlightMaropostSkus.delete(sku.toLowerCase());
+			}
+		}
+	}
+
+	async function handleCreateProductInMaropost(line: OrderLineDraft) {
+		if (creatingLineKeys[line.clientKey]) return;
+
+		const lineMeta = getLineMeta(line);
+		const brand = lineMeta?.brand ?? '';
+		const supplierId = lineMeta?.supplier_id ?? '';
+		const missing = getMissingMaropostProductFields({
+			sku: line.sku,
+			name: line.name,
+			buy_price: line.buy_price,
+			unit_price: line.unit_price,
+			brand,
+			supplier_id: supplierId
+		});
+
+		if (missing.length > 0) {
+			toast.warning('Complete required fields first', {
+				message: `Fill in ${missing.join(', ')} before creating ${line.sku.trim() || 'this product'} in Maropost.`
+			});
+			return;
+		}
+
+		setLineCreating(line.clientKey, true);
+
+		try {
+			const formData = new FormData();
+			formData.set('sku', line.sku.trim());
+			formData.set('name', line.name.trim());
+			formData.set('brand', brand.trim());
+			formData.set('supplier_id', supplierId.trim());
+			formData.set('supplier_name', (lineMeta?.supplier_name ?? '').trim());
+			formData.set('buy_price', String(line.buy_price).trim());
+			formData.set('unit_price', String(line.unit_price).trim());
+			formData.set('tax_free', line.tax_free ? 'true' : 'false');
+			if (orderId !== null) {
+				formData.set('order_id', String(orderId));
+			}
+			if (line.id !== null) {
+				formData.set('order_line_id', String(line.id));
+			}
+			if (line.image_url) {
+				formData.set('image_url', line.image_url);
+			}
+			const pendingImage = pendingLineImages[line.clientKey];
+			if (pendingImage) {
+				formData.set('image', pendingImage.file);
+			}
+
+			const res = await fetch('/admin/orders/api/products/create', {
+				method: 'POST',
+				body: formData
+			});
+			const payload = (await res.json().catch(() => ({}))) as {
+				ok?: boolean;
+				alreadyExists?: boolean;
+				product?: ProductSearchOption;
+				inventoryId?: string | null;
+				imageUrl?: string | null;
+				logId?: number | null;
+				catalogWarning?: string;
+				logWarning?: string;
+				orderSyncWarning?: string;
+				error?: string;
+			};
+
+			if (!res.ok || !payload.ok || !payload.product) {
+				if (res.status === 409 || payload.alreadyExists) {
+					const trimmedSku = line.sku.trim();
+					if (trimmedSku) {
+						const lowerSku = trimmedSku.toLowerCase();
+						checkedMaropostSkus.add(lowerSku);
+						maropostSkuConflicts = {
+							...maropostSkuConflicts,
+							[lowerSku]: maropostSkuConflicts[lowerSku] ?? {
+								sku: trimmedSku,
+								model: '',
+								inventoryId: null,
+								isActive: true
+							}
+						};
+					}
+				}
+				toast.error('Failed to create product in Maropost', {
+					message: payload.error || `Request failed (HTTP ${res.status}).`
+				});
+				return;
+			}
+
+			const created = payload.product;
+			const resolvedImageUrl = payload.imageUrl ?? created.image_url ?? line.image_url ?? null;
+
+			lines = lines.map((item) => {
+				if (item.clientKey !== line.clientKey) return item;
+				return {
+					...item,
+					sku: created.sku.slice(0, ORDER_FIELD_LIMITS.sku),
+					name: (created.model || line.name).slice(0, ORDER_FIELD_LIMITS.line_name),
+					buy_price: Number(created.default_purchase_price ?? 0).toFixed(2),
+					unit_price: Number(created.default_price ?? 0).toFixed(2),
+					discount_type: 'percent',
+					discount_percent: '0.00',
+					discount_amount: '0.00',
+					tax_free: Boolean(created.tax_free),
+					image_url: resolvedImageUrl,
+					from_catalog: true
+				};
+			});
+
+			if (created.id > 0) {
+				updateCachedSearchOption({ ...created, is_active: true });
+			}
+
+			onRemoveLineImage?.(line.clientKey);
+			deleteLineMeta(line);
+			setMobileLineEdit(line.clientKey, false);
+
+			const warnings = [
+				payload.catalogWarning,
+				payload.logWarning,
+				payload.orderSyncWarning
+			].filter((msg): msg is string => Boolean(msg));
+
+			if (warnings.length > 0) {
+				toast.warning('Created in Maropost with warnings', {
+					message: warnings.join(' ')
+				});
+			} else {
+				toast.success('Created in Maropost', {
+					message: `${created.sku} was created in Maropost, switched to a catalog product, and logged.`
+				});
+			}
+		} catch (err) {
+			toast.error('Failed to create product in Maropost', {
+				message: err instanceof Error ? err.message : 'Network error while creating product.'
+			});
+		} finally {
+			if (!destroyed) {
+				setLineCreating(line.clientKey, false);
+			}
+		}
+	}
 
 	function setMobileLineEdit(clientKey: string, editing: boolean) {
 		if (editing) {
@@ -488,6 +960,10 @@
 
 	function applyProductToLine(clientKey: string, product: ProductSearchOption) {
 		onRemoveLineImage?.(clientKey);
+		const existingLine = lines.find((item) => item.clientKey === clientKey);
+		if (existingLine) {
+			deleteLineMeta(existingLine);
+		}
 		const baseline: LineSelectionBaseline = {
 			sku: product.sku.slice(0, ORDER_FIELD_LIMITS.sku),
 			name: (product.model || product.sku).slice(0, ORDER_FIELD_LIMITS.line_name),
@@ -576,6 +1052,12 @@
 		) {
 			closeInlineDropdown();
 		}
+		if (
+			skuConflictTooltip &&
+			!(target instanceof Element && target.closest('[data-sku-conflict-badge]'))
+		) {
+			hideSkuConflictTooltip();
+		}
 	}
 
 	$effect(() => {
@@ -645,6 +1127,7 @@
 			destroyed = true;
 			if (debounceTimer) clearTimeout(debounceTimer);
 			if (inlineDebounceTimer) clearTimeout(inlineDebounceTimer);
+			if (maropostSkuCheckTimer) clearTimeout(maropostSkuCheckTimer);
 		};
 	});
 
@@ -786,6 +1269,10 @@
 	}
 
 	function removeLine(clientKey: string) {
+		const targetLine = lines.find((item) => item.clientKey === clientKey);
+		if (targetLine) {
+			deleteLineMeta(targetLine);
+		}
 		lineRefreshSeq.set(clientKey, (lineRefreshSeq.get(clientKey) ?? 0) + 1);
 		setLineRefreshing(clientKey, false);
 		setMobileLineEdit(clientKey, false);
@@ -801,6 +1288,10 @@
 		lineRefreshSeq.clear();
 		refreshingLineKeys = {};
 		mobileEditingKeys = {};
+		requestedMetaStore = createEmptyRequestedProductMetaStore();
+		if (orderId !== null) {
+			saveRequestedProductMetaMap(orderId, requestedMetaStore);
+		}
 		onClearAllLineImages?.();
 		lines = [createEmptyOrderLine()];
 	}
@@ -923,13 +1414,91 @@
 	const requestedLineCount = $derived(
 		lines.filter((line) => isRequestedProductLine(line)).length
 	);
+	const hasCatalogLines = $derived(
+		lines.some((line) => !isLineBlank(line) && !isRequestedProductLine(line))
+	);
+	const showReviewBrandSupplierColumn = $derived(
+		isSuperadminReviewMode && requestedLineCount > 0
+	);
+
+	const requestedSkusForMaropostCheck = $derived.by(() => {
+		const seen = new Set<string>();
+		const result: string[] = [];
+		for (const line of lines) {
+			const markedRemoved =
+				line.id !== null &&
+				line.qty.trim() === '0' &&
+				(line.bko.trim() === '' || line.bko.trim() === '0');
+			if (markedRemoved || !isRequestedProductLine(line)) continue;
+			const trimmed = line.sku.trim();
+			if (!trimmed) continue;
+			const lower = trimmed.toLowerCase();
+			if (!seen.has(lower)) {
+				seen.add(lower);
+				result.push(trimmed);
+			}
+		}
+		return result;
+	});
+
+	$effect(() => {
+		const skus = requestedSkusForMaropostCheck;
+		const unchecked = skus.filter((sku) => {
+			const lower = sku.toLowerCase();
+			return !checkedMaropostSkus.has(lower) && !inFlightMaropostSkus.has(lower);
+		});
+
+		if (unchecked.length === 0) return;
+
+		if (!hasRunInitialMaropostSkuCheck) {
+			hasRunInitialMaropostSkuCheck = true;
+			void checkMaropostSkus(unchecked);
+			return;
+		}
+
+		if (maropostSkuCheckTimer) clearTimeout(maropostSkuCheckTimer);
+		maropostSkuCheckTimer = setTimeout(() => {
+			if (!destroyed) {
+				void checkMaropostSkus(unchecked);
+			}
+		}, 450);
+
+		return () => {
+			if (maropostSkuCheckTimer) {
+				clearTimeout(maropostSkuCheckTimer);
+				maropostSkuCheckTimer = undefined;
+			}
+		};
+	});
+
+	$effect(() => {
+		if (!isSuperadminReviewMode || orderId === null) {
+			hydratedMetaOrderId = null;
+			return;
+		}
+		if (hydratedMetaOrderId !== orderId) {
+			hydratedMetaOrderId = orderId;
+			requestedMetaStore = loadRequestedProductMetaMap(orderId);
+		}
+	});
+
+	$effect(() => {
+		if (isSuperadminReviewMode && requestedLineCount > 0) {
+			void ensureBrandsLoaded();
+			void ensureSuppliersLoaded();
+		}
+	});
 </script>
 
 <svelte:document onclick={handleDocumentClick} />
 <svelte:window
+	onscroll={() => hideSkuConflictTooltip()}
 	onkeydown={(e) => {
-		if (e.key === 'Escape' && importModalOpen && !importing) {
-			importModalOpen = false;
+		if (e.key === 'Escape') {
+			hideSkuConflictTooltip();
+			if (importModalOpen && !importing) {
+				importModalOpen = false;
+			}
 		}
 	}}
 />
@@ -1076,9 +1645,19 @@
 			>
 				<span class="h-2.5 w-2.5 shrink-0 rounded-full bg-blue-500" aria-hidden="true"></span>
 				<p class="font-medium">
-					{requestedLineCount} product{requestedLineCount === 1 ? '' : 's'} will be requested — rows
-					highlighted in blue were not matched from catalog suggestions. Enter a List Price and Buy
-					Price to calculate gross profit.
+					{#if isSuperadminReviewMode}
+						{requestedLineCount} product{requestedLineCount === 1 ? '' : 's'} will be requested —
+						enter required List Price and Buy Price, and select Brand &amp; Supplier (saved locally
+						in this browser for Maropost product creation).
+					{:else if requiresRequestedPricing}
+						{requestedLineCount} product{requestedLineCount === 1 ? '' : 's'} will be requested —
+						rows highlighted in blue were not matched from catalog suggestions. Enter a List Price
+						and Buy Price to calculate gross profit.
+					{:else}
+						{requestedLineCount} product{requestedLineCount === 1 ? '' : 's'} will be requested —
+						rows highlighted in blue were not matched from catalog suggestions. List Price and Buy
+						Price can be entered now or completed during review.
+					{/if}
 				</p>
 			</div>
 		{/if}
@@ -1088,12 +1667,22 @@
 			<table class="min-w-full border-collapse text-left text-sm">
 				<thead>
 					<tr class="bg-green-50/80 text-xs font-semibold text-green-950">
-						<th class="w-10 rounded-l-lg px-3 py-2.5 text-center">#</th>
+						<th class="w-14 rounded-l-lg px-2 py-2.5 text-center">#</th>
 						<th class="w-20 px-2 py-2.5 text-center">Image</th>
 						<th class="min-w-[260px] px-3 py-2.5">SKU / Product</th>
 						<th class="w-32 px-2 py-2.5 text-center">Qty</th>
 						<th class="w-40 px-2 py-2.5 text-center">List Price</th>
-						<th class="w-40 px-2 py-2.5 text-center">Discount</th>
+						<th
+							class="{showReviewBrandSupplierColumn
+								? 'w-56 min-w-[220px]'
+								: 'w-40'} px-2 py-2.5 text-center"
+						>
+							{#if showReviewBrandSupplierColumn}
+								{hasCatalogLines ? 'Discount / Brand & Supplier' : 'Brand & Supplier'}
+							{:else}
+								Discount
+							{/if}
+						</th>
 						<th class="w-28 px-3 py-2.5 text-right">Gross Profit</th>
 						<th class="w-28 px-3 py-2.5 text-right">Total</th>
 						<th class="w-12 px-2 py-2.5 text-center" title="Tax Free">TF</th>
@@ -1109,6 +1698,14 @@
 							line.qty.trim() === '0' &&
 							(line.bko.trim() === '' || line.bko.trim() === '0')}
 						{@const isRequested = isRequestedProductLine(line)}
+						{@const maropostConflict = !markedForRemoval ? getMaropostSkuConflict(line) : null}
+						{@const maropostConflictMessage = maropostConflict
+							? formatMaropostSkuConflictMessage(maropostConflict)
+							: null}
+						{@const lineMeta = isSuperadminReviewMode && isRequested ? getLineMeta(line) : null}
+						{@const priceRequired = isRequested && !markedForRemoval && requiresRequestedPricing}
+						{@const missingUnitPrice = priceRequired && isMissingRequiredPrice(line.unit_price)}
+						{@const missingBuyPrice = priceRequired && isMissingRequiredPrice(line.buy_price)}
 						{@const parsedBuyPrice = parseOptionalNonNegativeNumber(line.buy_price)}
 						{@const pendingImage = pendingLineImages[line.clientKey]}
 						{@const displayImageUrl =
@@ -1124,12 +1721,47 @@
 									: 'hover:bg-slate-50/60'}"
 						>
 							<td
-								class="px-3 py-3 text-center font-semibold tabular-nums {isRequested &&
-								!markedForRemoval
-									? 'border-l-4 border-l-blue-500 text-blue-700'
-									: 'text-slate-700'}"
+								class="px-2 py-3 text-center font-semibold tabular-nums {maropostConflict
+									? 'border-l-4 border-l-red-500 text-red-700'
+									: isRequested && !markedForRemoval
+										? 'border-l-4 border-l-blue-500 text-blue-700'
+										: 'text-slate-700'}"
 							>
-								{idx + 1}
+								<div class="inline-flex items-center justify-center gap-1.5">
+									{#if maropostConflict && maropostConflictMessage}
+										<button
+											type="button"
+											data-sku-conflict-badge
+											aria-label={maropostConflictMessage}
+											onmouseenter={(e) =>
+												showSkuConflictTooltip(
+													line.clientKey,
+													maropostConflictMessage,
+													e.currentTarget
+												)}
+											onmouseleave={() => hideSkuConflictTooltip(line.clientKey)}
+											onfocus={(e) =>
+												showSkuConflictTooltip(
+													line.clientKey,
+													maropostConflictMessage,
+													e.currentTarget
+												)}
+											onblur={() => hideSkuConflictTooltip(line.clientKey)}
+											onclick={(e) => {
+												e.stopPropagation();
+												showSkuConflictTooltip(
+													line.clientKey,
+													maropostConflictMessage,
+													e.currentTarget
+												);
+											}}
+											class="inline-flex h-5 w-5 shrink-0 cursor-help items-center justify-center rounded-full bg-red-600 text-[11px] font-bold text-white shadow-xs ring-2 ring-red-200 transition-colors hover:bg-red-700 focus:ring-red-400 focus:outline-none"
+										>
+											<span aria-hidden="true">!</span>
+										</button>
+									{/if}
+									<span>{idx + 1}</span>
+								</div>
 							</td>
 
 							<td class="px-2 py-3 text-center">
@@ -1252,11 +1884,13 @@
 											}}
 											onkeydown={(e) => handleInlineKeydown(e, line.clientKey, 'sku', line.sku)}
 											aria-label="SKU"
+											aria-invalid={Boolean(maropostConflict)}
 											placeholder="SKU"
-											class="block min-w-0 flex-1 rounded-md border border-transparent bg-transparent px-2 py-0.5 font-mono text-xs font-semibold text-slate-600 placeholder:font-sans placeholder:font-normal placeholder:text-slate-400 {isRequested &&
-											!markedForRemoval
-												? 'hover:border-blue-300'
-												: 'hover:border-slate-200'} focus:border-green-700 focus:bg-white focus:outline-none"
+											class="block min-w-0 flex-1 rounded-md border px-2 py-0.5 font-mono text-xs font-semibold placeholder:font-sans placeholder:font-normal placeholder:text-slate-400 focus:bg-white focus:outline-none {maropostConflict
+												? 'border-red-300 bg-red-50/50 text-red-600 hover:border-red-400 focus:border-red-600'
+												: isRequested && !markedForRemoval
+													? 'border-transparent bg-transparent text-slate-600 hover:border-blue-300 focus:border-green-700'
+													: 'border-transparent bg-transparent text-slate-600 hover:border-slate-200 focus:border-green-700'}"
 										/>
 										{#if refreshingLineKeys[line.clientKey]}
 											<span
@@ -1344,12 +1978,17 @@
 
 							<td class="px-2 py-3">
 								<div class="space-y-1">
-									<div class="flex items-center rounded-lg border border-slate-200 bg-white px-2.5 focus-within:border-green-700 focus-within:ring-2 focus-within:ring-green-600/15">
+									<div
+										class="flex items-center rounded-lg border bg-white px-2.5 focus-within:border-green-700 focus-within:ring-2 focus-within:ring-green-600/15 {missingUnitPrice
+											? 'border-amber-400'
+											: 'border-slate-200'}"
+									>
 										<span class="text-sm font-semibold text-slate-500">$</span>
 										<input
 											type="number"
-											min="0"
+											min={priceRequired ? '0.01' : '0'}
 											step="0.01"
+											required={priceRequired}
 											placeholder="0.00"
 											bind:value={line.unit_price}
 											aria-label="List price"
@@ -1357,12 +1996,17 @@
 										/>
 									</div>
 									{#if isRequested}
-										<div class="flex items-center rounded-lg border border-blue-200 bg-white px-2 focus-within:border-green-700 focus-within:ring-2 focus-within:ring-green-600/15">
+										<div
+											class="flex items-center rounded-lg border bg-white px-2 focus-within:border-green-700 focus-within:ring-2 focus-within:ring-green-600/15 {missingBuyPrice
+												? 'border-amber-400'
+												: 'border-blue-200'}"
+										>
 											<span class="shrink-0 text-[11px] font-medium text-slate-500">Buy $</span>
 											<input
 												type="number"
-												min="0"
+												min={priceRequired ? '0.01' : '0'}
 												step="0.01"
+												required={priceRequired}
 												placeholder="0.00"
 												bind:value={line.buy_price}
 												aria-label="Buy price"
@@ -1389,70 +2033,105 @@
 								</div>
 							</td>
 
-							<td class="w-40 px-2 py-3">
-								<div class="mx-auto w-36 space-y-1">
-									<div
-										title={isRequested ? 'Discounts do not apply to requested products' : undefined}
-										class="flex items-center overflow-hidden rounded-lg border {isRequested
-											? 'cursor-not-allowed border-slate-200/80 bg-slate-100/80 opacity-55'
-											: 'border-slate-200 bg-white focus-within:border-green-700 focus-within:ring-2 focus-within:ring-green-600/15'}"
-									>
-										<div class="flex shrink-0 border-r border-slate-200 bg-slate-50" role="group" aria-label="Discount type">
-											<button
-												type="button"
-												disabled={isRequested}
-												onclick={() => setLineDiscountType(line.clientKey, 'percent')}
-												aria-pressed={line.discount_type === 'percent'}
-												title="Percentage discount (%)"
-												class="px-2 py-1.5 text-xs font-semibold transition-colors disabled:cursor-not-allowed {line.discount_type === 'percent'
-													? isRequested
-														? 'bg-slate-400 text-white'
-														: 'bg-green-700 text-white'
-													: 'text-slate-600 hover:bg-slate-100 disabled:hover:bg-transparent'}"
-											>
-												%
-											</button>
-											<button
-												type="button"
-												disabled={isRequested}
-												onclick={() => setLineDiscountType(line.clientKey, 'amount')}
-												aria-pressed={line.discount_type === 'amount'}
-												title="Flat rate discount ($)"
-												class="border-l border-slate-200 px-2 py-1.5 text-xs font-semibold transition-colors disabled:cursor-not-allowed {line.discount_type === 'amount'
-													? isRequested
-														? 'bg-slate-400 text-white'
-														: 'bg-green-700 text-white'
-													: 'text-slate-600 hover:bg-slate-100 disabled:hover:bg-transparent'}"
-											>
-												$
-											</button>
+							<td
+								class="{showReviewBrandSupplierColumn
+									? 'w-56 min-w-[220px]'
+									: 'w-40'} px-2 py-3"
+							>
+								{#if isSuperadminReviewMode && isRequested}
+									{@const missingCreateFields = getMissingMaropostProductFields({
+										sku: line.sku,
+										name: line.name,
+										buy_price: line.buy_price,
+										unit_price: line.unit_price,
+										brand: lineMeta?.brand ?? '',
+										supplier_id: lineMeta?.supplier_id ?? ''
+									})}
+									{@const isCreatingProduct = Boolean(creatingLineKeys[line.clientKey])}
+									<div class="mx-auto w-full max-w-[220px] space-y-1.5">
+										<div>
+											<span class="mb-0.5 block text-[10px] font-semibold tracking-wide text-slate-500 uppercase">
+												Brand
+											</span>
+											<SearchableDropdown
+												label="Brand"
+												placeholder="Select Brand"
+												searchPlaceholder="Search brand..."
+												value={lineMeta?.brand ?? ''}
+												displayValue={lineMeta?.brand ?? ''}
+												options={brandDropdownOptions}
+												loading={brandsLoading}
+												error={brandsError}
+												emptyMessage={brandsConfigured
+													? 'No brands returned from Maropost.'
+													: 'Maropost API is not configured.'}
+												noMatchMessage="No matching brands found."
+												onOpen={() => {
+													if (brandOptions.length === 0 || brandsError) {
+														void ensureBrandsLoaded();
+													}
+												}}
+												onRetry={() => void ensureBrandsLoaded(true)}
+												onSelect={(option) =>
+													updateLineMeta(line, { brand: option?.value ?? '' })}
+											/>
 										</div>
-										{#if line.discount_type === 'amount'}
-											<input
-												type="number"
-												min="0"
-												step="0.01"
-												disabled={isRequested}
-												bind:value={line.discount_amount}
-												aria-label="Discount dollar amount"
-												class="block w-full min-w-0 flex-1 bg-transparent py-1.5 pr-2.5 pl-1.5 text-right text-sm tabular-nums text-slate-900 focus:outline-none disabled:cursor-not-allowed disabled:text-slate-400"
+										<div>
+											<span class="mb-0.5 block text-[10px] font-semibold tracking-wide text-slate-500 uppercase">
+												Supplier
+											</span>
+											<SearchableDropdown
+												label="Supplier"
+												placeholder="Select Supplier"
+												searchPlaceholder="Search company or ID..."
+												value={lineMeta?.supplier_id ?? ''}
+												displayValue={lineMeta?.supplier_name ?? ''}
+												options={supplierDropdownOptions}
+												loading={suppliersLoading}
+												error={suppliersError}
+												emptyMessage={suppliersConfigured
+													? 'No suppliers returned from Maropost.'
+													: 'Maropost API is not configured.'}
+												noMatchMessage="No matching suppliers found."
+												onOpen={() => {
+													if (supplierOptions.length === 0 || suppliersError) {
+														void ensureSuppliersLoaded();
+													}
+												}}
+												onRetry={() => void ensureSuppliersLoaded(true)}
+												onSelect={(option) =>
+													updateLineMeta(line, {
+														supplier_id: option?.value ?? '',
+														supplier_name: option?.label ?? ''
+													})}
 											/>
-										{:else}
-											<input
-												type="number"
-												min="0"
-												max="100"
-												step="0.01"
-												disabled={isRequested}
-												bind:value={line.discount_percent}
-												aria-label="Discount percentage"
-												class="block w-full min-w-0 flex-1 bg-transparent py-1.5 pr-2.5 pl-1.5 text-right text-sm tabular-nums text-slate-900 focus:outline-none disabled:cursor-not-allowed disabled:text-slate-400"
-											/>
-										{/if}
-									</div>
-									{#if metrics.appliedDiscount > 0}
-										<div class="flex items-center justify-end gap-1.5 px-1 text-right text-[11px] tabular-nums text-slate-400">
-											{#if isRequested}
+										</div>
+										<button
+											type="button"
+											disabled={isCreatingProduct || markedForRemoval || Boolean(maropostConflict)}
+											onclick={() => void handleCreateProductInMaropost(line)}
+											title={maropostConflictMessage
+												? maropostConflictMessage
+												: missingCreateFields.length > 0
+													? `Fill in ${missingCreateFields.join(', ')} before creating in Maropost`
+													: 'Create this product in Maropost and add to catalog'}
+											class="inline-flex w-full items-center justify-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-60 {!maropostConflict &&
+											missingCreateFields.length === 0
+												? 'bg-green-700 text-white hover:bg-green-800'
+												: 'border border-slate-300 bg-white text-slate-600 hover:bg-slate-50'}"
+										>
+											{#if isCreatingProduct}
+												<svg class="h-3.5 w-3.5 animate-spin" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+													<circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="3"></circle>
+													<path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v3a5 5 0 00-5 5H4z"></path>
+												</svg>
+												<span>Creating...</span>
+											{:else}
+												<span>Create in Maropost</span>
+											{/if}
+										</button>
+										{#if metrics.appliedDiscount > 0}
+											<div class="flex items-center justify-end gap-1.5 px-1 text-right text-[11px] tabular-nums text-slate-400">
 												<span>-{formatCurrency(metrics.appliedDiscount, 2)} disc</span>
 												<button
 													type="button"
@@ -1461,18 +2140,94 @@
 												>
 													Clear
 												</button>
-											{:else if line.discount_type === 'amount'}
-												<span>
-													{metrics.gross > 0
-														? ((metrics.appliedDiscount / metrics.gross) * 100).toFixed(1)
-														: '0.0'}% off
-												</span>
+											</div>
+										{/if}
+									</div>
+								{:else}
+									<div class="mx-auto w-36 space-y-1">
+										<div
+											title={isRequested ? 'Discounts do not apply to requested products' : undefined}
+											class="flex items-center overflow-hidden rounded-lg border {isRequested
+												? 'cursor-not-allowed border-slate-200/80 bg-slate-100/80 opacity-55'
+												: 'border-slate-200 bg-white focus-within:border-green-700 focus-within:ring-2 focus-within:ring-green-600/15'}"
+										>
+											<div class="flex shrink-0 border-r border-slate-200 bg-slate-50" role="group" aria-label="Discount type">
+												<button
+													type="button"
+													disabled={isRequested}
+													onclick={() => setLineDiscountType(line.clientKey, 'percent')}
+													aria-pressed={line.discount_type === 'percent'}
+													title="Percentage discount (%)"
+													class="px-2 py-1.5 text-xs font-semibold transition-colors disabled:cursor-not-allowed {line.discount_type === 'percent'
+														? isRequested
+															? 'bg-slate-400 text-white'
+															: 'bg-green-700 text-white'
+														: 'text-slate-600 hover:bg-slate-100 disabled:hover:bg-transparent'}"
+												>
+													%
+												</button>
+												<button
+													type="button"
+													disabled={isRequested}
+													onclick={() => setLineDiscountType(line.clientKey, 'amount')}
+													aria-pressed={line.discount_type === 'amount'}
+													title="Flat rate discount ($)"
+													class="border-l border-slate-200 px-2 py-1.5 text-xs font-semibold transition-colors disabled:cursor-not-allowed {line.discount_type === 'amount'
+														? isRequested
+															? 'bg-slate-400 text-white'
+															: 'bg-green-700 text-white'
+														: 'text-slate-600 hover:bg-slate-100 disabled:hover:bg-transparent'}"
+												>
+													$
+												</button>
+											</div>
+											{#if line.discount_type === 'amount'}
+												<input
+													type="number"
+													min="0"
+													step="0.01"
+													disabled={isRequested}
+													bind:value={line.discount_amount}
+													aria-label="Discount dollar amount"
+													class="block w-full min-w-0 flex-1 bg-transparent py-1.5 pr-2.5 pl-1.5 text-right text-sm tabular-nums text-slate-900 focus:outline-none disabled:cursor-not-allowed disabled:text-slate-400"
+												/>
 											{:else}
-												<span>-{formatCurrency(metrics.appliedDiscount, 2)}</span>
+												<input
+													type="number"
+													min="0"
+													max="100"
+													step="0.01"
+													disabled={isRequested}
+													bind:value={line.discount_percent}
+													aria-label="Discount percentage"
+													class="block w-full min-w-0 flex-1 bg-transparent py-1.5 pr-2.5 pl-1.5 text-right text-sm tabular-nums text-slate-900 focus:outline-none disabled:cursor-not-allowed disabled:text-slate-400"
+												/>
 											{/if}
 										</div>
-									{/if}
-								</div>
+										{#if metrics.appliedDiscount > 0}
+											<div class="flex items-center justify-end gap-1.5 px-1 text-right text-[11px] tabular-nums text-slate-400">
+												{#if isRequested}
+													<span>-{formatCurrency(metrics.appliedDiscount, 2)} disc</span>
+													<button
+														type="button"
+														onclick={() => clearLineDiscount(line.clientKey)}
+														class="font-medium text-blue-700 underline hover:text-blue-900"
+													>
+														Clear
+													</button>
+												{:else if line.discount_type === 'amount'}
+													<span>
+														{metrics.gross > 0
+															? ((metrics.appliedDiscount / metrics.gross) * 100).toFixed(1)
+															: '0.0'}% off
+													</span>
+												{:else}
+													<span>-{formatCurrency(metrics.appliedDiscount, 2)}</span>
+												{/if}
+											</div>
+										{/if}
+									</div>
+								{/if}
 							</td>
 
 							<td
@@ -1545,6 +2300,16 @@
 					line.qty.trim() === '0' &&
 					(line.bko.trim() === '' || line.bko.trim() === '0')}
 				{@const isRequested = isRequestedProductLine(line)}
+				{@const mobileMaropostConflict = !markedForRemoval ? getMaropostSkuConflict(line) : null}
+				{@const mobileMaropostConflictMessage = mobileMaropostConflict
+					? formatMaropostSkuConflictMessage(mobileMaropostConflict)
+					: null}
+				{@const mobileLineMeta = isSuperadminReviewMode && isRequested ? getLineMeta(line) : null}
+				{@const mobilePriceRequired = isRequested && !markedForRemoval && requiresRequestedPricing}
+				{@const mobileMissingUnitPrice =
+					mobilePriceRequired && isMissingRequiredPrice(line.unit_price)}
+				{@const mobileMissingBuyPrice =
+					mobilePriceRequired && isMissingRequiredPrice(line.buy_price)}
 				{@const isBlankMobileRow = !line.sku.trim() && !line.name.trim() && !line.from_catalog}
 				{@const isMobileEditing = Boolean(mobileEditingKeys[line.clientKey]) || isBlankMobileRow}
 				{@const parsedBuyPrice = parseOptionalNonNegativeNumber(line.buy_price)}
@@ -1566,7 +2331,43 @@
 								: 'border-blue-200/80'}"
 						>
 							<div class="flex flex-wrap items-center gap-2">
-								<span class="inline-flex h-6 min-w-6 items-center justify-center rounded-md bg-blue-100 px-1.5 text-xs font-bold text-blue-800">
+								{#if mobileMaropostConflict && mobileMaropostConflictMessage}
+									<button
+										type="button"
+										data-sku-conflict-badge
+										aria-label={mobileMaropostConflictMessage}
+										onmouseenter={(e) =>
+											showSkuConflictTooltip(
+												`mobile-${line.clientKey}`,
+												mobileMaropostConflictMessage,
+												e.currentTarget
+											)}
+										onmouseleave={() => hideSkuConflictTooltip(`mobile-${line.clientKey}`)}
+										onfocus={(e) =>
+											showSkuConflictTooltip(
+												`mobile-${line.clientKey}`,
+												mobileMaropostConflictMessage,
+												e.currentTarget
+											)}
+										onblur={() => hideSkuConflictTooltip(`mobile-${line.clientKey}`)}
+										onclick={(e) => {
+											e.stopPropagation();
+											showSkuConflictTooltip(
+												`mobile-${line.clientKey}`,
+												mobileMaropostConflictMessage,
+												e.currentTarget
+											);
+										}}
+										class="inline-flex h-5 w-5 shrink-0 cursor-help items-center justify-center rounded-full bg-red-600 text-[11px] font-bold text-white shadow-xs ring-2 ring-red-200 transition-colors hover:bg-red-700 focus:ring-red-400 focus:outline-none"
+									>
+										<span aria-hidden="true">!</span>
+									</button>
+								{/if}
+								<span
+									class="inline-flex h-6 min-w-6 items-center justify-center rounded-md px-1.5 text-xs font-bold {mobileMaropostConflict
+										? 'bg-red-100 text-red-800'
+										: 'bg-blue-100 text-blue-800'}"
+								>
 									#{idx + 1}
 								</span>
 								{#if !markedForRemoval}
@@ -1705,13 +2506,18 @@
 								{/if}
 
 								<div class="min-w-0 flex-1 space-y-2">
-									<label class="block text-[11px] font-semibold text-slate-500">
+									<label
+										class="block text-[11px] font-semibold {mobileMaropostConflict
+											? 'text-red-600'
+											: 'text-slate-500'}"
+									>
 										SKU
 										<input
 											type="text"
 											maxlength={ORDER_FIELD_LIMITS.sku}
 											bind:value={line.sku}
 											placeholder="SKU"
+											aria-invalid={Boolean(mobileMaropostConflict)}
 											oninput={(e) => {
 												if (line.from_catalog) {
 													line.image_url = null;
@@ -1729,7 +2535,9 @@
 												);
 											}}
 											onkeydown={(e) => handleInlineKeydown(e, line.clientKey, 'sku', line.sku)}
-											class="mt-0.5 block w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono text-xs font-semibold text-slate-800 focus:border-green-700 focus:outline-none"
+											class="mt-0.5 block w-full rounded-lg border px-2.5 py-1.5 font-mono text-xs font-semibold focus:outline-none {mobileMaropostConflict
+												? 'border-red-400 bg-red-50/30 text-red-600 focus:border-red-600'
+												: 'border-slate-200 bg-white text-slate-800 focus:border-green-700'}"
 										/>
 									</label>
 
@@ -1797,25 +2605,39 @@
 							</div>
 
 							<div>
-								<span class="block text-[11px] font-semibold text-slate-600">List Price ($)</span>
-								<div class="mt-1 flex h-10 items-center rounded-lg border border-slate-200 bg-white px-2.5 focus-within:border-green-700 focus-within:ring-2 focus-within:ring-green-600/15">
+								<span class="block text-[11px] font-semibold text-slate-600">
+									List Price ($){mobilePriceRequired ? ' *' : ''}
+								</span>
+								<div
+									class="mt-1 flex h-10 items-center rounded-lg border bg-white px-2.5 focus-within:border-green-700 focus-within:ring-2 focus-within:ring-green-600/15 {mobileMissingUnitPrice
+										? 'border-amber-400'
+										: 'border-slate-200'}"
+								>
 									<span class="text-sm font-semibold text-slate-500">$</span>
 									<input
 										type="number"
-										min="0"
+										min={mobilePriceRequired ? '0.01' : '0'}
 										step="0.01"
+										required={mobilePriceRequired}
 										placeholder="0.00"
 										bind:value={line.unit_price}
 										aria-label="List price"
 										class="block min-w-0 flex-1 bg-transparent pl-1 text-right text-sm font-bold tabular-nums text-slate-900 placeholder:font-normal placeholder:text-slate-300 focus:outline-none"
 									/>
 								</div>
-								<div class="mt-1.5 flex items-center rounded-lg border border-blue-200 bg-white px-2.5 focus-within:border-green-700 focus-within:ring-2 focus-within:ring-green-600/15">
-									<span class="shrink-0 text-[11px] font-medium text-slate-500">Buy $</span>
+								<div
+									class="mt-1.5 flex items-center rounded-lg border bg-white px-2.5 focus-within:border-green-700 focus-within:ring-2 focus-within:ring-green-600/15 {mobileMissingBuyPrice
+										? 'border-amber-400'
+										: 'border-blue-200'}"
+								>
+									<span class="shrink-0 text-[11px] font-medium text-slate-500">
+										Buy{mobilePriceRequired ? '*' : ''} $
+									</span>
 									<input
 										type="number"
-										min="0"
+										min={mobilePriceRequired ? '0.01' : '0'}
 										step="0.01"
+										required={mobilePriceRequired}
 										placeholder="0.00"
 										bind:value={line.buy_price}
 										aria-label="Buy price"
@@ -1825,90 +2647,212 @@
 							</div>
 						</div>
 
-						<div class="grid grid-cols-2 items-end gap-3">
-							<div
-								class="block min-w-0 text-[11px] font-semibold text-slate-600 opacity-55"
-								title="Discounts do not apply to requested products"
-							>
-								<div class="flex items-center justify-between gap-1">
-									<span>Discount</span>
-									<div class="inline-flex overflow-hidden rounded border border-slate-200 bg-white" role="group" aria-label="Discount type">
-										<button
-											type="button"
-											disabled={true}
-											aria-pressed={line.discount_type === 'percent'}
-											title="Percentage discount (%)"
-											class="px-1.5 py-0.5 text-[10px] font-semibold disabled:cursor-not-allowed {line.discount_type === 'percent'
-												? 'bg-slate-400 text-white'
-												: 'text-slate-600'}"
-										>
-											%
-										</button>
-										<button
-											type="button"
-											disabled={true}
-											aria-pressed={line.discount_type === 'amount'}
-											title="Flat rate discount ($)"
-											class="border-l border-slate-200 px-1.5 py-0.5 text-[10px] font-semibold disabled:cursor-not-allowed {line.discount_type === 'amount'
-												? 'bg-slate-400 text-white'
-												: 'text-slate-600'}"
-										>
-											$
-										</button>
+						{#if isSuperadminReviewMode}
+							{@const mobileMissingCreateFields = getMissingMaropostProductFields({
+								sku: line.sku,
+								name: line.name,
+								buy_price: line.buy_price,
+								unit_price: line.unit_price,
+								brand: mobileLineMeta?.brand ?? '',
+								supplier_id: mobileLineMeta?.supplier_id ?? ''
+							})}
+							{@const mobileIsCreatingProduct = Boolean(creatingLineKeys[line.clientKey])}
+							<div class="space-y-2.5">
+								<div class="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+									<div>
+										<span class="mb-1 block text-[11px] font-semibold text-slate-600">Brand</span>
+										<SearchableDropdown
+											label="Brand"
+											placeholder="Select Brand"
+											searchPlaceholder="Search brand..."
+											value={mobileLineMeta?.brand ?? ''}
+											displayValue={mobileLineMeta?.brand ?? ''}
+											options={brandDropdownOptions}
+											loading={brandsLoading}
+											error={brandsError}
+											emptyMessage={brandsConfigured
+												? 'No brands returned from Maropost.'
+												: 'Maropost API is not configured.'}
+											noMatchMessage="No matching brands found."
+											onOpen={() => {
+												if (brandOptions.length === 0 || brandsError) {
+													void ensureBrandsLoaded();
+												}
+											}}
+											onRetry={() => void ensureBrandsLoaded(true)}
+											onSelect={(option) =>
+												updateLineMeta(line, { brand: option?.value ?? '' })}
+										/>
+									</div>
+									<div>
+										<span class="mb-1 block text-[11px] font-semibold text-slate-600">Supplier</span>
+										<SearchableDropdown
+											label="Supplier"
+											placeholder="Select Supplier"
+											searchPlaceholder="Search company or ID..."
+											value={mobileLineMeta?.supplier_id ?? ''}
+											displayValue={mobileLineMeta?.supplier_name ?? ''}
+											options={supplierDropdownOptions}
+											loading={suppliersLoading}
+											error={suppliersError}
+											emptyMessage={suppliersConfigured
+												? 'No suppliers returned from Maropost.'
+												: 'Maropost API is not configured.'}
+											noMatchMessage="No matching suppliers found."
+											onOpen={() => {
+												if (supplierOptions.length === 0 || suppliersError) {
+													void ensureSuppliersLoaded();
+												}
+											}}
+											onRetry={() => void ensureSuppliersLoaded(true)}
+											onSelect={(option) =>
+												updateLineMeta(line, {
+													supplier_id: option?.value ?? '',
+													supplier_name: option?.label ?? ''
+												})}
+										/>
 									</div>
 								</div>
-								{#if line.discount_type === 'amount'}
-									<input
-										type="number"
-										min="0"
-										step="0.01"
-										disabled={true}
-										bind:value={line.discount_amount}
-										aria-label="Discount dollar amount"
-										class="mt-1 block h-10 w-full rounded-lg border border-slate-200 bg-white px-2.5 text-right text-sm tabular-nums disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-400"
-									/>
-								{:else}
-									<input
-										type="number"
-										min="0"
-										max="100"
-										step="0.01"
-										disabled={true}
-										bind:value={line.discount_percent}
-										aria-label="Discount percentage"
-										class="mt-1 block h-10 w-full rounded-lg border border-slate-200 bg-white px-2.5 text-right text-sm tabular-nums disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-400"
-									/>
-								{/if}
-							</div>
 
-							<div
-								class="block text-[11px] font-semibold text-slate-600"
-								title={grossProfit.marginPercent !== null
-									? `Gross profit margin: ${grossProfit.marginPercent.toFixed(2)}% (${formatCurrency(grossProfit.unitProfit ?? 0, 2)}/unit, ${formatCurrency(grossProfit.lineProfit ?? 0, 2)} total)`
-									: 'Gross profit margin unavailable (requires buy price and list price)'}
-							>
-								<span>Gross Profit</span>
-								<div
-									class="mt-1 flex min-h-10 items-center justify-between gap-2 rounded-lg border border-slate-200/80 bg-white/80 px-2.5 text-sm font-semibold tabular-nums {grossProfit.marginPercent ===
-									null
-										? 'justify-end font-normal text-slate-400'
-										: grossProfit.marginPercent < 20
-											? 'text-red-600'
-											: 'text-emerald-700'}"
+								<button
+									type="button"
+									disabled={mobileIsCreatingProduct || markedForRemoval || Boolean(mobileMaropostConflict)}
+									onclick={() => void handleCreateProductInMaropost(line)}
+									title={mobileMaropostConflictMessage
+										? mobileMaropostConflictMessage
+										: mobileMissingCreateFields.length > 0
+											? `Fill in ${mobileMissingCreateFields.join(', ')} before creating in Maropost`
+											: 'Create this product in Maropost and add to catalog'}
+									class="inline-flex min-h-9 w-full items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-60 {!mobileMaropostConflict &&
+									mobileMissingCreateFields.length === 0
+										? 'bg-green-700 text-white hover:bg-green-800'
+										: 'border border-slate-300 bg-white text-slate-600 hover:bg-slate-50'}"
 								>
-									{#if grossProfit.marginPercent !== null}
-										{#if grossProfit.lineProfit !== null}
-											<span class="text-xs font-medium text-slate-500">
-												{formatCurrency(grossProfit.lineProfit, 2)}
-											</span>
-										{/if}
-										<span>{grossProfit.marginPercent.toFixed(2)}%</span>
+									{#if mobileIsCreatingProduct}
+										<svg class="h-3.5 w-3.5 animate-spin" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+											<circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="3"></circle>
+											<path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v3a5 5 0 00-5 5H4z"></path>
+										</svg>
+										<span>Creating...</span>
 									{:else}
-										<span>&mdash;</span>
+										<span>Create in Maropost</span>
 									{/if}
+								</button>
+
+								<div
+									class="block text-[11px] font-semibold text-slate-600"
+									title={grossProfit.marginPercent !== null
+										? `Gross profit margin: ${grossProfit.marginPercent.toFixed(2)}% (${formatCurrency(grossProfit.unitProfit ?? 0, 2)}/unit, ${formatCurrency(grossProfit.lineProfit ?? 0, 2)} total)`
+										: 'Gross profit margin unavailable (requires buy price and list price)'}
+								>
+									<span>Gross Profit</span>
+									<div
+										class="mt-1 flex min-h-10 items-center justify-between gap-2 rounded-lg border border-slate-200/80 bg-white/80 px-2.5 text-sm font-semibold tabular-nums {grossProfit.marginPercent ===
+										null
+											? 'justify-end font-normal text-slate-400'
+											: grossProfit.marginPercent < 20
+												? 'text-red-600'
+												: 'text-emerald-700'}"
+									>
+										{#if grossProfit.marginPercent !== null}
+											{#if grossProfit.lineProfit !== null}
+												<span class="text-xs font-medium text-slate-500">
+													{formatCurrency(grossProfit.lineProfit, 2)}
+												</span>
+											{/if}
+											<span>{grossProfit.marginPercent.toFixed(2)}%</span>
+										{:else}
+											<span>&mdash;</span>
+										{/if}
+									</div>
 								</div>
 							</div>
-						</div>
+						{:else}
+							<div class="grid grid-cols-2 items-end gap-3">
+								<div
+									class="block min-w-0 text-[11px] font-semibold text-slate-600 opacity-55"
+									title="Discounts do not apply to requested products"
+								>
+									<div class="flex items-center justify-between gap-1">
+										<span>Discount</span>
+										<div class="inline-flex overflow-hidden rounded border border-slate-200 bg-white" role="group" aria-label="Discount type">
+											<button
+												type="button"
+												disabled={true}
+												aria-pressed={line.discount_type === 'percent'}
+												title="Percentage discount (%)"
+												class="px-1.5 py-0.5 text-[10px] font-semibold disabled:cursor-not-allowed {line.discount_type === 'percent'
+													? 'bg-slate-400 text-white'
+													: 'text-slate-600'}"
+											>
+												%
+											</button>
+											<button
+												type="button"
+												disabled={true}
+												aria-pressed={line.discount_type === 'amount'}
+												title="Flat rate discount ($)"
+												class="border-l border-slate-200 px-1.5 py-0.5 text-[10px] font-semibold disabled:cursor-not-allowed {line.discount_type === 'amount'
+													? 'bg-slate-400 text-white'
+													: 'text-slate-600'}"
+											>
+												$
+											</button>
+										</div>
+									</div>
+									{#if line.discount_type === 'amount'}
+										<input
+											type="number"
+											min="0"
+											step="0.01"
+											disabled={true}
+											bind:value={line.discount_amount}
+											aria-label="Discount dollar amount"
+											class="mt-1 block h-10 w-full rounded-lg border border-slate-200 bg-white px-2.5 text-right text-sm tabular-nums disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-400"
+										/>
+									{:else}
+										<input
+											type="number"
+											min="0"
+											max="100"
+											step="0.01"
+											disabled={true}
+											bind:value={line.discount_percent}
+											aria-label="Discount percentage"
+											class="mt-1 block h-10 w-full rounded-lg border border-slate-200 bg-white px-2.5 text-right text-sm tabular-nums disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-400"
+										/>
+									{/if}
+								</div>
+
+								<div
+									class="block text-[11px] font-semibold text-slate-600"
+									title={grossProfit.marginPercent !== null
+										? `Gross profit margin: ${grossProfit.marginPercent.toFixed(2)}% (${formatCurrency(grossProfit.unitProfit ?? 0, 2)}/unit, ${formatCurrency(grossProfit.lineProfit ?? 0, 2)} total)`
+										: 'Gross profit margin unavailable (requires buy price and list price)'}
+								>
+									<span>Gross Profit</span>
+									<div
+										class="mt-1 flex min-h-10 items-center justify-between gap-2 rounded-lg border border-slate-200/80 bg-white/80 px-2.5 text-sm font-semibold tabular-nums {grossProfit.marginPercent ===
+										null
+											? 'justify-end font-normal text-slate-400'
+											: grossProfit.marginPercent < 20
+												? 'text-red-600'
+												: 'text-emerald-700'}"
+									>
+										{#if grossProfit.marginPercent !== null}
+											{#if grossProfit.lineProfit !== null}
+												<span class="text-xs font-medium text-slate-500">
+													{formatCurrency(grossProfit.lineProfit, 2)}
+												</span>
+											{/if}
+											<span>{grossProfit.marginPercent.toFixed(2)}%</span>
+										{:else}
+											<span>&mdash;</span>
+										{/if}
+									</div>
+								</div>
+							</div>
+						{/if}
 
 						<!-- 4. Card Footer Bar -->
 						<div
@@ -2721,6 +3665,24 @@
 					{/if}
 				</button>
 			</div>
+		</div>
+	</div>
+{/if}
+
+{#if skuConflictTooltip}
+	<div
+		role="tooltip"
+		class="pointer-events-none fixed z-50 max-w-xs -translate-y-1/2 rounded-lg border border-red-400/40 bg-slate-900 px-3 py-2 text-xs leading-snug font-medium text-white shadow-lg"
+		style="top: {skuConflictTooltip.top}px; left: {skuConflictTooltip.left}px;"
+	>
+		<div class="flex items-start gap-2">
+			<span
+				class="mt-0.5 inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-red-600 text-[10px] font-bold text-white"
+				aria-hidden="true"
+			>
+				!
+			</span>
+			<span>{skuConflictTooltip.message}</span>
 		</div>
 	</div>
 {/if}

@@ -43,6 +43,7 @@ export const ORDER_TYPE_OPTIONS = ['Sales Order', 'Quote'] as const;
 export const ORDER_STATUS_OPTIONS = [
 	'For Review',
 	'Under Review',
+	'Quote Ready',
 	'New',
 	'Pending',
 	'Approved',

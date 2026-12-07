@@ -101,6 +101,8 @@
 				return 'bg-indigo-50 text-indigo-700 ring-indigo-600/20';
 			case 'Under Review':
 				return 'bg-sky-50 text-sky-700 ring-sky-600/20';
+			case 'Quote Ready':
+				return 'bg-teal-50 text-teal-700 ring-teal-600/20';
 			case 'For Review':
 			case 'Pending':
 				return 'bg-amber-50 text-amber-800 ring-amber-600/20';

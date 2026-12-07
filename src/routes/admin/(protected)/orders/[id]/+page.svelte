@@ -39,6 +39,24 @@
 
 	const updateSucceeded = $derived(Boolean(form && 'success' in form && form.success));
 	const reviewJustStarted = $derived(Boolean(form && 'reviewStarted' in form && form.reviewStarted));
+	const reviewAction = $derived(
+		form && 'reviewAction' in form && typeof form.reviewAction === 'string'
+			? form.reviewAction
+			: null
+	);
+	const quoteReadyNotification = $derived(
+		form &&
+			'quoteReadyNotification' in form &&
+			form.quoteReadyNotification &&
+			typeof form.quoteReadyNotification === 'object'
+			? (form.quoteReadyNotification as {
+					attempted?: boolean;
+					sent?: boolean;
+					recipientEmail?: string | null;
+					warning?: string | null;
+				})
+			: null
+	);
 
 	$effect(() => {
 		if (data.created) {
@@ -75,6 +93,8 @@
 				return 'bg-red-50 text-red-700 ring-red-600/20';
 			case 'Under Review':
 				return 'bg-sky-50 text-sky-700 ring-sky-600/20';
+			case 'Quote Ready':
+				return 'bg-teal-50 text-teal-700 ring-teal-600/20';
 			case 'For Review':
 			case 'Pending':
 				return 'bg-amber-50 text-amber-800 ring-amber-600/20';
@@ -156,6 +176,31 @@
 		<div class="rounded-lg border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-800" role="status">
 			Review started. This order is now <strong>Under Review</strong> and locked for sales users.
 		</div>
+	{:else if updateSucceeded && reviewAction === 'quote_ready'}
+		<div class="space-y-2">
+			<div class="rounded-lg border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-800" role="status">
+				Status changed to <strong>Quote Ready</strong>.
+				{#if quoteReadyNotification?.sent && quoteReadyNotification.recipientEmail}
+					Notification email sent to <strong>{quoteReadyNotification.recipientEmail}</strong>.
+				{:else if quoteReadyNotification?.sent}
+					Notification email sent to the order creator.
+				{/if}
+			</div>
+			{#if quoteReadyNotification && !quoteReadyNotification.sent}
+				<div class="rounded-lg border border-amber-200 bg-amber-50 p-3.5 text-sm text-amber-900" role="alert">
+					Order saved as <strong>Quote Ready</strong>, but the notification email could not be sent:
+					{quoteReadyNotification.warning || 'Unknown email error.'}
+				</div>
+			{/if}
+		</div>
+	{:else if updateSucceeded && reviewAction === 'save_draft'}
+		<div class="rounded-lg border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-800" role="status">
+			Draft saved. This order remains <strong>Under Review</strong>.
+		</div>
+	{:else if updateSucceeded && reviewAction === 'cancel'}
+		<div class="rounded-lg border border-slate-200 bg-slate-50 p-4 text-sm text-slate-800" role="status">
+			Order marked as <strong>Cancelled</strong>.
+		</div>
 	{:else if updateSucceeded}
 		<div class="rounded-lg border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-800" role="status">
 			{data.orderType} updated successfully.
@@ -175,6 +220,7 @@
 		action="?/update"
 		{initialValues}
 		{initialCustomer}
+		creatorSummary={data.creatorSummary}
 		shippingOptions={data.shippingOptions}
 		{canManageShipping}
 		readOnly={isReadOnlyForSales}

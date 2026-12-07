@@ -62,6 +62,7 @@
 		formError?: string | null;
 		cancelHref?: string;
 		draftStorageKey?: string | null;
+		creatorSummary?: { name: string | null; email: string } | null;
 	}
 
 	let {
@@ -78,7 +79,8 @@
 		fieldErrors = {},
 		formError = null,
 		cancelHref = '/admin/orders',
-		draftStorageKey = null
+		draftStorageKey = null,
+		creatorSummary = null
 	}: Props = $props();
 
 	let selectedCustomer = $state<CustomerSearchOption | null>(null);
@@ -138,6 +140,9 @@
 	const activePreviewUrls = new Set<string>();
 
 	let submitting = $state(false);
+	let activeSubmitIntent = $state<'default' | 'save_draft' | 'quote_ready' | 'cancel'>('default');
+	let cancelOrderModalOpen = $state(false);
+	let cancelOrderSubmitBtnEl: HTMLButtonElement | undefined = $state();
 	let newCustomerUsernameTaken = $state(false);
 	let newCustomerUsernameChecking = $state(false);
 	let formEl: HTMLFormElement | undefined = $state();
@@ -736,14 +741,58 @@
 
 	const requiresRequestedPricing = $derived(requiresRequestedLinePricing(orderStatus));
 
-	const submitLabel = $derived(
-		submitting
-			? 'Submitting for Review...'
-			: creatingNewCustomer && newCustomerUsernameChecking
-				? 'Checking Username...'
-				: 'Submit for Review'
+	const unresolvedRequestedLineCount = $derived(
+		lines.filter((line) => {
+			const markedForRemoval =
+				line.id !== null &&
+				line.qty.trim() === '0' &&
+				(line.bko.trim() === '' || line.bko.trim() === '0');
+			return !markedForRemoval && isRequestedProductLine(line);
+		}).length
 	);
+
+	const submitLabel = $derived(
+		mode === 'edit'
+			? submitting
+				? 'Saving Changes...'
+				: creatingNewCustomer && newCustomerUsernameChecking
+					? 'Checking Username...'
+					: 'Save Changes'
+			: submitting
+				? 'Submitting for Review...'
+				: creatingNewCustomer && newCustomerUsernameChecking
+					? 'Checking Username...'
+					: 'Submit for Review'
+	);
+
+	function resolveIntentFromSubmitter(
+		submitter: HTMLElement | null | undefined
+	): 'default' | 'save_draft' | 'quote_ready' | 'cancel' {
+		const raw = submitter?.getAttribute('data-submit-intent')?.trim();
+		if (raw === 'save_draft' || raw === 'quote_ready' || raw === 'cancel') {
+			return raw;
+		}
+		return activeSubmitIntent;
+	}
+
+	function triggerCancelOrderSubmit() {
+		if (submitting) return;
+		activeSubmitIntent = 'cancel';
+		if (cancelOrderSubmitBtnEl) {
+			cancelOrderSubmitBtnEl.click();
+		} else {
+			formEl?.requestSubmit();
+		}
+	}
 </script>
+
+<svelte:window
+	onkeydown={(e) => {
+		if (e.key === 'Escape' && cancelOrderModalOpen && !submitting) {
+			cancelOrderModalOpen = false;
+		}
+	}}
+/>
 
 <form
 	bind:this={formEl}
@@ -751,22 +800,36 @@
 	{action}
 	enctype="multipart/form-data"
 	class="space-y-6"
-	use:enhance={({ formData, cancel }) => {
+	use:enhance={({ formData, submitter, cancel }) => {
 		if (readOnly) {
 			cancel();
 			return;
 		}
-		if (creatingNewCustomer && newCustomerUsernameChecking) {
-			toast.warning('Checking username', {
-				message: 'Please wait for the Maropost username check to finish before submitting.'
+
+		const intent = resolveIntentFromSubmitter(submitter);
+
+		if (intent === 'quote_ready' && unresolvedRequestedLineCount > 0) {
+			toast.error('Resolve requested products first', {
+				message: `Create or replace all ${unresolvedRequestedLineCount} "Will be requested" product${unresolvedRequestedLineCount === 1 ? '' : 's'} in Maropost before marking Quote Ready.`
 			});
+			activeSubmitIntent = 'default';
 			cancel();
 			return;
 		}
-		if (creatingNewCustomer && newCustomerUsernameTaken) {
+
+		if (creatingNewCustomer && newCustomerUsernameChecking && intent !== 'cancel') {
+			toast.warning('Checking username', {
+				message: 'Please wait for the Maropost username check to finish before submitting.'
+			});
+			activeSubmitIntent = 'default';
+			cancel();
+			return;
+		}
+		if (creatingNewCustomer && newCustomerUsernameTaken && intent !== 'cancel') {
 			toast.error('Invalid or duplicate username', {
 				message: 'Please choose or generate an available username before submitting.'
 			});
+			activeSubmitIntent = 'default';
 			cancel();
 			return;
 		}
@@ -778,9 +841,13 @@
 				}
 			}
 		}
+		formData.set('submit_intent', intent);
+		activeSubmitIntent = intent;
 		submitting = true;
 		return async ({ result, update }) => {
 			submitting = false;
+			activeSubmitIntent = 'default';
+			cancelOrderModalOpen = false;
 			if (result.type === 'redirect' || result.type === 'success') {
 				toast.clear();
 				clearAllPendingLineImages(mode === 'create');
@@ -802,7 +869,43 @@
 				confirmClearDraft = false;
 			}
 			await update({ reset: false });
-			if (result.type === 'failure') {
+			if (result.type === 'success') {
+				const successData = result.data as
+					| {
+							reviewAction?: string;
+							quoteReadyNotification?: {
+								sent?: boolean;
+								recipientEmail?: string | null;
+								warning?: string | null;
+							};
+					  }
+					| undefined;
+
+				if (successData?.reviewAction === 'quote_ready') {
+					const notif = successData.quoteReadyNotification;
+					if (notif?.sent) {
+						toast.success('Order marked Quote Ready', {
+							message: notif.recipientEmail
+								? `Notification email sent to ${notif.recipientEmail}.`
+								: 'Notification email sent to the order creator.'
+						});
+					} else {
+						toast.warning('Order marked Quote Ready', {
+							message:
+								notif?.warning ||
+								'Status updated to Quote Ready, but the creator notification email could not be sent.'
+						});
+					}
+				} else if (successData?.reviewAction === 'save_draft') {
+					toast.success('Draft saved', {
+						message: 'Changes saved. Order remains Under Review.'
+					});
+				} else if (successData?.reviewAction === 'cancel') {
+					toast.success('Order cancelled', {
+						message: 'Order status changed to Cancelled.'
+					});
+				}
+			} else if (result.type === 'failure') {
 				const failureData = result.data as
 					| { error?: string | null; fieldErrors?: Record<string, string> | null }
 					| undefined;
@@ -1033,21 +1136,136 @@
 	/>
 	</fieldset>
 
-	<div class="flex flex-col-reverse gap-3 border-t border-slate-200 pt-5 sm:flex-row sm:items-center sm:justify-end">
-		<a
-			href={cancelHref}
-			class="inline-flex min-h-11 items-center justify-center rounded-lg border border-slate-300 bg-white px-5 py-2.5 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50"
-		>
-			{readOnly ? 'Back to Orders' : 'Cancel'}
-		</a>
-		{#if !readOnly}
-			<button
-				type="submit"
-				disabled={submitting || (creatingNewCustomer && (newCustomerUsernameTaken || newCustomerUsernameChecking))}
-				class="inline-flex min-h-11 items-center justify-center rounded-lg bg-green-700 px-6 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-green-800 disabled:opacity-60"
-			>
-				{submitLabel}
-			</button>
+	<div class="space-y-3 border-t border-slate-200 pt-5">
+		{#if isSuperadminReviewMode && !readOnly}
+			{#if unresolvedRequestedLineCount > 0}
+				<div class="rounded-lg border border-amber-200 bg-amber-50 px-4 py-2.5 text-xs text-amber-900">
+					Resolve all {unresolvedRequestedLineCount} <span class="font-semibold">"Will be requested"</span> product{unresolvedRequestedLineCount === 1 ? '' : 's'} (create in Maropost or replace with catalog items) before marking <span class="font-semibold">Quote Ready</span>. You can still use <span class="font-semibold">Save Draft</span> to save progress while <span class="font-semibold">Under Review</span>.
+				</div>
+			{:else}
+				<div class="rounded-lg border border-teal-200 bg-teal-50 px-4 py-2.5 text-xs text-teal-900">
+					Submitting will change the status to <span class="font-semibold">Quote Ready</span>
+					{#if creatorSummary}
+						and notify <span class="font-semibold">{creatorSummary.name ? `${creatorSummary.name} (${creatorSummary.email})` : creatorSummary.email}</span> by email.
+					{:else}
+						and email the order creator.
+					{/if}
+				</div>
+			{/if}
 		{/if}
+
+		<div class="flex flex-col-reverse gap-3 sm:flex-row sm:items-center sm:justify-end">
+			{#if isSuperadminReviewMode && !readOnly}
+				<a
+					href={cancelHref}
+					class="inline-flex min-h-11 items-center justify-center rounded-lg border border-slate-300 bg-white px-5 py-2.5 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50"
+				>
+					Back
+				</a>
+				<button
+					type="button"
+					disabled={submitting}
+					onclick={() => (cancelOrderModalOpen = true)}
+					class="inline-flex min-h-11 items-center justify-center rounded-lg border border-red-200 bg-red-50 px-5 py-2.5 text-sm font-medium text-red-700 transition-colors hover:bg-red-100 disabled:opacity-60"
+				>
+					Cancel Order
+				</button>
+				<button
+					type="submit"
+					formnovalidate
+					data-submit-intent="save_draft"
+					disabled={submitting || (creatingNewCustomer && (newCustomerUsernameTaken || newCustomerUsernameChecking))}
+					class="inline-flex min-h-11 items-center justify-center rounded-lg border border-slate-300 bg-white px-5 py-2.5 text-sm font-semibold text-slate-800 transition-colors hover:bg-slate-50 disabled:opacity-60"
+				>
+					{submitting && activeSubmitIntent === 'save_draft' ? 'Saving Draft...' : 'Save Draft'}
+				</button>
+				<button
+					type="submit"
+					data-submit-intent="quote_ready"
+					disabled={submitting || unresolvedRequestedLineCount > 0 || (creatingNewCustomer && (newCustomerUsernameTaken || newCustomerUsernameChecking))}
+					title={unresolvedRequestedLineCount > 0
+						? 'Create or replace all "Will be requested" products in Maropost first'
+						: 'Mark Quote Ready and notify creator'}
+					class="inline-flex min-h-11 items-center justify-center rounded-lg bg-green-700 px-6 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-green-800 disabled:cursor-not-allowed disabled:opacity-60"
+				>
+					{submitting && activeSubmitIntent === 'quote_ready'
+						? 'Submitting Quote Ready...'
+						: 'Submit & Mark Quote Ready'}
+				</button>
+				<button
+					bind:this={cancelOrderSubmitBtnEl}
+					type="submit"
+					formnovalidate
+					data-submit-intent="cancel"
+					class="hidden"
+					aria-hidden="true"
+					tabindex="-1"
+				></button>
+			{:else}
+				<a
+					href={cancelHref}
+					class="inline-flex min-h-11 items-center justify-center rounded-lg border border-slate-300 bg-white px-5 py-2.5 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50"
+				>
+					{readOnly ? 'Back to Orders' : 'Cancel'}
+				</a>
+				{#if !readOnly}
+					<button
+						type="submit"
+						data-submit-intent="default"
+						disabled={submitting || (creatingNewCustomer && (newCustomerUsernameTaken || newCustomerUsernameChecking))}
+						class="inline-flex min-h-11 items-center justify-center rounded-lg bg-green-700 px-6 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-green-800 disabled:opacity-60"
+					>
+						{submitLabel}
+					</button>
+				{/if}
+			{/if}
+		</div>
 	</div>
 </form>
+
+{#if cancelOrderModalOpen}
+	<div class="fixed inset-0 z-50 flex items-center justify-center p-4">
+		<button
+			type="button"
+			aria-label="Close cancel order confirmation"
+			onclick={() => {
+				if (!submitting) cancelOrderModalOpen = false;
+			}}
+			class="fixed inset-0 bg-slate-900/50 backdrop-blur-[1px]"
+		></button>
+
+		<div
+			role="dialog"
+			aria-modal="true"
+			aria-labelledby="cancel-review-order-title"
+			class="relative z-10 w-full max-w-md rounded-xl border border-slate-200 bg-white p-6 shadow-xl"
+		>
+			<h2 id="cancel-review-order-title" class="text-lg font-semibold text-slate-900">
+				Cancel Order?
+			</h2>
+			<p class="mt-2 text-sm text-slate-600">
+				This will change the order status from <span class="font-semibold text-sky-700">Under Review</span> to{' '}
+				<span class="font-semibold text-red-700">Cancelled</span> without sending a Quote Ready email notification.
+			</p>
+
+			<div class="mt-5 flex items-center justify-end gap-2">
+				<button
+					type="button"
+					disabled={submitting}
+					onclick={() => (cancelOrderModalOpen = false)}
+					class="min-h-10 rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-60"
+				>
+					Keep Reviewing
+				</button>
+				<button
+					type="button"
+					disabled={submitting}
+					onclick={triggerCancelOrderSubmit}
+					class="min-h-10 rounded-lg bg-red-600 px-4 py-2 text-sm font-semibold text-white hover:bg-red-700 disabled:opacity-60"
+				>
+					{submitting && activeSubmitIntent === 'cancel' ? 'Cancelling...' : 'Confirm Cancel Order'}
+				</button>
+			</div>
+		</div>
+	</div>
+{/if}

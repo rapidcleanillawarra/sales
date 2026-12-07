@@ -1,0 +1,140 @@
+import type { SupabaseClient } from '@supabase/supabase-js';
+import type { Database } from '#lib/database.types.ts';
+import type { OrderType } from '#lib/orders/constants.ts';
+import { buildQuoteReadyEmail } from '#lib/orders/quote-ready-email.ts';
+import { getEmailConfig, isValidEmailAddress, sendEmail } from '#lib/server/email.ts';
+import { getSupabaseAdminClient } from '#lib/server/supabase-admin.ts';
+
+export interface OrderCreatorSummary {
+	name: string | null;
+	email: string;
+}
+
+export interface QuoteReadyNotificationResult {
+	attempted: boolean;
+	sent: boolean;
+	recipientEmail: string | null;
+	recipientName: string | null;
+	warning: string | null;
+}
+
+export async function loadOrderCreatorSummary(
+	supabase: SupabaseClient<Database>,
+	createdByUserId: string | null
+): Promise<OrderCreatorSummary | null> {
+	const userId = createdByUserId?.trim();
+	if (!userId) return null;
+
+	const lookupClient = getSupabaseAdminClient() ?? supabase;
+	const { data, error } = await lookupClient
+		.from('profiles')
+		.select('email, full_name')
+		.eq('id', userId)
+		.maybeSingle();
+
+	if (error || !data) {
+		return null;
+	}
+
+	const email = (data.email ?? '').trim();
+	if (!email) {
+		return null;
+	}
+
+	return {
+		name: data.full_name?.trim() || null,
+		email
+	};
+}
+
+export async function notifyOrderCreatorQuoteReady(params: {
+	supabase: SupabaseClient<Database>;
+	orderId: number;
+	orderNumber: string;
+	orderType: OrderType;
+	customerDisplayName: string;
+	createdByUserId: string | null;
+	reviewerUserId: string;
+	reviewerEmail: string | null;
+	lineCount: number;
+	grandTotal: number;
+	taxInclusive: boolean;
+	origin: string;
+}): Promise<QuoteReadyNotificationResult> {
+	const creator = await loadOrderCreatorSummary(params.supabase, params.createdByUserId);
+
+	if (!creator || !isValidEmailAddress(creator.email)) {
+		return {
+			attempted: false,
+			sent: false,
+			recipientEmail: creator?.email ?? null,
+			recipientName: creator?.name ?? null,
+			warning: 'No valid email address is recorded for the order creator.'
+		};
+	}
+
+	try {
+		const emailConfig = await getEmailConfig(params.supabase);
+		if (!emailConfig.isConfigured) {
+			return {
+				attempted: false,
+				sent: false,
+				recipientEmail: creator.email,
+				recipientName: creator.name,
+				warning: 'Email notifications are not configured (check Settings → Email).'
+			};
+		}
+
+		const reviewerSummary = await loadOrderCreatorSummary(
+			params.supabase,
+			params.reviewerUserId
+		);
+
+		const orderUrl = new URL(`/admin/orders/${params.orderId}`, params.origin).toString();
+		const emailContent = buildQuoteReadyEmail({
+			orderId: params.orderId,
+			orderNumber: params.orderNumber,
+			orderType: params.orderType,
+			customerDisplayName: params.customerDisplayName,
+			recipientName: creator.name,
+			recipientEmail: creator.email,
+			reviewerName: reviewerSummary?.name ?? null,
+			reviewerEmail: reviewerSummary?.email ?? params.reviewerEmail,
+			lineCount: params.lineCount,
+			grandTotal: params.grandTotal,
+			taxInclusive: params.taxInclusive,
+			orderUrl
+		});
+
+		await sendEmail(
+			{
+				to: creator.name ? { address: creator.email, name: creator.name } : creator.email,
+				subject: emailContent.subject,
+				html: emailContent.html,
+				text: emailContent.text
+			},
+			{
+				supabase: params.supabase
+			}
+		);
+
+		return {
+			attempted: true,
+			sent: true,
+			recipientEmail: creator.email,
+			recipientName: creator.name,
+			warning: null
+		};
+	} catch (err) {
+		return {
+			attempted: true,
+			sent: false,
+			recipientEmail: creator.email,
+			recipientName: creator.name,
+			warning:
+				err instanceof Error
+					? err.message
+					: 'Failed to send Quote Ready email notification.'
+		};
+	}
+}

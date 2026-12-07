@@ -1,5 +1,6 @@
 import { error, fail, redirect } from '@sveltejs/kit';
 import { isSuperAdmin } from '#lib/auth/rbac.ts';
+import { calculateOrderTotals } from '#lib/orders/calculations.ts';
 import {
 	ORDER_LINE_STATUS_OPTIONS,
 	ORDER_STATUS_OPTIONS,
@@ -14,9 +15,18 @@ import {
 	type OrderStatus,
 	type OrderType
 } from '#lib/orders/constants.ts';
+import {
+	findUnresolvedRequestedSkus,
+	normalizeUnderReviewSubmitIntent,
+	resolveUnderReviewSubmission
+} from '#lib/orders/quote-ready-email.ts';
 import { parseAndValidateOrderForm } from '#lib/orders/validation.ts';
 import { requireAdmin, requireRole } from '#lib/server/auth.ts';
 import { checkInlineCustomerUsernameConflict } from '#lib/server/customer-maropost.ts';
+import {
+	loadOrderCreatorSummary,
+	notifyOrderCreatorQuoteReady
+} from '#lib/server/order-notifications.ts';
 import {
 	cleanupUploadedOrderLineImages,
 	extractAndValidateLineImageUploads,
@@ -44,7 +54,7 @@ function parseOrderId(raw: string): number | null {
 }
 
 export const load: PageServerLoad = async ({ locals, params, url }) => {
-	await requireAdmin(locals, url);
+	const { role } = await requireAdmin(locals, url);
 	const supabase = locals.supabase!;
 
 	const orderId = parseOrderId(params.id);
@@ -77,11 +87,14 @@ export const load: PageServerLoad = async ({ locals, params, url }) => {
 	const dbLines = linesRes.data ?? [];
 	const lineSkus = dbLines.map((line) => line.sku).filter(Boolean);
 
-	const [initialCustomer, matchedCatalogProducts] = await Promise.all([
+	const [initialCustomer, matchedCatalogProducts, creatorSummary] = await Promise.all([
 		order.customer_id
 			? loadCustomerWithAddresses(supabase, order.customer_id)
 			: Promise.resolve(null),
-		lineSkus.length > 0 ? lookupActiveProductsBySkus(supabase, lineSkus) : Promise.resolve([])
+		lineSkus.length > 0 ? lookupActiveProductsBySkus(supabase, lineSkus) : Promise.resolve([]),
+		isSuperAdmin(role)
+			? loadOrderCreatorSummary(supabase, order.created_by)
+			: Promise.resolve(null)
 	]);
 
 	const matchedCatalogBySku = new Map(
@@ -231,6 +244,7 @@ export const load: PageServerLoad = async ({ locals, params, url }) => {
 		createdAt: order.created_at,
 		updatedAt: order.updated_at,
 		initialCustomer,
+		creatorSummary,
 		initialValues,
 		shippingOptions,
 		created: url.searchParams.get('created') === '1'
@@ -239,7 +253,7 @@ export const load: PageServerLoad = async ({ locals, params, url }) => {
 
 export const actions: Actions = {
 	update: async ({ request, locals, params, url, fetch }) => {
-		const { role } = await requireAdmin(locals, url);
+		const { user, role } = await requireAdmin(locals, url);
 		const supabase = locals.supabase!;
 
 		const orderId = parseOrderId(params.id);
@@ -252,51 +266,105 @@ export const actions: Actions = {
 			loadActiveShippingOptions(supabase),
 			supabase
 				.from('orders')
-				.select('status, shipping_option, shipping_cost, tax_free_shipping')
+				.select(
+					'order_number, created_by, status, shipping_option, shipping_cost, tax_free_shipping'
+				)
 				.eq('id', orderId)
 				.maybeSingle()
 		]);
-		const validated = parseAndValidateOrderForm(formData);
+
+		if (existingOrderRes.error) {
+			const fallbackValidated = parseAndValidateOrderForm(formData);
+			return fail(500, {
+				error: existingOrderRes.error.message,
+				fieldErrors: {},
+				values: fallbackValidated.values
+			});
+		}
+		if (!existingOrderRes.data) {
+			const fallbackValidated = parseAndValidateOrderForm(formData);
+			return fail(404, {
+				error: 'Order not found.',
+				fieldErrors: {},
+				values: fallbackValidated.values
+			});
+		}
+
+		const existingOrder = existingOrderRes.data;
+		const submitIntent = normalizeUnderReviewSubmitIntent(formData.get('submit_intent'));
+		const rawSubmittedStatus = String(formData.get('status') ?? '').trim();
+		const submittedStatus: OrderStatus = ORDER_STATUS_OPTIONS.includes(
+			rawSubmittedStatus as OrderStatus
+		)
+			? (rawSubmittedStatus as OrderStatus)
+			: ORDER_STATUS_OPTIONS.includes(existingOrder.status as OrderStatus)
+				? (existingOrder.status as OrderStatus)
+				: 'For Review';
+
+		const submissionPlan = resolveUnderReviewSubmission({
+			role,
+			existingStatus: existingOrder.status,
+			submittedStatus,
+			submitIntent
+		});
+
+		const validated = parseAndValidateOrderForm(
+			formData,
+			submissionPlan.mode !== 'standard'
+				? { statusOverride: submissionPlan.effectiveStatus }
+				: undefined
+		);
+
+		const failureValues = (): OrderFormValues =>
+			existingOrder.status === 'Under Review'
+				? { ...validated.values, status: 'Under Review' }
+				: validated.values;
+
+		if (isOrderLockedForRole(existingOrder.status, role)) {
+			return fail(403, {
+				error: 'This order is currently Under Review and cannot be edited by sales users.',
+				fieldErrors: {},
+				values: failureValues()
+			});
+		}
 
 		if (!validated.ok) {
 			return fail(400, {
 				error: validated.error,
 				fieldErrors: validated.fieldErrors,
-				values: validated.values
+				values: failureValues()
 			});
 		}
 
-		if (existingOrderRes.error) {
-			return fail(500, {
-				error: existingOrderRes.error.message,
-				fieldErrors: {},
-				values: validated.values
-			});
-		}
-		if (!existingOrderRes.data) {
-			return fail(404, {
-				error: 'Order not found.',
-				fieldErrors: {},
-				values: validated.values
-			});
-		}
-
-		const existingOrder = existingOrderRes.data;
-		if (isOrderLockedForRole(existingOrder.status, role)) {
-			return fail(403, {
-				error: 'This order is currently Under Review and cannot be edited by sales users.',
-				fieldErrors: {},
-				values: validated.values
-			});
-		}
 		if (!isSuperAdmin(role) && validated.data.status === 'Under Review') {
 			return fail(403, {
 				error: 'Only superadmins can set an order to Under Review.',
 				fieldErrors: {
 					status: 'Only superadmins can set an order to Under Review.'
 				},
-				values: validated.values
+				values: failureValues()
 			});
+		}
+
+		if (submissionPlan.requiresResolvedRequestedLines) {
+			const activeCatalogProducts = await lookupActiveProductsBySkus(
+				supabase,
+				validated.data.lines.map((line) => line.sku)
+			);
+			const unresolvedSkus = findUnresolvedRequestedSkus(
+				validated.data.lines,
+				activeCatalogProducts.map((product) => product.sku)
+			);
+			if (unresolvedSkus.length > 0) {
+				const message = `All "Will be requested" products must be resolved (created in Maropost or replaced with catalog products) before marking this order as Quote Ready. Unresolved SKU${unresolvedSkus.length === 1 ? '' : 's'}: ${unresolvedSkus.join(', ')}.`;
+				return fail(400, {
+					error: message,
+					fieldErrors: {
+						lines: message
+					},
+					values: failureValues()
+				});
+			}
 		}
 		const matchedActive = findShippingOptionByName(
 			activeShippingOptions,
@@ -396,8 +464,55 @@ export const actions: Actions = {
 			return fail(result.status, {
 				error: result.error,
 				fieldErrors: result.fieldErrors ?? {},
-				values: validated.values
+				values: failureValues()
 			});
+		}
+
+		if (submissionPlan.shouldNotifyQuoteReady) {
+			const totals = calculateOrderTotals(validated.data.lines, {
+				taxInclusive: validated.data.tax_inclusive,
+				taxRate: validated.data.tax_rate,
+				shippingCost: resolvedShipping.shippingCost,
+				shippingDiscountAmount: 0,
+				taxFreeShipping: resolvedShipping.taxFreeShipping,
+				surchargePercent: validated.data.surcharge_percent,
+				amountPaid: 0
+			});
+			const customerDisplayName = buildOrderCustomerDisplayName(validated.data);
+			const quoteReadyNotification = await notifyOrderCreatorQuoteReady({
+				supabase,
+				orderId,
+				orderNumber: existingOrder.order_number,
+				orderType: validated.data.order_type,
+				customerDisplayName,
+				createdByUserId: existingOrder.created_by,
+				reviewerUserId: user.id,
+				reviewerEmail: user.email ?? null,
+				lineCount: validated.data.lines.length,
+				grandTotal: totals.grandTotal,
+				taxInclusive: validated.data.tax_inclusive,
+				origin: url.origin
+			});
+
+			return {
+				success: true,
+				reviewAction: 'quote_ready' as const,
+				quoteReadyNotification
+			};
+		}
+
+		if (submissionPlan.mode === 'save_draft') {
+			return {
+				success: true,
+				reviewAction: 'save_draft' as const
+			};
+		}
+
+		if (submissionPlan.mode === 'cancel') {
+			return {
+				success: true,
+				reviewAction: 'cancel' as const
+			};
 		}
 
 		return {

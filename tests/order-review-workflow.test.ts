@@ -8,6 +8,12 @@ import {
 	parseAndValidateOrderForm,
 	requiresRequestedLinePricing
 } from '../src/lib/orders/validation.ts';
+import {
+	buildQuoteReadyEmail,
+	findUnresolvedRequestedSkus,
+	normalizeUnderReviewSubmitIntent,
+	resolveUnderReviewSubmission
+} from '../src/lib/orders/quote-ready-email.ts';
 
 function buildOrderFormData(lines: unknown[], overrides: Record<string, string> = {}): FormData {
 	const fd = new FormData();
@@ -114,5 +120,180 @@ describe('Under Review requested product pricing', () => {
 		assert.equal(result.data.status, 'Under Review');
 		assert.equal(result.data.lines[0].unit_price, 45);
 		assert.equal(result.data.lines[0].buy_price, 20.5);
+	});
+});
+
+describe('Quote Ready workflow transitions and guards', () => {
+	it('places Quote Ready immediately after Under Review and leaves it unlocked for sales', () => {
+		const underReviewIdx = ORDER_STATUS_OPTIONS.indexOf('Under Review');
+		const quoteReadyIdx = ORDER_STATUS_OPTIONS.indexOf('Quote Ready');
+		assert.notEqual(underReviewIdx, -1);
+		assert.equal(quoteReadyIdx, underReviewIdx + 1);
+
+		assert.equal(isOrderLockedForRole('Quote Ready', 'sales'), false);
+		assert.equal(isOrderLockedForRole('Quote Ready', 'superadmin'), false);
+		assert.equal(requiresRequestedLinePricing('Quote Ready'), true);
+		assert.equal(requiresRequestedLinePricing('Cancelled'), false);
+	});
+
+	it('normalizes submit_intent values defensively', () => {
+		assert.equal(normalizeUnderReviewSubmitIntent('save_draft'), 'save_draft');
+		assert.equal(normalizeUnderReviewSubmitIntent(' quote_ready '), 'quote_ready');
+		assert.equal(normalizeUnderReviewSubmitIntent('cancel'), 'cancel');
+		assert.equal(normalizeUnderReviewSubmitIntent('other'), 'default');
+		assert.equal(normalizeUnderReviewSubmitIntent(null), 'default');
+	});
+
+	it('resolves superadmin Under Review submissions across Quote Ready, Save Draft, Cancel, and explicit overrides', () => {
+		assert.deepEqual(
+			resolveUnderReviewSubmission({
+				role: 'superadmin',
+				existingStatus: 'Under Review',
+				submittedStatus: 'Under Review',
+				submitIntent: 'quote_ready'
+			}),
+			{
+				effectiveStatus: 'Quote Ready',
+				mode: 'quote_ready',
+				shouldNotifyQuoteReady: true,
+				requiresResolvedRequestedLines: true
+			}
+		);
+
+		assert.deepEqual(
+			resolveUnderReviewSubmission({
+				role: 'superadmin',
+				existingStatus: 'Under Review',
+				submittedStatus: 'Under Review',
+				submitIntent: 'default'
+			}),
+			{
+				effectiveStatus: 'Quote Ready',
+				mode: 'quote_ready',
+				shouldNotifyQuoteReady: true,
+				requiresResolvedRequestedLines: true
+			}
+		);
+
+		assert.deepEqual(
+			resolveUnderReviewSubmission({
+				role: 'superadmin',
+				existingStatus: 'Under Review',
+				submittedStatus: 'Quote Ready',
+				submitIntent: 'save_draft'
+			}),
+			{
+				effectiveStatus: 'Under Review',
+				mode: 'save_draft',
+				shouldNotifyQuoteReady: false,
+				requiresResolvedRequestedLines: false
+			}
+		);
+
+		assert.deepEqual(
+			resolveUnderReviewSubmission({
+				role: 'superadmin',
+				existingStatus: 'Under Review',
+				submittedStatus: 'Under Review',
+				submitIntent: 'cancel'
+			}),
+			{
+				effectiveStatus: 'Cancelled',
+				mode: 'cancel',
+				shouldNotifyQuoteReady: false,
+				requiresResolvedRequestedLines: false
+			}
+		);
+
+		assert.deepEqual(
+			resolveUnderReviewSubmission({
+				role: 'superadmin',
+				existingStatus: 'Under Review',
+				submittedStatus: 'Cancelled',
+				submitIntent: 'default'
+			}),
+			{
+				effectiveStatus: 'Cancelled',
+				mode: 'cancel',
+				shouldNotifyQuoteReady: false,
+				requiresResolvedRequestedLines: false
+			}
+		);
+
+		assert.deepEqual(
+			resolveUnderReviewSubmission({
+				role: 'superadmin',
+				existingStatus: 'Under Review',
+				submittedStatus: 'Approved',
+				submitIntent: 'default'
+			}),
+			{
+				effectiveStatus: 'Approved',
+				mode: 'standard',
+				shouldNotifyQuoteReady: false,
+				requiresResolvedRequestedLines: false
+			}
+		);
+
+		assert.deepEqual(
+			resolveUnderReviewSubmission({
+				role: 'sales',
+				existingStatus: 'For Review',
+				submittedStatus: 'New',
+				submitIntent: 'quote_ready'
+			}),
+			{
+				effectiveStatus: 'New',
+				mode: 'standard',
+				shouldNotifyQuoteReady: false,
+				requiresResolvedRequestedLines: false
+			}
+		);
+	});
+
+	it('identifies unresolved requested SKUs case-insensitively and deduplicates results', () => {
+		assert.deepEqual(
+			findUnresolvedRequestedSkus(
+				[{ sku: 'ABC-1' }, { sku: 'req-001' }, { sku: 'REQ-001' }, { sku: 'req-002' }],
+				['abc-1']
+			),
+			['req-001', 'req-002']
+		);
+
+		assert.deepEqual(
+			findUnresolvedRequestedSkus([{ sku: 'CAT-10' }, { sku: 'cat-20' }], ['cat-10', 'CAT-20']),
+			[]
+		);
+	});
+
+	it('builds escaped Quote Ready email subject, HTML, and plain text', () => {
+		const email = buildQuoteReadyEmail({
+			orderId: 42,
+			orderNumber: 'ORD-10042',
+			orderType: 'Quote',
+			customerDisplayName: 'Acme & <Co> "Pty"',
+			recipientName: 'Alex <Sales>',
+			recipientEmail: 'alex@example.com',
+			reviewerName: null,
+			reviewerEmail: 'boss@example.com',
+			lineCount: 3,
+			grandTotal: 1234.5,
+			taxInclusive: true,
+			orderUrl: 'https://sales.example.com/admin/orders/42'
+		});
+
+		assert.equal(email.subject, 'Quote Ready: ORD-10042 — Acme & <Co> "Pty"');
+		assert.match(email.html, /Hi Alex &lt;Sales&gt;,/);
+		assert.match(email.html, /Acme &amp; &lt;Co&gt; &quot;Pty&quot;/);
+		assert.match(email.html, /\$1,234\.50 AUD \(incl\. GST\)/);
+		assert.match(email.html, /3 items/);
+		assert.match(email.html, /boss@example\.com/);
+		assert.match(email.html, /https:\/\/sales\.example\.com\/admin\/orders\/42/);
+		assert.doesNotMatch(email.html, /<Co>/);
+
+		assert.match(email.text, /Hi Alex <Sales>,/);
+		assert.match(email.text, /Grand Total: \$1,234\.50 AUD \(incl\. GST\)/);
+		assert.match(email.text, /Reviewed By: boss@example\.com/);
+		assert.match(email.text, /https:\/\/sales\.example\.com\/admin\/orders\/42/);
 	});
 });

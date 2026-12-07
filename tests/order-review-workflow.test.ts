@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
 	ORDER_STATUS_OPTIONS,
+	getOrderDisplayNumber,
 	isOrderLockedForRole
 } from '../src/lib/orders/constants.ts';
 import {
@@ -132,7 +133,10 @@ describe('Quote Ready workflow transitions and guards', () => {
 
 		assert.equal(isOrderLockedForRole('Quote Ready', 'sales'), false);
 		assert.equal(isOrderLockedForRole('Quote Ready', 'superadmin'), false);
+		assert.equal(isOrderLockedForRole('Quote', 'sales'), false);
+		assert.equal(isOrderLockedForRole('Quote', 'superadmin'), false);
 		assert.equal(requiresRequestedLinePricing('Quote Ready'), true);
+		assert.equal(requiresRequestedLinePricing('Quote'), true);
 		assert.equal(requiresRequestedLinePricing('Cancelled'), false);
 	});
 
@@ -266,10 +270,30 @@ describe('Quote Ready workflow transitions and guards', () => {
 		);
 	});
 
+	it('returns synced maropost_order_id as primary display number and falls back to order_number', () => {
+		assert.equal(
+			getOrderDisplayNumber({ order_number: 'SO-00042', maropost_order_id: '25-001234' }),
+			'25-001234'
+		);
+		assert.equal(
+			getOrderDisplayNumber({ orderNumber: 'SO-00042', maropostOrderId: '  MP-991  ' }),
+			'MP-991'
+		);
+		assert.equal(
+			getOrderDisplayNumber({ order_number: 'SO-00042', maropost_order_id: '   ' }),
+			'SO-00042'
+		);
+		assert.equal(
+			getOrderDisplayNumber({ orderNumber: 'SO-00042', maropostOrderId: null }),
+			'SO-00042'
+		);
+	});
+
 	it('builds escaped Quote Ready email subject, HTML, and plain text', () => {
-		const email = buildQuoteReadyEmail({
+		const syncedEmail = buildQuoteReadyEmail({
 			orderId: 42,
 			orderNumber: 'ORD-10042',
+			maropostOrderId: '25-001234',
 			orderType: 'Quote',
 			customerDisplayName: 'Acme & <Co> "Pty"',
 			recipientName: 'Alex <Sales>',
@@ -282,18 +306,42 @@ describe('Quote Ready workflow transitions and guards', () => {
 			orderUrl: 'https://sales.example.com/admin/orders/42'
 		});
 
-		assert.equal(email.subject, 'Quote Ready: ORD-10042 — Acme & <Co> "Pty"');
-		assert.match(email.html, /Hi Alex &lt;Sales&gt;,/);
-		assert.match(email.html, /Acme &amp; &lt;Co&gt; &quot;Pty&quot;/);
-		assert.match(email.html, /\$1,234\.50 AUD \(incl\. GST\)/);
-		assert.match(email.html, /3 items/);
-		assert.match(email.html, /boss@example\.com/);
-		assert.match(email.html, /https:\/\/sales\.example\.com\/admin\/orders\/42/);
-		assert.doesNotMatch(email.html, /<Co>/);
+		assert.equal(syncedEmail.subject, 'Quote Ready: 25-001234 — Acme & <Co> "Pty"');
+		assert.match(syncedEmail.html, /Hi Alex &lt;Sales&gt;,/);
+		assert.match(syncedEmail.html, /25-001234 is Quote Ready/);
+		assert.match(syncedEmail.html, /Local Reference/);
+		assert.match(syncedEmail.html, /ORD-10042/);
+		assert.match(syncedEmail.html, /Acme &amp; &lt;Co&gt; &quot;Pty&quot;/);
+		assert.match(syncedEmail.html, /\$1,234\.50 AUD \(incl\. GST\)/);
+		assert.match(syncedEmail.html, /3 items/);
+		assert.match(syncedEmail.html, /boss@example\.com/);
+		assert.match(syncedEmail.html, /https:\/\/sales\.example\.com\/admin\/orders\/42/);
+		assert.doesNotMatch(syncedEmail.html, /<Co>/);
 
-		assert.match(email.text, /Hi Alex <Sales>,/);
-		assert.match(email.text, /Grand Total: \$1,234\.50 AUD \(incl\. GST\)/);
-		assert.match(email.text, /Reviewed By: boss@example\.com/);
-		assert.match(email.text, /https:\/\/sales\.example\.com\/admin\/orders\/42/);
+		assert.match(syncedEmail.text, /Hi Alex <Sales>,/);
+		assert.match(syncedEmail.text, /Order \/ Quote: 25-001234 \(Quote\)/);
+		assert.match(syncedEmail.text, /Local Reference: ORD-10042/);
+		assert.match(syncedEmail.text, /Grand Total: \$1,234\.50 AUD \(incl\. GST\)/);
+		assert.match(syncedEmail.text, /Reviewed By: boss@example\.com/);
+		assert.match(syncedEmail.text, /https:\/\/sales\.example\.com\/admin\/orders\/42/);
+
+		const unsyncedEmail = buildQuoteReadyEmail({
+			orderId: 43,
+			orderNumber: 'ORD-10043',
+			maropostOrderId: null,
+			orderType: 'Sales Order',
+			customerDisplayName: 'Acme Co',
+			recipientName: null,
+			recipientEmail: 'alex@example.com',
+			reviewerName: 'Reviewer',
+			reviewerEmail: 'boss@example.com',
+			lineCount: 1,
+			grandTotal: 50,
+			taxInclusive: false,
+			orderUrl: 'https://sales.example.com/admin/orders/43'
+		});
+
+		assert.equal(unsyncedEmail.subject, 'Quote Ready: ORD-10043 — Acme Co');
+		assert.doesNotMatch(unsyncedEmail.html, /Local Reference/);
 	});
 });

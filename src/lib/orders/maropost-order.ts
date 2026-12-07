@@ -1,0 +1,442 @@
+import { countryNameToIso2 } from '#lib/customers/constants.ts';
+import { calculateLineMetrics, roundTo } from './calculations.ts';
+import type { ProductStockInfo } from './product-stock.ts';
+
+export interface SplitSourceOrderLine {
+	id: number;
+	sort_order: number;
+	status: string;
+	qty: number;
+	bko: number;
+	sku: string;
+	name: string;
+	warehouse: string;
+	buy_price: number;
+	unit_price: number;
+	discount_type: 'percent' | 'amount';
+	discount_percent: number;
+	discount_amount: number;
+	coupon_discount: number;
+	line_total: number;
+	tax_free: boolean;
+	line_note: string | null;
+	image_url: string | null;
+}
+
+export interface SplitLineAllocation {
+	line: SplitSourceOrderLine;
+	orderedQty: number;
+	availableQty: number | null;
+	isVirtual: boolean;
+	fulfillQty: number;
+	backorderQty: number;
+	fulfillLine: SplitSourceOrderLine | null;
+	backorderLine: SplitSourceOrderLine | null;
+}
+
+export type OrderStockSplitMode = 'full' | 'partial' | 'backorder_only';
+
+export interface OrderStockSplitPlan {
+	mode: OrderStockSplitMode;
+	allocations: SplitLineAllocation[];
+	fulfillLines: SplitSourceOrderLine[];
+	backorderLines: SplitSourceOrderLine[];
+	totalOrderedQty: number;
+	totalFulfillQty: number;
+	totalBackorderQty: number;
+}
+
+export interface MaropostOrderSplitPreview {
+	orderId: number;
+	orderNumber: string;
+	status: string;
+	customerUsername: string | null;
+	billingEmail: string;
+	mode: OrderStockSplitMode;
+	hasZeroInStock: boolean;
+	allocations: SplitLineAllocation[];
+	fulfillProductSubtotal: number;
+	fulfillShippingCost: number;
+	fulfillGrandTotal: number;
+	backorderProductSubtotal: number;
+	backorderGrandTotal: number;
+	totalOrderedQty: number;
+	totalFulfillQty: number;
+	totalBackorderQty: number;
+}
+
+const SUBMITTABLE_ORDER_STATUSES = new Set([
+	'Quote Ready',
+	'Quote',
+	'Approved',
+	'Backorder',
+	'Pending',
+	'New'
+]);
+
+export function canSubmitOrderToMaropost(params: {
+	status: string;
+	maropostOrderId: string | null | undefined;
+}): boolean {
+	if (typeof params.maropostOrderId === 'string' && params.maropostOrderId.trim().length > 0) {
+		return false;
+	}
+	return SUBMITTABLE_ORDER_STATUSES.has(params.status.trim());
+}
+
+export function isMaropostCustomerNotFoundMessage(text: string): boolean {
+	return /customer\s+does\s+not\s+exist|customer\s+not\s+found|username(?:\s+\S+)?\s+does\s+not\s+exist/i.test(
+		text
+	);
+}
+
+export function shouldCreateMaropostOrderOnSave(params: {
+	effectiveStatus: string;
+	existingMaropostOrderId: string | null | undefined;
+}): boolean {
+	if (
+		typeof params.existingMaropostOrderId === 'string' &&
+		params.existingMaropostOrderId.trim().length > 0
+	) {
+		return false;
+	}
+	const normalizedStatus = params.effectiveStatus.trim();
+	return normalizedStatus === 'Quote Ready' || normalizedStatus === 'Quote';
+}
+
+function buildSplitLineVariant(params: {
+	source: SplitSourceOrderLine;
+	qty: number;
+	status: 'New' | 'Backorder';
+	discountAmount: number;
+	couponDiscount: number;
+	sortOrder: number;
+}): SplitSourceOrderLine {
+	const discountPercent = params.source.discount_type === 'percent' ? params.source.discount_percent : 0;
+	const discountAmount = params.source.discount_type === 'amount' ? params.discountAmount : 0;
+	const metrics = calculateLineMetrics({
+		qty: params.qty,
+		unit_price: params.source.unit_price,
+		discount_type: params.source.discount_type,
+		discount_percent: discountPercent,
+		discount_amount: discountAmount,
+		coupon_discount: params.couponDiscount,
+		tax_free: params.source.tax_free
+	});
+
+	return {
+		...params.source,
+		sort_order: params.sortOrder,
+		status: params.status,
+		qty: params.qty,
+		bko: 0,
+		discount_percent: metrics.discountPercent,
+		discount_amount: metrics.discountAmount,
+		coupon_discount: metrics.couponDiscount,
+		line_total: metrics.lineTotal
+	};
+}
+
+export function computeOrderStockSplit(
+	lines: readonly SplitSourceOrderLine[],
+	stockBySku: Record<string, ProductStockInfo>
+): OrderStockSplitPlan {
+	const allocations: SplitLineAllocation[] = [];
+	const fulfillLines: SplitSourceOrderLine[] = [];
+	const backorderLines: SplitSourceOrderLine[] = [];
+	let totalOrderedQty = 0;
+	let totalFulfillQty = 0;
+	let totalBackorderQty = 0;
+
+	for (const line of lines) {
+		const orderedQty = Math.max(0, Math.trunc(Number(line.qty) || 0));
+		if (orderedQty <= 0) continue;
+
+		totalOrderedQty += orderedQty;
+
+		const stock = stockBySku[line.sku.trim().toLowerCase()] ?? null;
+		const isVirtual = Boolean(stock?.isVirtual);
+		const availableQty = stock ? stock.availableQty : null;
+
+		let fulfillQty = 0;
+		if (isVirtual) {
+			fulfillQty = orderedQty;
+		} else if (stock) {
+			fulfillQty = Math.max(0, Math.min(orderedQty, stock.availableQty));
+		}
+
+		const backorderQty = orderedQty - fulfillQty;
+		totalFulfillQty += fulfillQty;
+		totalBackorderQty += backorderQty;
+
+		let fulfillDiscountAmount = 0;
+		let backorderDiscountAmount = 0;
+		if (line.discount_type === 'amount' && line.discount_amount > 0) {
+			fulfillDiscountAmount =
+				fulfillQty === orderedQty
+					? line.discount_amount
+					: fulfillQty === 0
+						? 0
+						: roundTo((line.discount_amount * fulfillQty) / orderedQty, 2);
+			backorderDiscountAmount =
+				backorderQty === orderedQty
+					? line.discount_amount
+					: backorderQty === 0
+						? 0
+						: roundTo(Math.max(0, line.discount_amount - fulfillDiscountAmount), 2);
+		}
+
+		let fulfillCoupon = 0;
+		let backorderCoupon = 0;
+		if (line.coupon_discount > 0) {
+			fulfillCoupon =
+				fulfillQty === orderedQty
+					? line.coupon_discount
+					: fulfillQty === 0
+						? 0
+						: roundTo((line.coupon_discount * fulfillQty) / orderedQty, 2);
+			backorderCoupon =
+				backorderQty === orderedQty
+					? line.coupon_discount
+					: backorderQty === 0
+						? 0
+						: roundTo(Math.max(0, line.coupon_discount - fulfillCoupon), 2);
+		}
+
+		const fulfillLine =
+			fulfillQty > 0
+				? buildSplitLineVariant({
+						source: line,
+						qty: fulfillQty,
+						status: 'New',
+						discountAmount: fulfillDiscountAmount,
+						couponDiscount: fulfillCoupon,
+						sortOrder: fulfillLines.length
+					})
+				: null;
+
+		const backorderLine =
+			backorderQty > 0
+				? buildSplitLineVariant({
+						source: line,
+						qty: backorderQty,
+						status: 'Backorder',
+						discountAmount: backorderDiscountAmount,
+						couponDiscount: backorderCoupon,
+						sortOrder: backorderLines.length
+					})
+				: null;
+
+		if (fulfillLine) fulfillLines.push(fulfillLine);
+		if (backorderLine) backorderLines.push(backorderLine);
+
+		allocations.push({
+			line,
+			orderedQty,
+			availableQty,
+			isVirtual,
+			fulfillQty,
+			backorderQty,
+			fulfillLine,
+			backorderLine
+		});
+	}
+
+	const mode: OrderStockSplitMode =
+		fulfillLines.length === 0
+			? 'backorder_only'
+			: backorderLines.length === 0
+				? 'full'
+				: 'partial';
+
+	return {
+		mode,
+		allocations,
+		fulfillLines,
+		backorderLines,
+		totalOrderedQty,
+		totalFulfillQty,
+		totalBackorderQty
+	};
+}
+
+export function buildNextBackorderNumber(
+	rootOrderNumber: string,
+	existingSiblingNumbers: readonly string[]
+): string {
+	const rawBase = rootOrderNumber.trim().replace(/-B\d+$/i, '') || 'ORDER';
+	let maxIndex = 0;
+
+	for (const candidate of [rootOrderNumber, ...existingSiblingNumbers]) {
+		const trimmed = candidate.trim();
+		const match = /-B(\d+)$/i.exec(trimmed);
+		if (match) {
+			const parsed = Number.parseInt(match[1], 10);
+			if (Number.isFinite(parsed) && parsed > maxIndex) {
+				maxIndex = parsed;
+			}
+		}
+	}
+
+	const suffix = `-B${maxIndex + 1}`;
+	const maxBaseLen = Math.max(1, 15 - suffix.length);
+	return `${rawBase.slice(0, maxBaseLen)}${suffix}`;
+}
+
+function fullContactName(first: string | null | undefined, last: string | null | undefined): string {
+	return [first?.trim(), last?.trim()].filter(Boolean).join(' ').trim();
+}
+
+export function buildMaropostAddOrderPayload(params: {
+	orderNumber: string;
+	rootOrderNumber?: string | null;
+	customerUsername?: string | null;
+	email: string | null;
+	billingFirstName: string | null;
+	billingLastName: string | null;
+	billingCompany: string | null;
+	billingStreet1: string | null;
+	billingStreet2: string | null;
+	billingCity: string | null;
+	billingState: string | null;
+	billingPostCode: string | null;
+	billingCountry: string | null;
+	billingPhone: string | null;
+	shippingFirstName: string | null;
+	shippingLastName: string | null;
+	shippingCompany: string | null;
+	shippingStreet1: string | null;
+	shippingStreet2: string | null;
+	shippingCity: string | null;
+	shippingState: string | null;
+	shippingPostCode: string | null;
+	shippingCountry: string | null;
+	shippingPhone: string | null;
+	purchaseOrderNumber: string | null;
+	dateRequired: string | null;
+	salesChannel: string | null;
+	docTemplate: string | null;
+	customerInstructions: string | null;
+	internalNotes: string | null;
+	shippingOption: string | null;
+	shippingCost: number;
+	taxInclusive: boolean;
+	taxFreeShipping: boolean;
+	lines: readonly SplitSourceOrderLine[];
+}) {
+	const localOrderNumber = params.orderNumber.trim();
+	const email = (params.email ?? '').trim().slice(0, 250);
+	const billName = fullContactName(params.billingFirstName, params.billingLastName);
+	const shipName = fullContactName(params.shippingFirstName, params.shippingLastName);
+
+	const billCompany = (params.billingCompany?.trim() || billName || 'Customer').slice(0, 50);
+	const shipCompany = (
+		params.shippingCompany?.trim() ||
+		shipName ||
+		billCompany
+	).slice(0, 50);
+
+	const billCountry = countryNameToIso2(params.billingCountry) || 'AU';
+	const shipCountry = countryNameToIso2(params.shippingCountry) || billCountry;
+
+	const isChildBackorder = Boolean(
+		params.rootOrderNumber &&
+			params.rootOrderNumber.trim().toLowerCase() !== localOrderNumber.toLowerCase()
+	);
+	const rootOrderRef = params.rootOrderNumber?.trim() || localOrderNumber;
+	const existingInternalNotes = params.internalNotes?.trim() || '';
+	const referenceNote = isChildBackorder
+		? `Backorder split from ${rootOrderRef} (${localOrderNumber})`
+		: localOrderNumber
+			? `Sales App Order: ${localOrderNumber}`
+			: '';
+	const combinedInternalNotes = [existingInternalNotes, referenceNote].filter(Boolean).join('\n');
+
+	const optionalFields: Record<string, unknown> = {};
+	const setOptionalText = (key: string, value: string | null | undefined, maxLen?: number) => {
+		const trimmed = value?.trim() ?? '';
+		if (!trimmed) return;
+		optionalFields[key] = maxLen ? trimmed.slice(0, maxLen) : trimmed;
+	};
+
+	setOptionalText('Username', params.customerUsername, 25);
+	setOptionalText('BillFirstName', params.billingFirstName, 50);
+	setOptionalText('BillLastName', params.billingLastName, 50);
+	setOptionalText('BillStreet1', params.billingStreet1, 50);
+	setOptionalText('BillStreet2', params.billingStreet2, 50);
+	setOptionalText('BillCity', params.billingCity, 50);
+	setOptionalText('BillState', params.billingState, 50);
+	setOptionalText('BillPostCode', params.billingPostCode, 15);
+	setOptionalText('BillContactPhone', params.billingPhone, 30);
+
+	setOptionalText('ShipFirstName', params.shippingFirstName, 50);
+	setOptionalText('ShipLastName', params.shippingLastName, 50);
+	setOptionalText('ShipStreet1', params.shippingStreet1, 50);
+	setOptionalText('ShipStreet2', params.shippingStreet2, 50);
+	setOptionalText('ShipCity', params.shippingCity, 50);
+	setOptionalText('ShipState', params.shippingState, 50);
+	setOptionalText('ShipPostCode', params.shippingPostCode, 15);
+	setOptionalText('ShipContactPhone', params.shippingPhone, 30);
+
+	setOptionalText('PurchaseOrderNumber', params.purchaseOrderNumber, 50);
+	setOptionalText('DateRequired', params.dateRequired);
+	setOptionalText('SalesChannel', params.salesChannel, 15);
+	setOptionalText('DocumentTemplate', params.docTemplate, 50);
+	setOptionalText('ShipInstructions', params.customerInstructions);
+	setOptionalText('InternalOrderNotes', combinedInternalNotes);
+	setOptionalText('CustomerRef1', isChildBackorder ? rootOrderRef : localOrderNumber, 50);
+	setOptionalText('ShippingMethod', params.shippingOption, 50);
+
+	const orderLines = params.lines.map((line) => {
+		const entry: {
+			SKU: string;
+			Quantity: number;
+			UnitPrice: number;
+			UnitCost?: number;
+			TaxFree: boolean;
+			ItemDescription?: string;
+			ItemNotes?: string;
+			DiscountPercent?: number;
+			DiscountAmount?: number;
+		} = {
+			SKU: line.sku.trim().slice(0, 25),
+			Quantity: Math.max(1, Math.trunc(line.qty)),
+			UnitPrice: roundTo(line.unit_price, 4),
+			TaxFree: Boolean(line.tax_free)
+		};
+
+		if (line.buy_price > 0) {
+			entry.UnitCost = roundTo(line.buy_price, 4);
+		}
+		const desc = line.name.trim().slice(0, 255);
+		if (desc) {
+			entry.ItemDescription = desc;
+		}
+		const notes = line.line_note?.trim().slice(0, 255);
+		if (notes) {
+			entry.ItemNotes = notes;
+		}
+		if (line.discount_type === 'percent' && line.discount_percent > 0) {
+			entry.DiscountPercent = roundTo(line.discount_percent, 2);
+		} else if (line.discount_type === 'amount' && line.discount_amount > 0) {
+			entry.DiscountAmount = roundTo(line.discount_amount, 2);
+		}
+
+		return entry;
+	});
+
+	return {
+		OrderType: 'sales' as const,
+		OrderStatus: 'Quote' as const,
+		Email: email,
+		BillCompany: billCompany,
+		BillCountry: billCountry,
+		ShipCompany: shipCompany,
+		ShipCountry: shipCountry,
+		TaxInclusive: Boolean(params.taxInclusive),
+		TaxFreeShipping: Boolean(params.taxFreeShipping),
+		ShippingCost: roundTo(Math.max(0, params.shippingCost), 2),
+		...optionalFields,
+		OrderLine: orderLines
+	};
+}

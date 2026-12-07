@@ -4,6 +4,7 @@
 		ORDER_STATUS_OPTIONS,
 		buildOrderCustomerDisplayName,
 		formatCurrency,
+		getOrderDisplayNumber,
 		isOrderLockedForRole
 	} from '#lib/orders/constants.ts';
 	import {
@@ -103,6 +104,10 @@
 				return 'bg-sky-50 text-sky-700 ring-sky-600/20';
 			case 'Quote Ready':
 				return 'bg-teal-50 text-teal-700 ring-teal-600/20';
+			case 'Quote':
+				return 'bg-cyan-50 text-cyan-700 ring-cyan-600/20';
+			case 'Backorder':
+				return 'bg-orange-50 text-orange-700 ring-orange-600/20';
 			case 'For Review':
 			case 'Pending':
 				return 'bg-amber-50 text-amber-800 ring-amber-600/20';
@@ -223,6 +228,23 @@
 		</div>
 	{/if}
 
+	<!-- Quick Status Queue Tabs -->
+	<div class="flex flex-wrap items-center gap-2">
+		{#each ['', 'For Review', 'Under Review', 'Quote Ready', 'Quote', 'Backorder'] as quickStatus (quickStatus || 'ALL')}
+			{@const isSelected = data.filters.status === quickStatus}
+			<a
+				href={quickStatus ? `/admin/orders?status=${encodeURIComponent(quickStatus)}` : '/admin/orders'}
+				class="inline-flex items-center rounded-full px-3 py-1 text-xs font-semibold transition-colors {isSelected
+					? quickStatus === 'Backorder'
+						? 'bg-orange-600 text-white'
+						: 'bg-slate-900 text-white'
+					: 'border border-slate-200 bg-white text-slate-600 hover:bg-slate-50'}"
+			>
+				{quickStatus || 'All Orders'}
+			</a>
+		{/each}
+	</div>
+
 	<!-- Search & Filters -->
 	<form
 		method="GET"
@@ -237,7 +259,7 @@
 					name="q"
 					type="search"
 					value={data.filters.q}
-					placeholder="Search order #, customer, company, email, PO #..."
+					placeholder="Search order #, Maropost ID, customer, company, email, PO #..."
 					class="block min-h-10 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-slate-900 focus:ring-2 focus:ring-slate-900/10 focus:outline-none"
 				/>
 			</div>
@@ -306,12 +328,27 @@
 				<div class="rounded-xl border border-slate-200 bg-white p-4 shadow-xs">
 					<div class="flex items-start justify-between gap-3">
 						<div class="min-w-0">
-							<a
-								href={`/admin/orders/${order.id}`}
-								class="block truncate text-base font-semibold text-slate-900 hover:text-indigo-600"
-							>
-								{order.order_number}
-							</a>
+							<div class="flex flex-wrap items-center gap-1.5">
+								<a
+									href={`/admin/orders/${order.id}`}
+									class="truncate text-base font-semibold text-slate-900 hover:text-indigo-600"
+								>
+									{getOrderDisplayNumber(order)}
+								</a>
+								{#if order.maropost_order_id}
+									<span class="rounded bg-emerald-50 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-emerald-700 ring-1 ring-emerald-600/20 ring-inset">
+										Maropost
+									</span>
+								{/if}
+								{#if order.parent_order_id}
+									<span class="rounded bg-orange-50 px-1.5 py-0.5 text-[10px] font-semibold text-orange-700 ring-1 ring-orange-600/20 ring-inset">
+										Backorder
+									</span>
+								{/if}
+							</div>
+							{#if order.maropost_order_id && order.maropost_order_id.trim().toLowerCase() !== order.order_number.trim().toLowerCase()}
+								<p class="text-[11px] font-mono text-slate-400">Ref: {order.order_number}</p>
+							{/if}
 							<p class="mt-0.5 truncate text-sm text-slate-700">{customerName}</p>
 						</div>
 						<span class="inline-flex shrink-0 items-center rounded-full px-2.5 py-0.5 text-xs font-medium ring-1 ring-inset {statusBadgeClass(order.status)}">
@@ -379,12 +416,32 @@
 							{@const lockedForSales = isOrderLockedForRole(order.status, data.role)}
 							<tr class="hover:bg-slate-50/60">
 								<td class="px-6 py-4 whitespace-nowrap">
-									<a
-										href={`/admin/orders/${order.id}`}
-										class="font-semibold text-slate-900 hover:text-indigo-600"
-									>
-										{order.order_number}
-									</a>
+									<div class="flex flex-wrap items-center gap-1.5">
+										<a
+											href={`/admin/orders/${order.id}`}
+											class="font-semibold text-slate-900 hover:text-indigo-600"
+										>
+											{getOrderDisplayNumber(order)}
+										</a>
+										{#if order.maropost_order_id}
+											<span
+												title={`Local Ref: ${order.order_number}`}
+												class="rounded bg-emerald-50 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-emerald-700 ring-1 ring-emerald-600/20 ring-inset"
+											>
+												Maropost
+											</span>
+										{/if}
+										{#if order.parent_order_id}
+											<span class="rounded bg-orange-50 px-1.5 py-0.5 text-[10px] font-semibold text-orange-700 ring-1 ring-orange-600/20 ring-inset">
+												Backorder
+											</span>
+										{/if}
+									</div>
+									{#if order.maropost_order_id && order.maropost_order_id.trim().toLowerCase() !== order.order_number.trim().toLowerCase()}
+										<div class="mt-0.5 font-mono text-[11px] text-slate-400">
+											Ref: {order.order_number}
+										</div>
+									{/if}
 								</td>
 								<td class="px-6 py-4 whitespace-nowrap">
 									<span class="inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-medium ring-1 ring-inset {statusBadgeClass(order.status)}">
@@ -499,7 +556,7 @@
 			</h2>
 			<p class="mt-2 text-sm text-slate-600">
 				Are you sure you want to delete{' '}
-				<span class="font-semibold text-slate-900">{orderPendingDelete.order_number}</span>?
+				<span class="font-semibold text-slate-900">{getOrderDisplayNumber(orderPendingDelete)}</span>?
 				This will permanently remove the order and all of its line items.
 			</p>
 

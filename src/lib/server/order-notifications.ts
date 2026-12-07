@@ -51,6 +51,7 @@ export async function notifyOrderCreatorQuoteReady(params: {
 	supabase: SupabaseClient<Database>;
 	orderId: number;
 	orderNumber: string;
+	maropostOrderId?: string | null;
 	orderType: OrderType;
 	customerDisplayName: string;
 	createdByUserId: string | null;
@@ -94,6 +95,7 @@ export async function notifyOrderCreatorQuoteReady(params: {
 		const emailContent = buildQuoteReadyEmail({
 			orderId: params.orderId,
 			orderNumber: params.orderNumber,
+			maropostOrderId: params.maropostOrderId ?? null,
 			orderType: params.orderType,
 			customerDisplayName: params.customerDisplayName,
 			recipientName: creator.name,

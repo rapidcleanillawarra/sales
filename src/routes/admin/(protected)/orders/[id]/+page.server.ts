@@ -16,6 +16,9 @@ import {
 	type OrderType
 } from '#lib/orders/constants.ts';
 import {
+	shouldCreateMaropostOrderOnSave
+} from '#lib/orders/maropost-order.ts';
+import {
 	findUnresolvedRequestedSkus,
 	normalizeUnderReviewSubmitIntent,
 	resolveUnderReviewSubmission
@@ -23,6 +26,7 @@ import {
 import { parseAndValidateOrderForm } from '#lib/orders/validation.ts';
 import { requireAdmin, requireRole } from '#lib/server/auth.ts';
 import { checkInlineCustomerUsernameConflict } from '#lib/server/customer-maropost.ts';
+import { executeOrderMaropostPush } from '#lib/server/maropost-orders.ts';
 import {
 	loadOrderCreatorSummary,
 	notifyOrderCreatorQuoteReady
@@ -39,6 +43,7 @@ import {
 } from '#lib/server/orders.ts';
 import { lookupActiveProductsBySkus } from '#lib/server/products.ts';
 import { loadActiveShippingOptions } from '#lib/server/shipping.ts';
+import { getSupabaseAdminClient } from '#lib/server/supabase-admin.ts';
 import {
 	findShippingOptionByName,
 	normalizeShippingCostForOrderTaxMode,
@@ -87,15 +92,51 @@ export const load: PageServerLoad = async ({ locals, params, url }) => {
 	const dbLines = linesRes.data ?? [];
 	const lineSkus = dbLines.map((line) => line.sku).filter(Boolean);
 
-	const [initialCustomer, matchedCatalogProducts, creatorSummary] = await Promise.all([
-		order.customer_id
-			? loadCustomerWithAddresses(supabase, order.customer_id)
-			: Promise.resolve(null),
-		lineSkus.length > 0 ? lookupActiveProductsBySkus(supabase, lineSkus) : Promise.resolve([]),
-		isSuperAdmin(role)
-			? loadOrderCreatorSummary(supabase, order.created_by)
-			: Promise.resolve(null)
-	]);
+	const rootOrderId = order.parent_order_id ?? order.id;
+
+	const [initialCustomer, matchedCatalogProducts, creatorSummary, parentOrderRes, relatedBackordersRes] =
+		await Promise.all([
+			order.customer_id
+				? loadCustomerWithAddresses(supabase, order.customer_id)
+				: Promise.resolve(null),
+			lineSkus.length > 0 ? lookupActiveProductsBySkus(supabase, lineSkus) : Promise.resolve([]),
+			isSuperAdmin(role)
+				? loadOrderCreatorSummary(supabase, order.created_by)
+				: Promise.resolve(null),
+			order.parent_order_id
+				? supabase
+						.from('orders')
+						.select('id, order_number, status, maropost_order_id, grand_total, created_at')
+						.eq('id', order.parent_order_id)
+						.maybeSingle()
+				: Promise.resolve({ data: null, error: null }),
+			supabase
+				.from('orders')
+				.select('id, order_number, status, maropost_order_id, grand_total, created_at')
+				.eq('parent_order_id', rootOrderId)
+				.neq('id', order.id)
+				.order('id', { ascending: true })
+		]);
+
+	const parentOrder = parentOrderRes.data
+		? {
+				id: parentOrderRes.data.id,
+				orderNumber: parentOrderRes.data.order_number,
+				status: parentOrderRes.data.status,
+				maropostOrderId: parentOrderRes.data.maropost_order_id,
+				grandTotal: Number(parentOrderRes.data.grand_total ?? 0),
+				createdAt: parentOrderRes.data.created_at
+			}
+		: null;
+
+	const childBackorders = (relatedBackordersRes.data ?? []).map((row) => ({
+		id: row.id,
+		orderNumber: row.order_number,
+		status: row.status,
+		maropostOrderId: row.maropost_order_id,
+		grandTotal: Number(row.grand_total ?? 0),
+		createdAt: row.created_at
+	}));
 
 	const matchedCatalogBySku = new Map(
 		matchedCatalogProducts.map((product) => [product.sku.trim().toLowerCase(), product])
@@ -243,6 +284,11 @@ export const load: PageServerLoad = async ({ locals, params, url }) => {
 		displayName: buildOrderCustomerDisplayName(order),
 		createdAt: order.created_at,
 		updatedAt: order.updated_at,
+		maropostOrderId: order.maropost_order_id,
+		maropostSyncedAt: order.maropost_synced_at,
+		maropostSyncError: order.maropost_sync_error ?? null,
+		parentOrder,
+		childBackorders,
 		initialCustomer,
 		creatorSummary,
 		initialValues,
@@ -267,7 +313,7 @@ export const actions: Actions = {
 			supabase
 				.from('orders')
 				.select(
-					'order_number, created_by, status, shipping_option, shipping_cost, tax_free_shipping'
+					'order_number, created_by, status, maropost_order_id, shipping_option, shipping_cost, tax_free_shipping'
 				)
 				.eq('id', orderId)
 				.maybeSingle()
@@ -291,15 +337,18 @@ export const actions: Actions = {
 		}
 
 		const existingOrder = existingOrderRes.data;
+		const existingOrderStatus: OrderStatus = ORDER_STATUS_OPTIONS.includes(
+			existingOrder.status as OrderStatus
+		)
+			? (existingOrder.status as OrderStatus)
+			: 'For Review';
 		const submitIntent = normalizeUnderReviewSubmitIntent(formData.get('submit_intent'));
 		const rawSubmittedStatus = String(formData.get('status') ?? '').trim();
 		const submittedStatus: OrderStatus = ORDER_STATUS_OPTIONS.includes(
 			rawSubmittedStatus as OrderStatus
 		)
 			? (rawSubmittedStatus as OrderStatus)
-			: ORDER_STATUS_OPTIONS.includes(existingOrder.status as OrderStatus)
-				? (existingOrder.status as OrderStatus)
-				: 'For Review';
+			: existingOrderStatus;
 
 		const submissionPlan = resolveUnderReviewSubmission({
 			role,
@@ -346,7 +395,12 @@ export const actions: Actions = {
 			});
 		}
 
-		if (submissionPlan.requiresResolvedRequestedLines) {
+		const shouldCreateInMaropost = shouldCreateMaropostOrderOnSave({
+			effectiveStatus: validated.data.status,
+			existingMaropostOrderId: existingOrder.maropost_order_id
+		});
+
+		if (submissionPlan.requiresResolvedRequestedLines || shouldCreateInMaropost) {
 			const activeCatalogProducts = await lookupActiveProductsBySkus(
 				supabase,
 				validated.data.lines.map((line) => line.sku)
@@ -457,7 +511,11 @@ export const actions: Actions = {
 			}
 		}
 
-		const result = await updateOrderWithLines(supabase, orderId, validated.data, resolvedShipping);
+		const savePayload = shouldCreateInMaropost
+			? { ...validated.data, status: existingOrderStatus }
+			: validated.data;
+
+		const result = await updateOrderWithLines(supabase, orderId, savePayload, resolvedShipping);
 
 		if (!result.ok) {
 			await cleanupUploadedOrderLineImages(supabase, uploadedPaths);
@@ -466,6 +524,88 @@ export const actions: Actions = {
 				fieldErrors: result.fieldErrors ?? {},
 				values: failureValues()
 			});
+		}
+
+		if (shouldCreateInMaropost) {
+			const writeClient = getSupabaseAdminClient() ?? supabase;
+			const maropostPush = await executeOrderMaropostPush({
+				supabase,
+				writeClient,
+				fetch,
+				orderId,
+				targetStatus: 'Quote',
+				allowAnyCurrentStatus: true,
+				newCustomerPassword: validated.data.create_new_customer
+					? validated.data.new_customer_password
+					: null
+			});
+
+			if (!maropostPush.ok) {
+				const baseRetry = failureValues();
+				const retryValues: OrderFormValues = validated.data.create_new_customer
+					? {
+							...baseRetry,
+							create_new_customer: false,
+							customer_id: result.customerId ?? baseRetry.customer_id,
+							shipping_address_id: result.shippingAddressId ?? baseRetry.shipping_address_id,
+							new_customer_username: '',
+							new_customer_password: ''
+						}
+					: baseRetry;
+
+				return fail(maropostPush.status, {
+					error: maropostPush.error,
+					maropostError: maropostPush.error,
+					maropostOrderSaved: true,
+					fieldErrors: maropostPush.fieldErrors ?? {},
+					values: retryValues
+				});
+			}
+
+			const maropostResult = {
+				action: maropostPush.action,
+				maropostOrderId: maropostPush.maropostOrderId,
+				childBackorder: maropostPush.childBackorder,
+				warnings: maropostPush.warnings
+			};
+
+			if (maropostPush.action === 'held_backorder') {
+				return {
+					success: true,
+					reviewAction: submissionPlan.mode === 'quote_ready' ? ('quote_ready' as const) : undefined,
+					maropostResult
+				};
+			}
+
+			let quoteReadyNotification:
+				| Awaited<ReturnType<typeof notifyOrderCreatorQuoteReady>>
+				| undefined;
+
+			if (submissionPlan.shouldNotifyQuoteReady) {
+				const customerDisplayName = buildOrderCustomerDisplayName(validated.data);
+				quoteReadyNotification = await notifyOrderCreatorQuoteReady({
+					supabase,
+					orderId,
+					orderNumber: existingOrder.order_number,
+					maropostOrderId: maropostPush.maropostOrderId,
+					orderType: validated.data.order_type,
+					customerDisplayName,
+					createdByUserId: existingOrder.created_by,
+					reviewerUserId: user.id,
+					reviewerEmail: user.email ?? null,
+					lineCount: maropostPush.fulfillLineCount,
+					grandTotal: maropostPush.fulfillGrandTotal,
+					taxInclusive: validated.data.tax_inclusive,
+					origin: url.origin
+				});
+			}
+
+			return {
+				success: true,
+				reviewAction: submissionPlan.mode === 'quote_ready' ? ('quote_ready' as const) : undefined,
+				...(quoteReadyNotification ? { quoteReadyNotification } : {}),
+				maropostResult
+			};
 		}
 
 		if (submissionPlan.shouldNotifyQuoteReady) {

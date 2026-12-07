@@ -437,8 +437,14 @@ export type Database = {
           grand_total: number
           id: number
           internal_notes: string | null
+          maropost_order_id: string | null
+          maropost_payload: Json | null
+          maropost_response: Json | null
+          maropost_sync_error: string | null
+          maropost_synced_at: string | null
           order_number: string
           order_type: string
+          parent_order_id: number | null
           product_subtotal: number
           purchase_order_number: string | null
           sales_channel: string
@@ -497,8 +503,14 @@ export type Database = {
           grand_total?: number
           id?: never
           internal_notes?: string | null
+          maropost_order_id?: string | null
+          maropost_payload?: Json | null
+          maropost_response?: Json | null
+          maropost_sync_error?: string | null
+          maropost_synced_at?: string | null
           order_number: string
           order_type?: string
+          parent_order_id?: number | null
           product_subtotal?: number
           purchase_order_number?: string | null
           sales_channel?: string
@@ -556,8 +568,14 @@ export type Database = {
           grand_total?: number
           id?: never
           internal_notes?: string | null
+          maropost_order_id?: string | null
+          maropost_payload?: Json | null
+          maropost_response?: Json | null
+          maropost_sync_error?: string | null
+          maropost_synced_at?: string | null
           order_number?: string
           order_type?: string
+          parent_order_id?: number | null
           product_subtotal?: number
           purchase_order_number?: string | null
           sales_channel?: string
@@ -596,6 +614,13 @@ export type Database = {
             columns: ["customer_id"]
             isOneToOne: false
             referencedRelation: "customers"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "orders_parent_order_id_fkey"
+            columns: ["parent_order_id"]
+            isOneToOne: false
+            referencedRelation: "orders"
             referencedColumns: ["id"]
           },
           {

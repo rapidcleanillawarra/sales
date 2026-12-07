@@ -44,6 +44,8 @@ export const ORDER_STATUS_OPTIONS = [
 	'For Review',
 	'Under Review',
 	'Quote Ready',
+	'Quote',
+	'Backorder',
 	'New',
 	'Pending',
 	'Approved',
@@ -87,6 +89,17 @@ export function isOrderLockedForRole(
 	role: AppRole | null | undefined
 ): boolean {
 	return status === 'Under Review' && role !== 'superadmin';
+}
+
+export function getOrderDisplayNumber(order: {
+	order_number?: string | null;
+	orderNumber?: string | null;
+	maropost_order_id?: string | null;
+	maropostOrderId?: string | null;
+}): string {
+	const maropostId = (order.maropost_order_id ?? order.maropostOrderId ?? '').trim();
+	if (maropostId) return maropostId;
+	return (order.order_number ?? order.orderNumber ?? '').trim();
 }
 
 export function normalizeShippingOption(

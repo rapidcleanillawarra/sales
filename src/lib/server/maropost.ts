@@ -284,6 +284,64 @@ export interface MaropostAddItemResponse extends MaropostBaseResponse {
 	Warnings: MaropostMessageEntry[];
 }
 
+export interface MaropostAddOrderLineInput {
+	SKU: string;
+	Quantity: number;
+	UnitPrice?: number;
+	UnitCost?: number;
+	TaxFree?: boolean;
+	ItemDescription?: string;
+	ItemNotes?: string;
+	DiscountPercent?: number;
+	DiscountAmount?: number;
+}
+
+export interface MaropostAddOrderInput {
+	OrderID?: string;
+	OrderType: 'sales' | 'dropshipping' | 'quote';
+	OrderStatus: string;
+	Email: string;
+	BillCompany: string;
+	BillFirstName?: string;
+	BillLastName?: string;
+	BillStreet1?: string;
+	BillStreet2?: string;
+	BillCity?: string;
+	BillState?: string;
+	BillPostCode?: string;
+	BillCountry: string;
+	BillContactPhone?: string;
+	ShipCompany: string;
+	ShipFirstName?: string;
+	ShipLastName?: string;
+	ShipStreet1?: string;
+	ShipStreet2?: string;
+	ShipCity?: string;
+	ShipState?: string;
+	ShipPostCode?: string;
+	ShipCountry: string;
+	ShipContactPhone?: string;
+	Username?: string;
+	PurchaseOrderNumber?: string;
+	DateRequired?: string;
+	SalesChannel?: string;
+	DocumentTemplate?: string;
+	ShipInstructions?: string;
+	InternalOrderNotes?: string;
+	CustomerRef1?: string;
+	TaxInclusive?: boolean;
+	TaxFreeShipping?: boolean;
+	ShippingMethod?: string;
+	ShippingCost?: number;
+	OrderLine: MaropostAddOrderLineInput[];
+}
+
+export interface MaropostAddOrderResponse extends MaropostBaseResponse {
+	Order: Array<{ OrderID?: string }>;
+	Warnings: MaropostMessageEntry[];
+	Errors: MaropostMessageEntry[];
+}
+
 export class MaropostApiError extends Error {
 	readonly action: string;
 	readonly status?: number;
@@ -386,7 +444,10 @@ export function extractMaropostWarnings(
 	return entries;
 }
 
-function formatMaropostErrorMessage(action: string, details: MaropostMessageEntry[]): string {
+export function formatMaropostErrorMessage(
+	action: string,
+	details: MaropostMessageEntry[]
+): string {
 	const parts = details
 		.map((entry) => {
 			if (entry.Message && entry.Description && entry.Message !== entry.Description) {
@@ -469,7 +530,9 @@ export async function maropostRequest<
 	}
 
 	if (!response.ok) {
-		const details = extractMaropostErrors(data.Messages);
+		const errorDetails = extractMaropostErrors(data.Messages);
+		const details =
+			errorDetails.length > 0 ? errorDetails : extractMaropostWarnings(data.Messages);
 		throw new MaropostApiError(
 			details.length > 0
 				? formatMaropostErrorMessage(action, details)
@@ -484,7 +547,9 @@ export async function maropostRequest<
 	}
 
 	if (data.Ack === 'Error') {
-		const details = extractMaropostErrors(data.Messages);
+		const errorDetails = extractMaropostErrors(data.Messages);
+		const details =
+			errorDetails.length > 0 ? errorDetails : extractMaropostWarnings(data.Messages);
 		throw new MaropostApiError(formatMaropostErrorMessage(action, details), {
 			action,
 			status: response.status,
@@ -611,5 +676,23 @@ export async function addMaropostItem(
 		...response,
 		Item: toArray(response.Item),
 		Warnings: extractMaropostWarnings(response.Messages)
+	};
+}
+
+export async function addMaropostOrder(
+	order: MaropostAddOrderInput | MaropostAddOrderInput[],
+	options: MaropostRequestOptions = {}
+): Promise<MaropostAddOrderResponse> {
+	const response = await maropostRequest<
+		MaropostBaseResponse & {
+			Order?: Array<{ OrderID?: string }> | { OrderID?: string };
+		}
+	>('AddOrder', { Order: toArray(order) }, options);
+
+	return {
+		...response,
+		Order: toArray(response.Order),
+		Warnings: extractMaropostWarnings(response.Messages),
+		Errors: extractMaropostErrors(response.Messages)
 	};
 }

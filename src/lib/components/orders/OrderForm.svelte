@@ -51,6 +51,7 @@
 		mode: 'create' | 'edit';
 		orderId?: number | null;
 		isSuperadmin?: boolean;
+		hasMaropostOrder?: boolean;
 		action?: string;
 		initialValues: OrderFormValues;
 		initialCustomer?: CustomerSearchOption | null;
@@ -69,6 +70,7 @@
 		mode,
 		orderId = null,
 		isSuperadmin = false,
+		hasMaropostOrder = false,
 		action,
 		initialValues,
 		initialCustomer = null,
@@ -682,7 +684,11 @@
 	}
 
 	function scrollToFirstError() {
-		const target = formEl?.querySelector<HTMLElement>('.border-red-400, [role="alert"]');
+		const target =
+			formEl?.querySelector<HTMLElement>('.border-red-400, [role="alert"]') ??
+			(typeof document !== 'undefined'
+				? document.querySelector<HTMLElement>('[role="alert"]')
+				: null);
 		target?.scrollIntoView({ behavior: 'smooth', block: 'center' });
 	}
 
@@ -754,7 +760,9 @@
 	const submitLabel = $derived(
 		mode === 'edit'
 			? submitting
-				? 'Saving Changes...'
+				? (orderStatus === 'Quote Ready' || orderStatus === 'Quote') && !hasMaropostOrder
+					? 'Creating Quote in Maropost...'
+					: 'Saving Changes...'
 				: creatingNewCustomer && newCustomerUsernameChecking
 					? 'Checking Username...'
 					: 'Save Changes'
@@ -878,24 +886,55 @@
 								recipientEmail?: string | null;
 								warning?: string | null;
 							};
+							maropostResult?: {
+								action: 'created' | 'split_and_created' | 'held_backorder';
+								maropostOrderId: string | null;
+								childBackorder: { id: number; orderNumber: string } | null;
+								warnings: string[];
+							};
 					  }
 					| undefined;
 
-				if (successData?.reviewAction === 'quote_ready') {
+				const mp = successData?.maropostResult;
+				if (mp?.action === 'held_backorder') {
+					toast.info('Moved to Backorder', {
+						message:
+							'All items are currently out of stock in Maropost, so the order was held locally as Backorder.'
+					});
+				} else if (successData?.reviewAction === 'quote_ready') {
 					const notif = successData.quoteReadyNotification;
+					const maropostPart =
+						mp?.action === 'split_and_created' && mp.childBackorder
+							? `Created Quote in Maropost (Order ID: ${mp.maropostOrderId}) and linked backorder ${mp.childBackorder.orderNumber}.`
+							: mp?.maropostOrderId
+								? `Created Quote in Maropost (Order ID: ${mp.maropostOrderId}).`
+								: '';
+
 					if (notif?.sent) {
-						toast.success('Order marked Quote Ready', {
-							message: notif.recipientEmail
-								? `Notification email sent to ${notif.recipientEmail}.`
-								: 'Notification email sent to the order creator.'
+						const emailPart = notif.recipientEmail
+							? `Notification email sent to ${notif.recipientEmail}.`
+							: 'Notification email sent to the order creator.';
+						toast.success('Quote created in Maropost', {
+							message: [maropostPart, emailPart].filter(Boolean).join(' ')
 						});
 					} else {
-						toast.warning('Order marked Quote Ready', {
-							message:
-								notif?.warning ||
-								'Status updated to Quote Ready, but the creator notification email could not be sent.'
+						const warnPart =
+							notif?.warning ||
+							'Quote saved in Maropost, but the creator notification email could not be sent.';
+						toast.warning('Quote created in Maropost', {
+							message: [maropostPart, warnPart].filter(Boolean).join(' ')
 						});
 					}
+				} else if (mp?.action === 'split_and_created') {
+					toast.success('Quote created & split into Backorder', {
+						message: mp.childBackorder
+							? `Created Quote in Maropost (Order ID: ${mp.maropostOrderId}) and linked backorder ${mp.childBackorder.orderNumber}.`
+							: `Created Quote in Maropost (Order ID: ${mp.maropostOrderId}).`
+					});
+				} else if (mp?.action === 'created') {
+					toast.success('Quote created in Maropost', {
+						message: `Maropost Order ID: ${mp.maropostOrderId}. Status set to Quote.`
+					});
 				} else if (successData?.reviewAction === 'save_draft') {
 					toast.success('Draft saved', {
 						message: 'Changes saved. Order remains Under Review.'
@@ -907,11 +946,19 @@
 				}
 			} else if (result.type === 'failure') {
 				const failureData = result.data as
-					| { error?: string | null; fieldErrors?: Record<string, string> | null }
+					| {
+							error?: string | null;
+							maropostError?: string | null;
+							fieldErrors?: Record<string, string> | null;
+					  }
 					| undefined;
+				const defaultTitle = failureData?.maropostError
+					? 'Maropost order creation failed'
+					: 'Unable to submit order';
 				const payload = buildOrderErrorToastPayload(
 					failureData?.error,
-					failureData?.fieldErrors
+					failureData?.fieldErrors,
+					defaultTitle
 				);
 				if (payload) {
 					toast.error(payload.title, {
@@ -919,7 +966,7 @@
 						details: payload.details
 					});
 				} else {
-					toast.error('Unable to submit order', {
+					toast.error(defaultTitle, {
 						message: 'Please review the form and try again.'
 					});
 				}
@@ -1144,7 +1191,12 @@
 				</div>
 			{:else}
 				<div class="rounded-lg border border-teal-200 bg-teal-50 px-4 py-2.5 text-xs text-teal-900">
-					Submitting will change the status to <span class="font-semibold">Quote Ready</span>
+					Submitting will
+					{#if !hasMaropostOrder}
+						create a <span class="font-semibold">Quote</span> in <span class="font-semibold">Maropost</span>, set status to <span class="font-semibold">Quote</span> with the returned Maropost Order ID (splitting any out-of-stock items into a local Backorder),
+					{:else}
+						change the status to <span class="font-semibold">Quote Ready</span>,
+					{/if}
 					{#if creatorSummary}
 						and notify <span class="font-semibold">{creatorSummary.name ? `${creatorSummary.name} (${creatorSummary.email})` : creatorSummary.email}</span> by email.
 					{:else}
@@ -1189,7 +1241,9 @@
 					class="inline-flex min-h-11 items-center justify-center rounded-lg bg-green-700 px-6 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-green-800 disabled:cursor-not-allowed disabled:opacity-60"
 				>
 					{submitting && activeSubmitIntent === 'quote_ready'
-						? 'Submitting Quote Ready...'
+						? hasMaropostOrder
+							? 'Submitting Quote Ready...'
+							: 'Creating Quote in Maropost...'
 						: 'Submit & Mark Quote Ready'}
 				</button>
 				<button

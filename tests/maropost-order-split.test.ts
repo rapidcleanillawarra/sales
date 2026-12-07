@@ -1,0 +1,340 @@
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import {
+	buildMaropostAddOrderPayload,
+	buildNextBackorderNumber,
+	canSubmitOrderToMaropost,
+	computeOrderStockSplit,
+	isMaropostCustomerNotFoundMessage,
+	shouldCreateMaropostOrderOnSave,
+	type SplitSourceOrderLine
+} from '../src/lib/orders/maropost-order.ts';
+import type { ProductStockInfo } from '../src/lib/orders/product-stock.ts';
+
+function makeLine(overrides: Partial<SplitSourceOrderLine> = {}): SplitSourceOrderLine {
+	return {
+		id: 1,
+		sort_order: 0,
+		status: 'New',
+		qty: 10,
+		bko: 0,
+		sku: 'SKU-1',
+		name: 'Product 1',
+		warehouse: 'Rapidclean',
+		buy_price: 10,
+		unit_price: 20,
+		discount_type: 'percent',
+		discount_percent: 0,
+		discount_amount: 0,
+		coupon_discount: 0,
+		line_total: 200,
+		tax_free: false,
+		line_note: null,
+		image_url: null,
+		...overrides
+	};
+}
+
+function makeStock(sku: string, availableQty: number, isVirtual = false): ProductStockInfo {
+	return {
+		sku,
+		availableQty,
+		warehouseQty: Math.max(0, availableQty),
+		committedQty: 0,
+		preOrderQty: 0,
+		isVirtual
+	};
+}
+
+describe('isMaropostCustomerNotFoundMessage', () => {
+	it('matches Maropost missing customer and username errors while ignoring unrelated errors', () => {
+		assert.equal(
+			isMaropostCustomerNotFoundMessage('Maropost AddOrder failed: Username zeagha0341 does not exist, not adding order'),
+			true
+		);
+		assert.equal(isMaropostCustomerNotFoundMessage('Customer does not exist'), true);
+		assert.equal(isMaropostCustomerNotFoundMessage('Customer not found'), true);
+		assert.equal(isMaropostCustomerNotFoundMessage('Username does not exist'), true);
+		assert.equal(isMaropostCustomerNotFoundMessage('Invalid ShippingMethod supplied'), false);
+	});
+});
+
+describe('canSubmitOrderToMaropost', () => {
+	it('allows un-synced Quote Ready, Quote, Approved, Backorder, Pending, and New orders', () => {
+		for (const status of ['Quote Ready', 'Quote', 'Approved', 'Backorder', 'Pending', 'New']) {
+			assert.equal(canSubmitOrderToMaropost({ status, maropostOrderId: null }), true);
+		}
+	});
+
+	it('blocks review, cancelled, and already-synced orders', () => {
+		assert.equal(canSubmitOrderToMaropost({ status: 'For Review', maropostOrderId: null }), false);
+		assert.equal(canSubmitOrderToMaropost({ status: 'Under Review', maropostOrderId: null }), false);
+		assert.equal(canSubmitOrderToMaropost({ status: 'Cancelled', maropostOrderId: null }), false);
+		assert.equal(
+			canSubmitOrderToMaropost({ status: 'Quote Ready', maropostOrderId: 'SO-00001' }),
+			false
+		);
+	});
+});
+
+describe('shouldCreateMaropostOrderOnSave', () => {
+	it('returns true only when transitioning/saving as Quote Ready or Quote without an existing Maropost Order ID', () => {
+		for (const status of ['Quote Ready', ' Quote Ready ', 'Quote', ' Quote ']) {
+			assert.equal(
+				shouldCreateMaropostOrderOnSave({
+					effectiveStatus: status,
+					existingMaropostOrderId: null
+				}),
+				true
+			);
+		}
+		assert.equal(
+			shouldCreateMaropostOrderOnSave({
+				effectiveStatus: 'Quote Ready',
+				existingMaropostOrderId: '   '
+			}),
+			true
+		);
+		assert.equal(
+			shouldCreateMaropostOrderOnSave({
+				effectiveStatus: 'Quote Ready',
+				existingMaropostOrderId: 'SO-00001'
+			}),
+			false
+		);
+		assert.equal(
+			shouldCreateMaropostOrderOnSave({
+				effectiveStatus: 'Quote',
+				existingMaropostOrderId: '25-001234'
+			}),
+			false
+		);
+		for (const status of ['For Review', 'Under Review', 'Approved', 'New', 'Cancelled', 'Backorder']) {
+			assert.equal(
+				shouldCreateMaropostOrderOnSave({
+					effectiveStatus: status,
+					existingMaropostOrderId: null
+				}),
+				false
+			);
+		}
+	});
+});
+
+describe('computeOrderStockSplit', () => {
+	it('sends 100% of lines to fulfillLines when all items have stock or are virtual', () => {
+		const lines = [
+			makeLine({ id: 1, sku: '140420', qty: 5, unit_price: 25, line_total: 125 }),
+			makeLine({ id: 2, sku: 'VIRT-1', qty: 3, unit_price: 10, line_total: 30 })
+		];
+		const stock = {
+			'140420': makeStock('140420', 10, false),
+			'virt-1': makeStock('VIRT-1', 0, true)
+		};
+
+		const split = computeOrderStockSplit(lines, stock);
+		assert.equal(split.mode, 'full');
+		assert.equal(split.totalFulfillQty, 8);
+		assert.equal(split.totalBackorderQty, 0);
+		assert.equal(split.fulfillLines.length, 2);
+		assert.equal(split.backorderLines.length, 0);
+	});
+
+	it('splits partial quantities and proportionally splits flat $ discounts while preserving % discounts', () => {
+		const lines = [
+			makeLine({
+				id: 1,
+				sku: 'PARTIAL-FLAT',
+				qty: 10,
+				unit_price: 20,
+				discount_type: 'amount',
+				discount_amount: 10,
+				line_total: 190
+			}),
+			makeLine({
+				id: 2,
+				sku: 'PARTIAL-PCT',
+				qty: 4,
+				unit_price: 50,
+				discount_type: 'percent',
+				discount_percent: 10,
+				line_total: 180
+			}),
+			makeLine({
+				id: 3,
+				sku: 'OUT-OF-STOCK',
+				qty: 2,
+				unit_price: 30,
+				line_total: 60
+			})
+		];
+		const stock = {
+			'partial-flat': makeStock('PARTIAL-FLAT', 6, false),
+			'partial-pct': makeStock('PARTIAL-PCT', 3, false),
+			'out-of-stock': makeStock('OUT-OF-STOCK', -1, false)
+		};
+
+		const split = computeOrderStockSplit(lines, stock);
+		assert.equal(split.mode, 'partial');
+		assert.equal(split.totalFulfillQty, 9);
+		assert.equal(split.totalBackorderQty, 7);
+
+		assert.equal(split.fulfillLines.length, 2);
+		assert.equal(split.fulfillLines[0].qty, 6);
+		assert.equal(split.fulfillLines[0].discount_amount, 6);
+		assert.equal(split.fulfillLines[0].line_total, 114);
+		assert.equal(split.fulfillLines[1].qty, 3);
+		assert.equal(split.fulfillLines[1].discount_percent, 10);
+		assert.equal(split.fulfillLines[1].line_total, 135);
+
+		assert.equal(split.backorderLines.length, 3);
+		assert.equal(split.backorderLines[0].qty, 4);
+		assert.equal(split.backorderLines[0].discount_amount, 4);
+		assert.equal(split.backorderLines[0].line_total, 76);
+		assert.equal(split.backorderLines[1].qty, 1);
+		assert.equal(split.backorderLines[1].discount_percent, 10);
+		assert.equal(split.backorderLines[1].line_total, 45);
+		assert.equal(split.backorderLines[2].qty, 2);
+		assert.equal(split.backorderLines[2].status, 'Backorder');
+	});
+
+	it('marks backorder_only when all lines are out of stock or missing stock data', () => {
+		const lines = [makeLine({ id: 1, sku: 'MISSING', qty: 2, unit_price: 15, line_total: 30 })];
+		const split = computeOrderStockSplit(lines, {});
+
+		assert.equal(split.mode, 'backorder_only');
+		assert.equal(split.fulfillLines.length, 0);
+		assert.equal(split.backorderLines.length, 1);
+		assert.equal(split.totalBackorderQty, 2);
+	});
+});
+
+describe('buildNextBackorderNumber and buildMaropostAddOrderPayload', () => {
+	it('generates incrementing backorder order numbers within 15 chars', () => {
+		assert.equal(buildNextBackorderNumber('SO-00042', []), 'SO-00042-B1');
+		assert.equal(
+			buildNextBackorderNumber('SO-00042', ['SO-00042-B1', 'SO-00042-B2']),
+			'SO-00042-B3'
+		);
+		assert.equal(buildNextBackorderNumber('SO-00042-B1', ['SO-00042-B1']), 'SO-00042-B2');
+		assert.ok(buildNextBackorderNumber('VERY-LONG-ORDER-NUMBER', []).length <= 15);
+	});
+
+	it('builds valid AddOrder payload without OrderID (auto-generated), OrderType sales, OrderStatus Quote, ISO2 countries, and CustomerRef1', () => {
+		const payload = buildMaropostAddOrderPayload({
+			orderNumber: 'SO-00042-B1',
+			rootOrderNumber: 'SO-00042',
+			customerUsername: 'acme_user',
+			email: 'accounts@acme.com.au',
+			billingFirstName: 'Jane',
+			billingLastName: 'Doe',
+			billingCompany: '',
+			billingStreet1: '10 Main St',
+			billingStreet2: null,
+			billingCity: 'Wollongong',
+			billingState: 'NSW',
+			billingPostCode: '2500',
+			billingCountry: 'Australia',
+			billingPhone: '0242000000',
+			shippingFirstName: 'Jane',
+			shippingLastName: 'Doe',
+			shippingCompany: null,
+			shippingStreet1: '10 Main St',
+			shippingStreet2: null,
+			shippingCity: 'Wollongong',
+			shippingState: 'NSW',
+			shippingPostCode: '2500',
+			shippingCountry: 'New Zealand',
+			shippingPhone: '0242000000',
+			purchaseOrderNumber: 'PO-991',
+			dateRequired: '2026-12-15',
+			salesChannel: 'Control Panel',
+			docTemplate: 'Default',
+			customerInstructions: 'Leave at dock',
+			internalNotes: 'Urgent',
+			shippingOption: 'North',
+			shippingCost: 15.5,
+			taxInclusive: false,
+			taxFreeShipping: false,
+			lines: [
+				makeLine({
+					sku: '140420',
+					name: 'Tutti Fruitti 5L',
+					qty: 3,
+					buy_price: 12,
+					unit_price: 25,
+					discount_type: 'percent',
+					discount_percent: 5,
+					line_note: 'Batch A',
+					tax_free: false
+				})
+			]
+		});
+
+		assert.equal('OrderID' in payload, false);
+		assert.equal(payload.OrderType, 'sales');
+		assert.equal(payload.OrderStatus, 'Quote');
+		assert.equal(payload.BillCompany, 'Jane Doe');
+		assert.equal(payload.ShipCompany, 'Jane Doe');
+		assert.equal(payload.BillCountry, 'AU');
+		assert.equal(payload.ShipCountry, 'NZ');
+		assert.equal((payload as Record<string, unknown>).CustomerRef1, 'SO-00042');
+		assert.match(String((payload as Record<string, unknown>).InternalOrderNotes), /Backorder split from SO-00042/);
+		assert.deepEqual(payload.OrderLine, [
+			{
+				SKU: '140420',
+				Quantity: 3,
+				UnitPrice: 25,
+				UnitCost: 12,
+				TaxFree: false,
+				ItemDescription: 'Tutti Fruitti 5L',
+				ItemNotes: 'Batch A',
+				DiscountPercent: 5
+			}
+		]);
+
+		const rootPayload = buildMaropostAddOrderPayload({
+			orderNumber: 'SO-00042',
+			rootOrderNumber: 'SO-00042',
+			customerUsername: 'acme_user',
+			email: 'accounts@acme.com.au',
+			billingFirstName: 'Jane',
+			billingLastName: 'Doe',
+			billingCompany: 'Acme Co',
+			billingStreet1: null,
+			billingStreet2: null,
+			billingCity: null,
+			billingState: null,
+			billingPostCode: null,
+			billingCountry: 'Australia',
+			billingPhone: null,
+			shippingFirstName: 'Jane',
+			shippingLastName: 'Doe',
+			shippingCompany: null,
+			shippingStreet1: null,
+			shippingStreet2: null,
+			shippingCity: null,
+			shippingState: null,
+			shippingPostCode: null,
+			shippingCountry: 'Australia',
+			shippingPhone: null,
+			purchaseOrderNumber: null,
+			dateRequired: null,
+			salesChannel: 'Control Panel',
+			docTemplate: 'Default',
+			customerInstructions: null,
+			internalNotes: null,
+			shippingOption: 'North',
+			shippingCost: 0,
+			taxInclusive: false,
+			taxFreeShipping: false,
+			lines: [makeLine()]
+		});
+
+		assert.equal('OrderID' in rootPayload, false);
+		assert.equal(rootPayload.OrderType, 'sales');
+		assert.equal(rootPayload.OrderStatus, 'Quote');
+		assert.equal((rootPayload as Record<string, unknown>).CustomerRef1, 'SO-00042');
+		assert.match(String((rootPayload as Record<string, unknown>).InternalOrderNotes), /Sales App Order: SO-00042/);
+	});
+});

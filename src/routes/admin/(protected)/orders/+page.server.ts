@@ -10,6 +10,8 @@ const PAGE_SIZE = 25;
 export interface OrderListRow {
 	id: number;
 	order_number: string;
+	parent_order_id: number | null;
+	maropost_order_id: string | null;
 	order_type: string;
 	status: string;
 	customer_id: number | null;
@@ -48,6 +50,8 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 			`
 			id,
 			order_number,
+			parent_order_id,
+			maropost_order_id,
 			order_type,
 			status,
 			customer_id,
@@ -74,7 +78,7 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 	if (sanitizedQuery) {
 		const pattern = `%${sanitizedQuery}%`;
 		query = query.or(
-			`order_number.ilike.${pattern},billing_company.ilike.${pattern},billing_first_name.ilike.${pattern},billing_last_name.ilike.${pattern},billing_email.ilike.${pattern},shipping_company.ilike.${pattern},purchase_order_number.ilike.${pattern}`
+			`order_number.ilike.${pattern},maropost_order_id.ilike.${pattern},billing_company.ilike.${pattern},billing_first_name.ilike.${pattern},billing_last_name.ilike.${pattern},billing_email.ilike.${pattern},shipping_company.ilike.${pattern},purchase_order_number.ilike.${pattern}`
 		);
 	}
 
@@ -111,6 +115,8 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 	const orders: OrderListRow[] = (data ?? []).map((row) => ({
 		id: row.id,
 		order_number: row.order_number,
+		parent_order_id: row.parent_order_id,
+		maropost_order_id: row.maropost_order_id,
 		order_type: row.order_type,
 		status: row.status,
 		customer_id: row.customer_id,

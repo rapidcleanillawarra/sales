@@ -279,7 +279,12 @@ function buildOrderWriteFields(
 }
 
 export type OrderMutationResult =
-	| { ok: true; orderId: number }
+	| {
+			ok: true;
+			orderId: number;
+			customerId?: number | null;
+			shippingAddressId?: number | null;
+	  }
 	| { ok: false; status: number; error: string; fieldErrors?: Record<string, string> };
 
 type InlineCustomerCreationResult =
@@ -710,5 +715,10 @@ export async function updateOrderWithLines(
 		}
 	}
 
-	return { ok: true, orderId };
+	return {
+		ok: true,
+		orderId,
+		customerId: effectiveCustomerId,
+		shippingAddressId
+	};
 }

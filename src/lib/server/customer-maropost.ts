@@ -15,6 +15,7 @@ import {
 	type MaropostSyncStatus
 } from '#lib/customers/constants.ts';
 import type { Database } from '#lib/database.types.ts';
+import { isMaropostCustomerNotFoundMessage } from '#lib/orders/maropost-order.ts';
 import {
 	MaropostApiError,
 	addMaropostCustomer,
@@ -246,15 +247,13 @@ function selectPrimaryShippingAddress(
 	return addresses.find((addr) => addr.status === 'active') ?? null;
 }
 
-function isMaropostCustomerNotFoundError(err: unknown): boolean {
+export function isMaropostCustomerNotFoundError(err: unknown): boolean {
 	if (!(err instanceof MaropostApiError)) return false;
 	const texts = [
 		err.message,
 		...(err.details ?? []).flatMap((entry) => [entry.Message ?? '', entry.Description ?? ''])
 	];
-	return texts.some((text) =>
-		/customer\s+does\s+not\s+exist|customer\s+not\s+found|username\s+does\s+not\s+exist/i.test(text)
-	);
+	return texts.some((text) => isMaropostCustomerNotFoundMessage(text));
 }
 
 export async function syncCustomerToMaropost(params: {
@@ -263,8 +262,9 @@ export async function syncCustomerToMaropost(params: {
 	customerId: number;
 	mode: CustomerSyncMode;
 	plaintextPassword?: string | null;
+	forceAdd?: boolean;
 }): Promise<CustomerMaropostSyncResult> {
-	const { supabase, fetch: fetchFn, customerId, mode, plaintextPassword } = params;
+	const { supabase, fetch: fetchFn, customerId, mode, plaintextPassword, forceAdd } = params;
 
 	const [customerRes, addressesRes] = await Promise.all([
 		supabase.from('customers').select('*').eq('id', customerId).maybeSingle(),
@@ -304,7 +304,7 @@ export async function syncCustomerToMaropost(params: {
 	}
 
 	const shippingAddress = selectPrimaryShippingAddress(customer, addresses);
-	const isLinkedUpdate = customer.maropost_linked === true;
+	const isLinkedUpdate = !forceAdd && customer.maropost_linked === true;
 
 	try {
 		let maropostCustomerId = customer.maropost_customer_id;
@@ -386,6 +386,117 @@ export async function syncCustomerToMaropost(params: {
 
 		return { ok: false, error: errorMessage };
 	}
+}
+
+export async function ensureCustomerExistsInMaropost(params: {
+	supabase: SupabaseClient<Database>;
+	fetch: typeof fetch;
+	customerId: number;
+	plaintextPassword?: string | null;
+	forceCheck?: boolean;
+}): Promise<CustomerMaropostSyncResult> {
+	const { supabase, fetch: fetchFn, customerId, plaintextPassword, forceCheck } = params;
+
+	const { data: customer, error: lookupError } = await supabase
+		.from('customers')
+		.select('id, username, maropost_linked, maropost_sync_status, maropost_customer_id')
+		.eq('id', customerId)
+		.maybeSingle();
+
+	if (lookupError || !customer) {
+		return {
+			ok: false,
+			error: lookupError?.message ?? 'Customer not found for Maropost sync.'
+		};
+	}
+
+	if (!forceCheck && customer.maropost_linked && customer.maropost_sync_status === 'synced') {
+		return {
+			ok: true,
+			skipped: true,
+			maropostCustomerId: customer.maropost_customer_id
+		};
+	}
+
+	const trimmedUsername = customer.username.trim();
+	if (!trimmedUsername) {
+		return {
+			ok: false,
+			error: 'Customer username is required for Maropost sync.'
+		};
+	}
+
+	if (!getMaropostConfig().isConfigured) {
+		return {
+			ok: false,
+			error:
+				'Maropost API credentials are not configured. Configure them in Settings -> Neto Maropost connection.'
+		};
+	}
+
+	try {
+		const lookup = await getMaropostCustomers(
+			{
+				Username: [trimmedUsername],
+				Limit: 1,
+				OutputSelector: ['ID', 'Username']
+			},
+			{ fetch: fetchFn }
+		);
+		const matched = lookup.Customer.find(
+			(item) =>
+				typeof item.Username === 'string' &&
+				item.Username.trim().toLowerCase() === trimmedUsername.toLowerCase()
+		);
+
+		if (matched) {
+			const matchedId =
+				matched.ID !== undefined && matched.ID !== null
+					? String(matched.ID).trim() || customer.maropost_customer_id
+					: customer.maropost_customer_id;
+
+			await supabase
+				.from('customers')
+				.update({
+					maropost_linked: true,
+					maropost_sync_status: 'synced',
+					maropost_last_synced_at: new Date().toISOString(),
+					maropost_sync_error: null,
+					maropost_customer_id: matchedId
+				})
+				.eq('id', customerId);
+
+			return {
+				ok: true,
+				maropostCustomerId: matchedId
+			};
+		}
+	} catch (err) {
+		const errorMessage = (
+			err instanceof MaropostApiError || err instanceof Error
+				? err.message
+				: 'Failed to check customer in Maropost.'
+		).slice(0, 1000);
+
+		await supabase
+			.from('customers')
+			.update({
+				maropost_sync_status: 'failed',
+				maropost_sync_error: errorMessage
+			})
+			.eq('id', customerId);
+
+		return { ok: false, error: errorMessage };
+	}
+
+	return syncCustomerToMaropost({
+		supabase,
+		fetch: fetchFn,
+		customerId,
+		mode: 'opt_in',
+		plaintextPassword,
+		forceAdd: true
+	});
 }
 
 export async function lookupMaropostCustomers(params: {

@@ -129,13 +129,60 @@ export const load: PageServerLoad = async ({ locals, params, url }) => {
 			}
 		: null;
 
-	const childBackorders = (relatedBackordersRes.data ?? []).map((row) => ({
+	const childBackorderRows = relatedBackordersRes.data ?? [];
+	const childLinesByOrderId = new Map<
+		number,
+		Array<{
+			id: number;
+			sku: string;
+			name: string;
+			qty: number;
+			unitPrice: number;
+			lineTotal: number;
+			taxFree: boolean;
+			lineNote: string | null;
+			imageUrl: string | null;
+		}>
+	>();
+
+	if (childBackorderRows.length > 0) {
+		const { data: childLinesRows } = await supabase
+			.from('order_lines')
+			.select(
+				'id, order_id, sort_order, sku, name, qty, unit_price, line_total, tax_free, line_note, image_url'
+			)
+			.in(
+				'order_id',
+				childBackorderRows.map((row) => row.id)
+			)
+			.order('sort_order', { ascending: true })
+			.order('id', { ascending: true });
+
+		for (const row of childLinesRows ?? []) {
+			const bucket = childLinesByOrderId.get(row.order_id) ?? [];
+			bucket.push({
+				id: row.id,
+				sku: row.sku,
+				name: row.name,
+				qty: Number(row.qty ?? 0),
+				unitPrice: Number(row.unit_price ?? 0),
+				lineTotal: Number(row.line_total ?? 0),
+				taxFree: Boolean(row.tax_free),
+				lineNote: row.line_note ?? null,
+				imageUrl: row.image_url ?? null
+			});
+			childLinesByOrderId.set(row.order_id, bucket);
+		}
+	}
+
+	const childBackorders = childBackorderRows.map((row) => ({
 		id: row.id,
 		orderNumber: row.order_number,
 		status: row.status,
 		maropostOrderId: row.maropost_order_id,
 		grandTotal: Number(row.grand_total ?? 0),
-		createdAt: row.created_at
+		createdAt: row.created_at,
+		lines: childLinesByOrderId.get(row.id) ?? []
 	}));
 
 	const matchedCatalogBySku = new Map(

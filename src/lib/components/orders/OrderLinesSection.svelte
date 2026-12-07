@@ -84,6 +84,7 @@
 		lines: OrderLineDraft[];
 		taxInclusive: boolean;
 		taxRate?: number | string;
+		stockBySku?: Record<string, ProductStockInfo>;
 		lineError?: string | null;
 		pendingLineImages?: Record<string, PendingLineImage>;
 		onSelectLineImage?: (clientKey: string, file: File) => void;
@@ -100,6 +101,7 @@
 		lines = $bindable(),
 		taxInclusive = $bindable(),
 		taxRate = DEFAULT_TAX_RATE,
+		stockBySku = $bindable<Record<string, ProductStockInfo>>({}),
 		lineError = null,
 		pendingLineImages = {},
 		onSelectLineImage,
@@ -208,7 +210,6 @@
 	const inFlightMaropostSkus = new Set<string>();
 	let hasRunInitialMaropostSkuCheck = false;
 	let maropostSkuCheckTimer: ReturnType<typeof setTimeout> | undefined;
-	let stockBySku = $state<Record<string, ProductStockInfo>>({});
 	let loadingStockSkus = $state<Record<string, boolean>>({});
 	const checkedStockSkus = new Set<string>();
 	const inFlightStockSkus = new Set<string>();

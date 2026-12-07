@@ -34,6 +34,8 @@
 		saveLocalLineImage
 	} from '#lib/orders/local-image-storage.ts';
 	import { buildOrderErrorToastPayload, summarizeInvalidFieldLabels } from '#lib/orders/error-toast.ts';
+	import type { LinkedBackorderSummary } from '#lib/orders/maropost-order.ts';
+	import type { ProductStockInfo } from '#lib/orders/product-stock.ts';
 	import { requiresRequestedLinePricing } from '#lib/orders/validation.ts';
 	import {
 		findShippingOptionByName,
@@ -44,6 +46,7 @@
 	import { toast } from '#lib/toast.svelte.ts';
 	import AddressDetailsSection from './AddressDetailsSection.svelte';
 	import CustomerPickerSection from './CustomerPickerSection.svelte';
+	import OrderBackorderLinesSection from './OrderBackorderLinesSection.svelte';
 	import OrderLinesSection from './OrderLinesSection.svelte';
 	import OrderShippingAndTotalsSection from './OrderShippingAndTotalsSection.svelte';
 
@@ -55,6 +58,7 @@
 		action?: string;
 		initialValues: OrderFormValues;
 		initialCustomer?: CustomerSearchOption | null;
+		childBackorders?: LinkedBackorderSummary[];
 		shippingOptions: ShippingOptionItem[];
 		canManageShipping?: boolean;
 		readOnly?: boolean;
@@ -74,6 +78,7 @@
 		action,
 		initialValues,
 		initialCustomer = null,
+		childBackorders = [],
 		shippingOptions,
 		canManageShipping = false,
 		readOnly = false,
@@ -138,7 +143,14 @@
 	let surchargePercent = $state('0.00');
 	let amountPaid = $state('0.00');
 	let lines = $state<OrderLineDraft[]>([createEmptyOrderLine('line-1')]);
+	let stockBySku = $state<Record<string, ProductStockInfo>>({});
 	let pendingLineImages = $state<Record<string, { file: File; previewUrl: string }>>({});
+
+	function handleRemoveFromBackorder(clientKey: string) {
+		lines = lines.map((line) =>
+			line.clientKey === clientKey ? { ...line, ignore_backorder: true } : line
+		);
+	}
 	const activePreviewUrls = new Set<string>();
 
 	let submitting = $state(false);
@@ -1113,12 +1125,23 @@
 		bind:lines
 		bind:taxInclusive
 		{taxRate}
+		bind:stockBySku
 		lineError={fieldErrors.lines ?? null}
 		{pendingLineImages}
 		onSelectLineImage={setPendingLineImage}
 		onRemoveLineImage={removePendingLineImage}
 		onClearAllLineImages={() => clearAllPendingLineImages(true)}
 		onImagePreviewError={fallbackPreviewToDataUrl}
+	/>
+
+	<OrderBackorderLinesSection
+		{lines}
+		{stockBySku}
+		{taxInclusive}
+		{taxRate}
+		{childBackorders}
+		{readOnly}
+		onRemoveFromBackorder={handleRemoveFromBackorder}
 	/>
 
 	<AddressDetailsSection

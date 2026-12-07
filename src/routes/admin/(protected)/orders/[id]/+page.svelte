@@ -605,6 +605,7 @@
 		action="?/update"
 		{initialValues}
 		{initialCustomer}
+		childBackorders={data.childBackorders}
 		creatorSummary={data.creatorSummary}
 		shippingOptions={data.shippingOptions}
 		{canManageShipping}

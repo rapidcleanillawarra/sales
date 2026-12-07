@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
+import { createEmptyOrderLine } from '../src/lib/orders/constants.ts';
 import {
 	buildMaropostAddOrderPayload,
 	buildNextBackorderNumber,
 	canSubmitOrderToMaropost,
+	computeDraftBackorderItems,
 	computeOrderStockSplit,
 	isMaropostCustomerNotFoundMessage,
 	recomputeMaropostSplitPreview,
@@ -401,5 +403,106 @@ describe('buildNextBackorderNumber and buildMaropostAddOrderPayload', () => {
 		assert.equal(rootPayload.OrderStatus, 'Quote');
 		assert.equal((rootPayload as Record<string, unknown>).CustomerRef1, 'SO-00042');
 		assert.match(String((rootPayload as Record<string, unknown>).InternalOrderNotes), /Sales App Order: SO-00042/);
+	});
+});
+
+describe('computeDraftBackorderItems', () => {
+	it('builds live backorder items only for catalog non-virtual shortages without ignore_backorder', () => {
+		const stock = {
+			'partial-flat': makeStock('PARTIAL-FLAT', 4, false),
+			'zero-stock': makeStock('ZERO-STOCK', -1, false),
+			'in-stock': makeStock('IN-STOCK', 10, false),
+			'ignored-sku': makeStock('IGNORED-SKU', 0, false),
+			'virtual-sku': makeStock('VIRTUAL-SKU', 0, true)
+		};
+
+		const draftLines = [
+			{
+				...createEmptyOrderLine('l1'),
+				sku: 'PARTIAL-FLAT',
+				name: 'Partial Item',
+				qty: '10',
+				unit_price: '20.00',
+				discount_type: 'amount' as const,
+				discount_amount: '10.00',
+				from_catalog: true,
+				ignore_backorder: false
+			},
+			{
+				...createEmptyOrderLine('l2'),
+				sku: 'ZERO-STOCK',
+				name: 'Out of Stock Item',
+				qty: '2',
+				unit_price: '50.00',
+				discount_type: 'percent' as const,
+				discount_percent: '10',
+				from_catalog: true,
+				ignore_backorder: false
+			},
+			{
+				...createEmptyOrderLine('l3'),
+				sku: 'IN-STOCK',
+				name: 'In Stock Item',
+				qty: '3',
+				unit_price: '15.00',
+				from_catalog: true
+			},
+			{
+				...createEmptyOrderLine('l4'),
+				sku: 'IGNORED-SKU',
+				name: 'Ignored Shortage',
+				qty: '4',
+				unit_price: '25.00',
+				from_catalog: true,
+				ignore_backorder: true
+			},
+			{
+				...createEmptyOrderLine('l5'),
+				sku: 'VIRTUAL-SKU',
+				name: 'Virtual Service',
+				qty: '5',
+				unit_price: '30.00',
+				from_catalog: true
+			},
+			{
+				...createEmptyOrderLine('l6'),
+				sku: 'REQ-ONLY',
+				name: 'Requested Product',
+				qty: '2',
+				unit_price: '10.00',
+				from_catalog: false
+			},
+			{
+				...createEmptyOrderLine('l7'),
+				id: 99,
+				sku: 'PARTIAL-FLAT',
+				name: 'Removed Line',
+				qty: '0',
+				bko: '',
+				unit_price: '20.00',
+				from_catalog: true
+			}
+		];
+
+		const summary = computeDraftBackorderItems(draftLines, stock, {
+			taxInclusive: false,
+			taxRate: 10
+		});
+
+		assert.equal(summary.items.length, 2);
+		assert.equal(summary.totalFulfillQty, 4);
+		assert.equal(summary.totalBackorderQty, 8);
+		assert.equal(summary.items[0].sku, 'PARTIAL-FLAT');
+		assert.equal(summary.items[0].fulfillQty, 4);
+		assert.equal(summary.items[0].backorderQty, 6);
+		assert.equal(summary.items[0].discountAmount, 6);
+		assert.equal(summary.items[0].lineTotal, 114);
+		assert.equal(summary.items[1].sku, 'ZERO-STOCK');
+		assert.equal(summary.items[1].fulfillQty, 0);
+		assert.equal(summary.items[1].backorderQty, 2);
+		assert.equal(summary.items[1].lineTotal, 90);
+		assert.equal(summary.productSubtotal, 204);
+		assert.equal(summary.taxAmount, 20.4);
+		assert.equal(summary.grandTotal, 224.4);
 	});
 });

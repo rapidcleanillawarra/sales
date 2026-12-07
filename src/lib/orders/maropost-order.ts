@@ -1,4 +1,5 @@
 import { countryNameToIso2 } from '#lib/customers/constants.ts';
+import type { OrderLineDraft } from './constants.ts';
 import { calculateLineMetrics, calculateOrderTotals, roundTo } from './calculations.ts';
 import type { ProductStockInfo } from './product-stock.ts';
 
@@ -47,6 +48,190 @@ export interface OrderStockSplitPlan {
 	totalOrderedQty: number;
 	totalFulfillQty: number;
 	totalBackorderQty: number;
+}
+
+export interface DraftBackorderItem {
+	clientKey: string;
+	sku: string;
+	name: string;
+	imageUrl: string | null;
+	orderedQty: number;
+	availableQty: number;
+	fulfillQty: number;
+	backorderQty: number;
+	unitPrice: number;
+	discountType: 'percent' | 'amount';
+	discountPercent: number;
+	discountAmount: number;
+	lineTotal: number;
+	taxFree: boolean;
+	lineNote: string;
+}
+
+export interface DraftBackorderSummary {
+	items: DraftBackorderItem[];
+	totalOrderedQty: number;
+	totalFulfillQty: number;
+	totalBackorderQty: number;
+	productSubtotal: number;
+	taxAmount: number;
+	grandTotal: number;
+}
+
+export interface LinkedBackorderSummary {
+	id: number;
+	orderNumber: string;
+	status: string;
+	maropostOrderId: string | null;
+	grandTotal: number;
+	createdAt: string;
+	lines: Array<{
+		id: number;
+		sku: string;
+		name: string;
+		qty: number;
+		unitPrice: number;
+		lineTotal: number;
+		taxFree: boolean;
+		lineNote: string | null;
+		imageUrl: string | null;
+	}>;
+}
+
+export function computeDraftBackorderItems(
+	lines: readonly OrderLineDraft[],
+	stockBySku: Record<string, ProductStockInfo>,
+	taxConfig: { taxInclusive: boolean; taxRate: number | string }
+): DraftBackorderSummary {
+	const items: DraftBackorderItem[] = [];
+	const metricInputs: Array<{
+		qty: number;
+		unit_price: number;
+		discount_type: 'percent' | 'amount';
+		discount_percent: number;
+		discount_amount: number;
+		coupon_discount: number;
+		tax_free: boolean;
+	}> = [];
+	let totalOrderedQty = 0;
+	let totalFulfillQty = 0;
+	let totalBackorderQty = 0;
+
+	for (const line of lines) {
+		const markedForRemoval =
+			line.id !== null &&
+			line.qty.trim() === '0' &&
+			(line.bko.trim() === '' || line.bko.trim() === '0');
+		if (markedForRemoval || !line.from_catalog || line.ignore_backorder) {
+			continue;
+		}
+
+		const sku = line.sku.trim();
+		if (!sku) continue;
+
+		const stock = stockBySku[sku.toLowerCase()] ?? null;
+		if (!stock || stock.isVirtual) continue;
+
+		const orderedQty = Math.trunc(Number(line.qty) || 0);
+		if (orderedQty <= 0 || orderedQty <= stock.availableQty) {
+			continue;
+		}
+
+		const fulfillQty = Math.max(0, Math.min(orderedQty, stock.availableQty));
+		const backorderQty = orderedQty - fulfillQty;
+		if (backorderQty <= 0) continue;
+
+		const unitPrice = Math.max(0, Number(line.unit_price) || 0);
+		const discountType = line.discount_type === 'amount' ? 'amount' : 'percent';
+		const discountPercent =
+			discountType === 'percent' ? Math.max(0, Number(line.discount_percent) || 0) : 0;
+		const rawDiscountAmount =
+			discountType === 'amount' ? Math.max(0, Number(line.discount_amount) || 0) : 0;
+		const fulfillDiscountAmount =
+			fulfillQty === orderedQty
+				? rawDiscountAmount
+				: fulfillQty === 0
+					? 0
+					: roundTo((rawDiscountAmount * fulfillQty) / orderedQty, 2);
+		const backorderDiscountAmount =
+			backorderQty === orderedQty
+				? rawDiscountAmount
+				: roundTo(Math.max(0, rawDiscountAmount - fulfillDiscountAmount), 2);
+
+		const rawCoupon = Math.max(0, Number(line.coupon_discount) || 0);
+		const fulfillCoupon =
+			fulfillQty === orderedQty
+				? rawCoupon
+				: fulfillQty === 0
+					? 0
+					: roundTo((rawCoupon * fulfillQty) / orderedQty, 2);
+		const backorderCoupon =
+			backorderQty === orderedQty
+				? rawCoupon
+				: roundTo(Math.max(0, rawCoupon - fulfillCoupon), 2);
+
+		const metrics = calculateLineMetrics({
+			qty: backorderQty,
+			unit_price: unitPrice,
+			discount_type: discountType,
+			discount_percent: discountPercent,
+			discount_amount: backorderDiscountAmount,
+			coupon_discount: backorderCoupon,
+			tax_free: Boolean(line.tax_free)
+		});
+
+		metricInputs.push({
+			qty: backorderQty,
+			unit_price: unitPrice,
+			discount_type: discountType,
+			discount_percent: metrics.discountPercent,
+			discount_amount: metrics.discountAmount,
+			coupon_discount: metrics.couponDiscount,
+			tax_free: Boolean(line.tax_free)
+		});
+
+		totalOrderedQty += orderedQty;
+		totalFulfillQty += fulfillQty;
+		totalBackorderQty += backorderQty;
+
+		items.push({
+			clientKey: line.clientKey,
+			sku,
+			name: line.name.trim() || sku,
+			imageUrl: line.image_url ?? null,
+			orderedQty,
+			availableQty: stock.availableQty,
+			fulfillQty,
+			backorderQty,
+			unitPrice,
+			discountType,
+			discountPercent: metrics.discountPercent,
+			discountAmount: metrics.discountAmount,
+			lineTotal: metrics.lineTotal,
+			taxFree: Boolean(line.tax_free),
+			lineNote: line.line_note.trim()
+		});
+	}
+
+	const totals = calculateOrderTotals(metricInputs, {
+		taxInclusive: taxConfig.taxInclusive,
+		taxRate: taxConfig.taxRate,
+		shippingCost: 0,
+		shippingDiscountAmount: 0,
+		taxFreeShipping: true,
+		surchargePercent: 0,
+		amountPaid: 0
+	});
+
+	return {
+		items,
+		totalOrderedQty,
+		totalFulfillQty,
+		totalBackorderQty,
+		productSubtotal: roundTo(totals.productSubtotal - totals.discountSubtotal, 2),
+		taxAmount: roundTo(totals.taxAmount, 2),
+		grandTotal: roundTo(totals.grandTotal, 2)
+	};
 }
 
 export interface MaropostOrderSplitPricingConfig {

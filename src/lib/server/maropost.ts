@@ -80,6 +80,10 @@ export interface MaropostItem {
 	DefaultPurchasePrice?: string;
 	RRP?: string;
 	IsActive?: string;
+	Virtual?: string | boolean;
+	AvailableSellQuantity?: string | number;
+	CommittedQuantity?: string | number;
+	PreOrderQuantity?: string | number;
 	TaxFreeItem?: string | boolean;
 	Approved?: string;
 	Visible?: string;

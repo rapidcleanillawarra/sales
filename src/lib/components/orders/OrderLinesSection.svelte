@@ -23,6 +23,7 @@
 </script>
 
 <script lang="ts">
+	import { untrack } from 'svelte';
 	import {
 		calculateLineGrossProfit,
 		calculateLineMetrics,
@@ -48,6 +49,11 @@
 		ORDER_LINE_IMAGE_ACCEPT,
 		validateLineImageFile
 	} from '#lib/orders/line-images.ts';
+	import {
+		formatProductStockTooltip,
+		isLineBackordered,
+		type ProductStockInfo
+	} from '#lib/orders/product-stock.ts';
 	import {
 		createEmptyRequestedProductMetaStore,
 		formatMaropostSkuConflictMessage,
@@ -202,6 +208,10 @@
 	const inFlightMaropostSkus = new Set<string>();
 	let hasRunInitialMaropostSkuCheck = false;
 	let maropostSkuCheckTimer: ReturnType<typeof setTimeout> | undefined;
+	let stockBySku = $state<Record<string, ProductStockInfo>>({});
+	let loadingStockSkus = $state<Record<string, boolean>>({});
+	const checkedStockSkus = new Set<string>();
+	const inFlightStockSkus = new Set<string>();
 
 	const brandDropdownOptions = $derived<SearchableDropdownOption[]>(
 		brandOptions.map((brand) => ({ value: brand, label: brand }))
@@ -394,6 +404,85 @@
 		const trimmed = line.sku.trim();
 		if (!trimmed) return null;
 		return maropostSkuConflicts[trimmed.toLowerCase()] ?? null;
+	}
+
+	function getLineProductStock(line: OrderLineDraft): ProductStockInfo | null {
+		if (!line.from_catalog) return null;
+		const trimmed = line.sku.trim();
+		if (!trimmed) return null;
+		return stockBySku[trimmed.toLowerCase()] ?? null;
+	}
+
+	function isLineStockLoading(line: OrderLineDraft): boolean {
+		if (!line.from_catalog) return false;
+		const trimmed = line.sku.trim();
+		if (!trimmed) return false;
+		return Boolean(loadingStockSkus[trimmed.toLowerCase()]);
+	}
+
+	async function fetchProductStockForSkus(skus: string[]) {
+		const batch: string[] = [];
+		const seen = new Set<string>();
+
+		for (const rawSku of skus) {
+			const trimmed = rawSku.trim();
+			if (!trimmed) continue;
+			const lower = trimmed.toLowerCase();
+			if (checkedStockSkus.has(lower) || inFlightStockSkus.has(lower) || seen.has(lower)) {
+				continue;
+			}
+			seen.add(lower);
+			batch.push(trimmed);
+		}
+
+		if (batch.length === 0) return;
+
+		const nextLoading: Record<string, boolean> = { ...loadingStockSkus };
+		for (const sku of batch) {
+			const lower = sku.toLowerCase();
+			inFlightStockSkus.add(lower);
+			nextLoading[lower] = true;
+		}
+		loadingStockSkus = nextLoading;
+
+		try {
+			const res = await fetch('/admin/orders/api/products/stock', {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({ skus: batch })
+			});
+			if (!res.ok || destroyed) return;
+
+			const payload = (await res.json().catch(() => ({}))) as {
+				configured?: boolean;
+				stockBySku?: Record<string, ProductStockInfo>;
+			};
+			if (destroyed || payload.configured === false) return;
+
+			for (const sku of batch) {
+				checkedStockSkus.add(sku.toLowerCase());
+			}
+
+			if (payload.stockBySku && Object.keys(payload.stockBySku).length > 0) {
+				stockBySku = {
+					...stockBySku,
+					...payload.stockBySku
+				};
+			}
+		} catch {
+			// Ignore transient stock lookup failures
+		} finally {
+			for (const sku of batch) {
+				inFlightStockSkus.delete(sku.toLowerCase());
+			}
+			if (!destroyed) {
+				const updatedLoading = { ...loadingStockSkus };
+				for (const sku of batch) {
+					delete updatedLoading[sku.toLowerCase()];
+				}
+				loadingStockSkus = updatedLoading;
+			}
+		}
 	}
 
 	function showSkuConflictTooltip(clientKey: string, message: string, target: HTMLElement) {
@@ -1444,6 +1533,40 @@
 		isSuperadminReviewMode && requestedLineCount > 0
 	);
 
+	const catalogSkusForStockCheck = $derived.by(() => {
+		const seen = new Set<string>();
+		const result: string[] = [];
+		for (const line of lines) {
+			const markedRemoved =
+				line.id !== null &&
+				line.qty.trim() === '0' &&
+				(line.bko.trim() === '' || line.bko.trim() === '0');
+			if (markedRemoved || !line.from_catalog) continue;
+			const trimmed = line.sku.trim();
+			if (!trimmed) continue;
+			const lower = trimmed.toLowerCase();
+			if (!seen.has(lower)) {
+				seen.add(lower);
+				result.push(trimmed);
+			}
+		}
+		return result;
+	});
+
+	$effect(() => {
+		const skus = catalogSkusForStockCheck;
+		const unchecked = skus.filter((sku) => {
+			const lower = sku.toLowerCase();
+			return !checkedStockSkus.has(lower) && !inFlightStockSkus.has(lower);
+		});
+
+		if (unchecked.length > 0) {
+			untrack(() => {
+				void fetchProductStockForSkus(unchecked);
+			});
+		}
+	});
+
 	const requestedSkusForMaropostCheck = $derived.by(() => {
 		const seen = new Set<string>();
 		const result: string[] = [];
@@ -1721,6 +1844,9 @@
 							line.qty.trim() === '0' &&
 							(line.bko.trim() === '' || line.bko.trim() === '0')}
 						{@const isRequested = isRequestedProductLine(line)}
+						{@const lineStock = !markedForRemoval ? getLineProductStock(line) : null}
+						{@const lineStockLoading = !markedForRemoval && isLineStockLoading(line)}
+						{@const isBackorder = !markedForRemoval && isLineBackordered(line.qty, lineStock)}
 						{@const maropostConflict = !markedForRemoval ? getMaropostSkuConflict(line) : null}
 						{@const maropostConflictMessage = maropostConflict
 							? formatMaropostSkuConflictMessage(maropostConflict)
@@ -1968,7 +2094,23 @@
 							</td>
 
 							<td class="px-2 py-3 text-center">
-								<div class="inline-flex items-center rounded-lg border border-slate-200 bg-white shadow-2xs">
+								{#if isBackorder}
+									<div class="mb-1 flex justify-center">
+										<span
+											title={lineStock
+												? formatProductStockTooltip(lineStock)
+												: 'Ordered quantity exceeds available stock'}
+											class="inline-flex items-center rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-semibold tracking-wide text-amber-800 ring-1 ring-amber-600/25 ring-inset"
+										>
+											Backorder
+										</span>
+									</div>
+								{/if}
+								<div
+									class="inline-flex items-center rounded-lg border bg-white shadow-2xs {isBackorder
+										? 'border-amber-300'
+										: 'border-slate-200'}"
+								>
 									<button
 										type="button"
 										onclick={() => stepQty(line.clientKey, -1)}
@@ -1996,6 +2138,21 @@
 								</div>
 								{#if markedForRemoval}
 									<span class="mt-0.5 block text-[10px] font-medium text-red-600">Remove on save</span>
+								{:else if line.from_catalog}
+									{#if lineStockLoading}
+										<span class="mt-1 block text-[10px] text-slate-400">Checking stock...</span>
+									{:else if lineStock}
+										<span
+											title={formatProductStockTooltip(lineStock)}
+											class="mt-1 block text-[11px] font-medium tabular-nums {lineStock.isVirtual
+												? 'text-slate-400'
+												: isBackorder || lineStock.availableQty <= 0
+													? 'text-amber-700'
+													: 'text-slate-500'}"
+										>
+											{lineStock.isVirtual ? 'Virtual' : `Avail: ${lineStock.availableQty}`}
+										</span>
+									{/if}
 								{/if}
 							</td>
 
@@ -2323,6 +2480,9 @@
 					line.qty.trim() === '0' &&
 					(line.bko.trim() === '' || line.bko.trim() === '0')}
 				{@const isRequested = isRequestedProductLine(line)}
+				{@const mobileLineStock = !markedForRemoval ? getLineProductStock(line) : null}
+				{@const mobileLineStockLoading = !markedForRemoval && isLineStockLoading(line)}
+				{@const mobileIsBackorder = !markedForRemoval && isLineBackordered(line.qty, mobileLineStock)}
 				{@const mobileMaropostConflict = !markedForRemoval ? getMaropostSkuConflict(line) : null}
 				{@const mobileMaropostConflictMessage = mobileMaropostConflict
 					? formatMaropostSkuConflictMessage(mobileMaropostConflict)
@@ -3135,8 +3295,24 @@
 						<!-- 3. Quick Controls Row (Qty & Discount) -->
 						<div class="grid grid-cols-2 gap-2.5">
 							<div>
-								<span class="block text-[11px] font-semibold text-slate-600">Qty</span>
-								<div class="mt-1 inline-flex h-9 w-full items-center rounded-lg border border-slate-200 bg-white">
+								<div class="flex items-center justify-between gap-1">
+									<span class="block text-[11px] font-semibold text-slate-600">Qty</span>
+									{#if mobileIsBackorder}
+										<span
+											title={mobileLineStock
+												? formatProductStockTooltip(mobileLineStock)
+												: 'Ordered quantity exceeds available stock'}
+											class="inline-flex items-center rounded-full bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800 ring-1 ring-amber-600/25 ring-inset"
+										>
+											Backorder
+										</span>
+									{/if}
+								</div>
+								<div
+									class="mt-1 inline-flex h-9 w-full items-center rounded-lg border bg-white {mobileIsBackorder
+										? 'border-amber-300'
+										: 'border-slate-200'}"
+								>
 									<button
 										type="button"
 										onclick={() => stepQty(line.clientKey, -1)}
@@ -3162,6 +3338,22 @@
 										+
 									</button>
 								</div>
+								{#if !markedForRemoval && line.from_catalog}
+									{#if mobileLineStockLoading}
+										<span class="mt-1 block text-[10px] text-slate-400">Checking stock...</span>
+									{:else if mobileLineStock}
+										<span
+											title={formatProductStockTooltip(mobileLineStock)}
+											class="mt-1 block text-[11px] font-medium tabular-nums {mobileLineStock.isVirtual
+												? 'text-slate-400'
+												: mobileIsBackorder || mobileLineStock.availableQty <= 0
+													? 'text-amber-700'
+													: 'text-slate-500'}"
+										>
+											{mobileLineStock.isVirtual ? 'Virtual' : `Avail: ${mobileLineStock.availableQty}`}
+										</span>
+									{/if}
+								{/if}
 							</div>
 
 							<div>

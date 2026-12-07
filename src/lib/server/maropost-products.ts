@@ -3,6 +3,10 @@ import type { Database, Json } from '#lib/database.types.ts';
 import { calculateLineMetrics, calculateOrderTotals } from '#lib/orders/calculations.ts';
 import { ORDER_FIELD_LIMITS, type ProductSearchOption } from '#lib/orders/constants.ts';
 import {
+	normalizeMaropostStockResults,
+	type ProductStockInfo
+} from '#lib/orders/product-stock.ts';
+import {
 	buildMaropostAddItemPayload,
 	buildMaropostCreatedProductLogRecord,
 	extractMaropostCustomerGroupIds,
@@ -19,17 +23,19 @@ import {
 	type MaropostItem
 } from './maropost.ts';
 
-export async function checkMaropostSkusExist(params: {
+async function fetchMaropostItemsBySkuBatches(params: {
 	fetch: typeof fetch;
 	skus: readonly string[];
+	maxSkus: number;
+	outputSelector: string[];
 }): Promise<{
 	configured: boolean;
-	existing: Record<string, MaropostSkuConflict>;
+	items: MaropostItem[];
 }> {
 	if (!getMaropostConfig().isConfigured) {
 		return {
 			configured: false,
-			existing: {}
+			items: []
 		};
 	}
 
@@ -41,7 +47,7 @@ export async function checkMaropostSkusExist(params: {
 		const lower = trimmed.toLowerCase();
 		if (!uniqueByLower.has(lower)) {
 			uniqueByLower.set(lower, trimmed);
-			if (uniqueByLower.size >= 100) break;
+			if (uniqueByLower.size >= params.maxSkus) break;
 		}
 	}
 
@@ -49,7 +55,7 @@ export async function checkMaropostSkusExist(params: {
 	if (deduplicated.length === 0) {
 		return {
 			configured: true,
-			existing: {}
+			items: []
 		};
 	}
 
@@ -61,7 +67,7 @@ export async function checkMaropostSkusExist(params: {
 			{
 				SKU: chunk,
 				Limit: Math.max(chunk.length, 50),
-				OutputSelector: ['InventoryID', 'SKU', 'Model', 'IsActive']
+				OutputSelector: params.outputSelector
 			},
 			{ fetch: params.fetch }
 		);
@@ -72,7 +78,68 @@ export async function checkMaropostSkusExist(params: {
 
 	return {
 		configured: true,
-		existing: normalizeMaropostSkuCheckResults(allItems)
+		items: allItems
+	};
+}
+
+export async function checkMaropostSkusExist(params: {
+	fetch: typeof fetch;
+	skus: readonly string[];
+}): Promise<{
+	configured: boolean;
+	existing: Record<string, MaropostSkuConflict>;
+}> {
+	const result = await fetchMaropostItemsBySkuBatches({
+		fetch: params.fetch,
+		skus: params.skus,
+		maxSkus: 100,
+		outputSelector: ['InventoryID', 'SKU', 'Model', 'IsActive']
+	});
+
+	if (!result.configured) {
+		return {
+			configured: false,
+			existing: {}
+		};
+	}
+
+	return {
+		configured: true,
+		existing: normalizeMaropostSkuCheckResults(result.items)
+	};
+}
+
+export async function fetchMaropostProductStock(params: {
+	fetch: typeof fetch;
+	skus: readonly string[];
+}): Promise<{
+	configured: boolean;
+	stockBySku: Record<string, ProductStockInfo>;
+}> {
+	const result = await fetchMaropostItemsBySkuBatches({
+		fetch: params.fetch,
+		skus: params.skus,
+		maxSkus: 200,
+		outputSelector: [
+			'SKU',
+			'Virtual',
+			'AvailableSellQuantity',
+			'CommittedQuantity',
+			'PreOrderQuantity',
+			'WarehouseQuantity'
+		]
+	});
+
+	if (!result.configured) {
+		return {
+			configured: false,
+			stockBySku: {}
+		};
+	}
+
+	return {
+		configured: true,
+		stockBySku: normalizeMaropostStockResults(result.items)
 	};
 }
 

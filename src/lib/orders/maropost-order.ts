@@ -1,6 +1,12 @@
 import { countryNameToIso2 } from '#lib/customers/constants.ts';
 import type { OrderLineDraft } from './constants.ts';
-import { calculateLineMetrics, calculateOrderTotals, roundTo } from './calculations.ts';
+import {
+	calculateLineGrossProfit,
+	calculateLineMetrics,
+	calculateOrderTotals,
+	parseOptionalNonNegativeNumber,
+	roundTo
+} from './calculations.ts';
 import type { ProductStockInfo } from './product-stock.ts';
 
 export interface SplitSourceOrderLine {
@@ -60,10 +66,16 @@ export interface DraftBackorderItem {
 	fulfillQty: number;
 	backorderQty: number;
 	unitPrice: number;
+	buyPrice: number | null;
 	discountType: 'percent' | 'amount';
 	discountPercent: number;
 	discountAmount: number;
+	appliedDiscount: number;
+	gross: number;
 	lineTotal: number;
+	unitProfit: number | null;
+	lineProfit: number | null;
+	marginPercent: number | null;
 	taxFree: boolean;
 	lineNote: string;
 }
@@ -75,6 +87,7 @@ export interface DraftBackorderSummary {
 	totalBackorderQty: number;
 	productSubtotal: number;
 	taxAmount: number;
+	taxRate: number;
 	grandTotal: number;
 }
 
@@ -83,6 +96,11 @@ export interface LinkedBackorderSummary {
 	orderNumber: string;
 	status: string;
 	maropostOrderId: string | null;
+	taxInclusive: boolean;
+	taxRate: number;
+	taxAmount: number;
+	productSubtotal: number;
+	discountSubtotal: number;
 	grandTotal: number;
 	createdAt: string;
 	lines: Array<{
@@ -91,6 +109,11 @@ export interface LinkedBackorderSummary {
 		name: string;
 		qty: number;
 		unitPrice: number;
+		buyPrice: number | null;
+		discountType: 'percent' | 'amount';
+		discountPercent: number;
+		discountAmount: number;
+		couponDiscount: number;
 		lineTotal: number;
 		taxFree: boolean;
 		lineNote: string | null;
@@ -170,6 +193,8 @@ export function computeDraftBackorderItems(
 				? rawCoupon
 				: roundTo(Math.max(0, rawCoupon - fulfillCoupon), 2);
 
+		const buyPrice = parseOptionalNonNegativeNumber(line.buy_price);
+
 		const metrics = calculateLineMetrics({
 			qty: backorderQty,
 			unit_price: unitPrice,
@@ -178,6 +203,14 @@ export function computeDraftBackorderItems(
 			discount_amount: backorderDiscountAmount,
 			coupon_discount: backorderCoupon,
 			tax_free: Boolean(line.tax_free)
+		});
+		const profitMetrics = calculateLineGrossProfit({
+			qty: backorderQty,
+			unit_price: unitPrice,
+			discount_type: discountType,
+			discount_percent: metrics.discountPercent,
+			discount_amount: metrics.discountAmount,
+			buy_price: buyPrice
 		});
 
 		metricInputs.push({
@@ -204,10 +237,16 @@ export function computeDraftBackorderItems(
 			fulfillQty,
 			backorderQty,
 			unitPrice,
+			buyPrice,
 			discountType,
 			discountPercent: metrics.discountPercent,
 			discountAmount: metrics.discountAmount,
+			appliedDiscount: metrics.appliedDiscount,
+			gross: metrics.gross,
 			lineTotal: metrics.lineTotal,
+			unitProfit: profitMetrics.unitProfit,
+			lineProfit: profitMetrics.lineProfit,
+			marginPercent: profitMetrics.marginPercent,
 			taxFree: Boolean(line.tax_free),
 			lineNote: line.line_note.trim()
 		});
@@ -230,6 +269,7 @@ export function computeDraftBackorderItems(
 		totalBackorderQty,
 		productSubtotal: roundTo(totals.productSubtotal - totals.discountSubtotal, 2),
 		taxAmount: roundTo(totals.taxAmount, 2),
+		taxRate: totals.taxRate,
 		grandTotal: roundTo(totals.grandTotal, 2)
 	};
 }

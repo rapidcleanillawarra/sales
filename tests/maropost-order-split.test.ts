@@ -422,6 +422,7 @@ describe('computeDraftBackorderItems', () => {
 				sku: 'PARTIAL-FLAT',
 				name: 'Partial Item',
 				qty: '10',
+				buy_price: '12.00',
 				unit_price: '20.00',
 				discount_type: 'amount' as const,
 				discount_amount: '10.00',
@@ -495,14 +496,25 @@ describe('computeDraftBackorderItems', () => {
 		assert.equal(summary.items[0].sku, 'PARTIAL-FLAT');
 		assert.equal(summary.items[0].fulfillQty, 4);
 		assert.equal(summary.items[0].backorderQty, 6);
+		assert.equal(summary.items[0].buyPrice, 12);
 		assert.equal(summary.items[0].discountAmount, 6);
+		assert.equal(summary.items[0].appliedDiscount, 6);
+		assert.equal(summary.items[0].gross, 120);
 		assert.equal(summary.items[0].lineTotal, 114);
+		assert.equal(summary.items[0].lineProfit, 42);
+		assert.equal(summary.items[0].marginPercent, 36.84);
 		assert.equal(summary.items[1].sku, 'ZERO-STOCK');
 		assert.equal(summary.items[1].fulfillQty, 0);
 		assert.equal(summary.items[1].backorderQty, 2);
+		assert.equal(summary.items[1].buyPrice, null);
+		assert.equal(summary.items[1].appliedDiscount, 10);
+		assert.equal(summary.items[1].gross, 100);
 		assert.equal(summary.items[1].lineTotal, 90);
+		assert.equal(summary.items[1].lineProfit, null);
+		assert.equal(summary.items[1].marginPercent, null);
 		assert.equal(summary.productSubtotal, 204);
 		assert.equal(summary.taxAmount, 20.4);
+		assert.equal(summary.taxRate, 10);
 		assert.equal(summary.grandTotal, 224.4);
 	});
 });

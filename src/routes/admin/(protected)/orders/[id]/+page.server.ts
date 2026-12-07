@@ -112,7 +112,9 @@ export const load: PageServerLoad = async ({ locals, params, url }) => {
 				: Promise.resolve({ data: null, error: null }),
 			supabase
 				.from('orders')
-				.select('id, order_number, status, maropost_order_id, grand_total, created_at')
+				.select(
+					'id, order_number, status, maropost_order_id, tax_inclusive, tax_rate, tax_amount, product_subtotal, discount_subtotal, grand_total, created_at'
+				)
 				.eq('parent_order_id', rootOrderId)
 				.neq('id', order.id)
 				.order('id', { ascending: true })
@@ -129,6 +131,10 @@ export const load: PageServerLoad = async ({ locals, params, url }) => {
 			}
 		: null;
 
+	const matchedCatalogBySku = new Map(
+		matchedCatalogProducts.map((product) => [product.sku.trim().toLowerCase(), product])
+	);
+
 	const childBackorderRows = relatedBackordersRes.data ?? [];
 	const childLinesByOrderId = new Map<
 		number,
@@ -138,6 +144,11 @@ export const load: PageServerLoad = async ({ locals, params, url }) => {
 			name: string;
 			qty: number;
 			unitPrice: number;
+			buyPrice: number | null;
+			discountType: 'percent' | 'amount';
+			discountPercent: number;
+			discountAmount: number;
+			couponDiscount: number;
 			lineTotal: number;
 			taxFree: boolean;
 			lineNote: string | null;
@@ -149,7 +160,7 @@ export const load: PageServerLoad = async ({ locals, params, url }) => {
 		const { data: childLinesRows } = await supabase
 			.from('order_lines')
 			.select(
-				'id, order_id, sort_order, sku, name, qty, unit_price, line_total, tax_free, line_note, image_url'
+				'id, order_id, sort_order, sku, name, qty, unit_price, buy_price, discount_type, discount_percent, discount_amount, coupon_discount, line_total, tax_free, line_note, image_url'
 			)
 			.in(
 				'order_id',
@@ -158,7 +169,28 @@ export const load: PageServerLoad = async ({ locals, params, url }) => {
 			.order('sort_order', { ascending: true })
 			.order('id', { ascending: true });
 
+		const missingChildSkus = [
+			...new Set(
+				(childLinesRows ?? [])
+					.map((row) => row.sku.trim())
+					.filter((sku) => sku.length > 0 && !matchedCatalogBySku.has(sku.toLowerCase()))
+			)
+		];
+		if (missingChildSkus.length > 0) {
+			const extraCatalogProducts = await lookupActiveProductsBySkus(supabase, missingChildSkus);
+			for (const product of extraCatalogProducts) {
+				matchedCatalogBySku.set(product.sku.trim().toLowerCase(), product);
+			}
+		}
+
 		for (const row of childLinesRows ?? []) {
+			const matchedProduct = matchedCatalogBySku.get(row.sku.trim().toLowerCase());
+			const savedBuyPrice = Number(row.buy_price ?? 0);
+			const buyPrice = matchedProduct
+				? Number(matchedProduct.default_purchase_price ?? 0)
+				: Number.isFinite(savedBuyPrice) && savedBuyPrice > 0
+					? savedBuyPrice
+					: null;
 			const bucket = childLinesByOrderId.get(row.order_id) ?? [];
 			bucket.push({
 				id: row.id,
@@ -166,10 +198,15 @@ export const load: PageServerLoad = async ({ locals, params, url }) => {
 				name: row.name,
 				qty: Number(row.qty ?? 0),
 				unitPrice: Number(row.unit_price ?? 0),
+				buyPrice,
+				discountType: row.discount_type === 'amount' ? 'amount' : 'percent',
+				discountPercent: Number(row.discount_percent ?? 0),
+				discountAmount: Number(row.discount_amount ?? 0),
+				couponDiscount: Number(row.coupon_discount ?? 0),
 				lineTotal: Number(row.line_total ?? 0),
 				taxFree: Boolean(row.tax_free),
 				lineNote: row.line_note ?? null,
-				imageUrl: row.image_url ?? null
+				imageUrl: row.image_url ?? matchedProduct?.image_url ?? null
 			});
 			childLinesByOrderId.set(row.order_id, bucket);
 		}
@@ -180,14 +217,15 @@ export const load: PageServerLoad = async ({ locals, params, url }) => {
 		orderNumber: row.order_number,
 		status: row.status,
 		maropostOrderId: row.maropost_order_id,
+		taxInclusive: Boolean(row.tax_inclusive),
+		taxRate: Number(row.tax_rate ?? 0),
+		taxAmount: Number(row.tax_amount ?? 0),
+		productSubtotal: Number(row.product_subtotal ?? 0),
+		discountSubtotal: Number(row.discount_subtotal ?? 0),
 		grandTotal: Number(row.grand_total ?? 0),
 		createdAt: row.created_at,
 		lines: childLinesByOrderId.get(row.id) ?? []
 	}));
-
-	const matchedCatalogBySku = new Map(
-		matchedCatalogProducts.map((product) => [product.sku.trim().toLowerCase(), product])
-	);
 
 	const lines: OrderLineDraft[] = dbLines.map((line) => {
 		const matchedProduct = matchedCatalogBySku.get(line.sku.trim().toLowerCase());

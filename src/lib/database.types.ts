@@ -338,6 +338,7 @@ export type Database = {
           body_preview: string
           body_text: string
           cc_recipients: Json
+          conversation_root_id: string
           created_at: string
           from_email: string
           from_name: string | null
@@ -346,18 +347,21 @@ export type Database = {
           has_attachments: boolean
           id: number
           internet_message_id: string
+          mailbox_web_links: Json
           order_id: number
           sent_at: string
           source_mailbox: string
           subject: string
           synced_at: string
           to_recipients: Json
+          web_link: string | null
         }
         ComputedFields: never
         Insert: {
           body_preview?: string
           body_text?: string
           cc_recipients?: Json
+          conversation_root_id?: string
           created_at?: string
           from_email?: string
           from_name?: string | null
@@ -366,17 +370,20 @@ export type Database = {
           has_attachments?: boolean
           id?: never
           internet_message_id: string
+          mailbox_web_links?: Json
           order_id: number
           sent_at: string
           source_mailbox?: string
           subject?: string
           synced_at?: string
           to_recipients?: Json
+          web_link?: string | null
         }
         Update: {
           body_preview?: string
           body_text?: string
           cc_recipients?: Json
+          conversation_root_id?: string
           created_at?: string
           from_email?: string
           from_name?: string | null
@@ -385,12 +392,14 @@ export type Database = {
           has_attachments?: boolean
           id?: never
           internet_message_id?: string
+          mailbox_web_links?: Json
           order_id?: number
           sent_at?: string
           source_mailbox?: string
           subject?: string
           synced_at?: string
           to_recipients?: Json
+          web_link?: string | null
         }
         Relationships: [
           {

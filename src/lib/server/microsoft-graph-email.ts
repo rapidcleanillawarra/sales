@@ -75,6 +75,7 @@ export interface GraphMailRecipient {
 export interface GraphMailMessage {
 	id: string;
 	conversationId: string;
+	conversationIndex: string;
 	internetMessageId: string;
 	subject: string;
 	from: GraphMailRecipient | null;
@@ -84,6 +85,7 @@ export interface GraphMailMessage {
 	bodyText: string;
 	hasAttachments: boolean;
 	isDraft: boolean;
+	webLink: string | null;
 	sentAt: string;
 }
 
@@ -636,6 +638,7 @@ export async function sendGraphEmail(
 const GRAPH_MAIL_SELECT = [
 	'id',
 	'conversationId',
+	'conversationIndex',
 	'internetMessageId',
 	'subject',
 	'from',
@@ -645,6 +648,7 @@ const GRAPH_MAIL_SELECT = [
 	'body',
 	'hasAttachments',
 	'isDraft',
+	'webLink',
 	'receivedDateTime',
 	'sentDateTime'
 ].join(',');
@@ -681,10 +685,14 @@ function parseGraphMessage(raw: unknown): GraphMailMessage | null {
 
 	const conversationId =
 		typeof record.conversationId === 'string' ? record.conversationId.trim() : '';
+	const conversationIndex =
+		typeof record.conversationIndex === 'string' ? record.conversationIndex.trim() : '';
 	const internetMessageId =
 		typeof record.internetMessageId === 'string' ? record.internetMessageId.trim() : '';
 	const subject = typeof record.subject === 'string' ? record.subject : '';
 	const bodyPreview = typeof record.bodyPreview === 'string' ? record.bodyPreview : '';
+	const rawWebLink = typeof record.webLink === 'string' ? record.webLink.trim() : '';
+	const webLink = rawWebLink && /^https?:\/\//i.test(rawWebLink) ? rawWebLink : null;
 	const bodyRecord =
 		record.body && typeof record.body === 'object'
 			? (record.body as Record<string, unknown>)
@@ -705,6 +713,7 @@ function parseGraphMessage(raw: unknown): GraphMailMessage | null {
 	return {
 		id,
 		conversationId,
+		conversationIndex,
 		internetMessageId,
 		subject,
 		from: parseGraphMailRecipient(record.from),
@@ -714,6 +723,7 @@ function parseGraphMessage(raw: unknown): GraphMailMessage | null {
 		bodyText,
 		hasAttachments: Boolean(record.hasAttachments),
 		isDraft: Boolean(record.isDraft),
+		webLink,
 		sentAt
 	};
 }

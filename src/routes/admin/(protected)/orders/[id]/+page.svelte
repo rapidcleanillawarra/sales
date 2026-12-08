@@ -27,6 +27,8 @@
 	let reviewModalOpen = $state(false);
 	let reviewModalDismissedForOrderId = $state<number | null>(null);
 	let startingReview = $state(false);
+	let emailDrawerOpen = $state(false);
+	let emailMessageCount = $state<number | null>(null);
 
 	let maropostModalOpen = $state(false);
 	let maropostPreviewLoading = $state(false);
@@ -360,7 +362,9 @@
 <svelte:window
 	onkeydown={(e) => {
 		if (e.key === 'Escape') {
-			if (maropostModalOpen && !maropostSubmitting) {
+			if (emailDrawerOpen) {
+				emailDrawerOpen = false;
+			} else if (maropostModalOpen && !maropostSubmitting) {
 				closeMaropostModal();
 			} else if (reviewModalOpen && !startingReview) {
 				dismissReviewModal();
@@ -400,12 +404,13 @@
 						Ref: {data.orderNumber}
 					</span>
 				{/if}
-				<a
-					href="#email-conversations"
+				<button
+					type="button"
+					onclick={() => (emailDrawerOpen = true)}
 					class="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-medium text-slate-700 ring-1 ring-slate-300/70 ring-inset transition-colors hover:bg-slate-200/70"
 				>
-					Emails ({data.orderEmails.length})
-				</a>
+					Emails ({emailMessageCount ?? data.orderEmails.length})
+				</button>
 			</div>
 			<p class="mt-1 text-sm text-slate-600">{data.displayName}</p>
 		</div>
@@ -750,8 +755,11 @@
 	<OrderEmailConversationsSection
 		orderId={data.orderId}
 		orderNumber={data.orderNumber}
+		currentUserEmail={data.user?.email ?? null}
 		initialMessages={data.orderEmails}
 		initialLastSyncedAt={data.emailsLastSyncedAt}
+		bind:open={emailDrawerOpen}
+		bind:messageCount={emailMessageCount}
 	/>
 </div>
 

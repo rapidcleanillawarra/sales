@@ -9,6 +9,7 @@ export interface OrderEmailMessage {
 	internetMessageId: string;
 	graphMessageId: string | null;
 	graphConversationId: string;
+	conversationRootId: string;
 	sourceMailbox: string;
 	subject: string;
 	fromName: string | null;
@@ -18,6 +19,8 @@ export interface OrderEmailMessage {
 	bodyPreview: string;
 	bodyText: string;
 	hasAttachments: boolean;
+	webLink: string | null;
+	mailboxWebLinks: Record<string, string>;
 	sentAt: string;
 	syncedAt: string;
 }
@@ -66,6 +69,85 @@ export function normalizeEmailSubjectForGrouping(subject: string): string {
 		current = current.replace(prefixPattern, '').trim();
 	}
 	return current;
+}
+
+export function extractConversationRootId(
+	conversationIndex: string | null | undefined,
+	graphConversationId: string | null | undefined
+): string {
+	const trimmedConvId = (graphConversationId ?? '').trim();
+	if (trimmedConvId.startsWith('AAQk')) {
+		const markerIdx = trimmedConvId.indexOf('AQA', 20);
+		if (markerIdx !== -1) {
+			return `conv:${trimmedConvId.slice(markerIdx)}`;
+		}
+	}
+
+	const trimmedIndex = (conversationIndex ?? '').trim();
+	if (trimmedIndex && typeof atob === 'function') {
+		try {
+			const binary = atob(trimmedIndex);
+			const rootLength = Math.min(binary.length, 22);
+			if (rootLength > 0) {
+				let hex = '';
+				for (let i = 0; i < rootLength; i++) {
+					hex += binary.charCodeAt(i).toString(16).padStart(2, '0');
+				}
+				return `idx:${hex}`;
+			}
+		} catch {
+			// Ignore malformed base64 conversationIndex
+		}
+	}
+
+	return trimmedConvId;
+}
+
+function isValidHttpUrl(raw: string | null | undefined): string | null {
+	const trimmed = (raw ?? '').trim();
+	if (!trimmed || !/^https?:\/\//i.test(trimmed)) return null;
+	return trimmed;
+}
+
+export function resolveOutlookWebLink(
+	message: Pick<OrderEmailMessage, 'webLink' | 'mailboxWebLinks' | 'sourceMailbox'>,
+	currentUserEmail: string | null | undefined
+): { url: string; mailbox: string | null } | null {
+	const normalizedLinks = new Map<string, string>();
+	for (const [mailbox, url] of Object.entries(message.mailboxWebLinks ?? {})) {
+		const key = mailbox.trim().toLowerCase();
+		const validUrl = isValidHttpUrl(url);
+		if (key && validUrl && !normalizedLinks.has(key)) {
+			normalizedLinks.set(key, validUrl);
+		}
+	}
+
+	const preferredMailboxes = [
+		currentUserEmail?.trim().toLowerCase() || '',
+		'orders@rapidcleanillawarra.com.au',
+		'marketing@rapidcleanillawarra.com.au',
+		message.sourceMailbox?.trim().toLowerCase() || ''
+	];
+
+	for (const candidate of preferredMailboxes) {
+		if (!candidate) continue;
+		const url = normalizedLinks.get(candidate);
+		if (url) {
+			return { url, mailbox: candidate };
+		}
+	}
+
+	for (const [mailbox, url] of normalizedLinks.entries()) {
+		return { url, mailbox };
+	}
+
+	const fallbackUrl = isValidHttpUrl(message.webLink);
+	if (fallbackUrl) {
+		const sourceMailbox = message.sourceMailbox?.trim() || null;
+		return { url: fallbackUrl, mailbox: sourceMailbox };
+	}
+
+	return null;
 }
 
 export function splitQuotedEmailBody(rawText: string): {
@@ -166,9 +248,12 @@ export function groupOrderEmailsIntoThreads(
 
 	for (const message of messages) {
 		const conversationId = message.graphConversationId.trim();
+		const rootId =
+			(message.conversationRootId || '').trim() ||
+			extractConversationRootId(null, conversationId);
 		const normalizedSubject = normalizeEmailSubjectForGrouping(message.subject);
-		const threadKey = conversationId
-			? `conv:${conversationId}`
+		const threadKey = rootId
+			? `root:${rootId}`
 			: `subj:${normalizedSubject.toLowerCase() || String(message.id)}`;
 
 		const existing = buckets.get(threadKey);

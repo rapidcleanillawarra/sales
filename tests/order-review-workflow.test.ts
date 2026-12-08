@@ -22,9 +22,11 @@ import {
 	shouldNotifyOrderForReview
 } from '../src/lib/orders/for-review-email.ts';
 import {
+	extractConversationRootId,
 	groupOrderEmailsIntoThreads,
 	matchesOrderNumberToken,
 	normalizeInternetMessageId,
+	resolveOutlookWebLink,
 	splitQuotedEmailBody,
 	type OrderEmailMessage
 } from '../src/lib/orders/order-emails.ts';
@@ -605,6 +607,7 @@ describe('Order email conversation helpers', () => {
 			internetMessageId: '<m1@local>',
 			graphMessageId: 'g1',
 			graphConversationId: 'conv-1',
+			conversationRootId: '',
 			sourceMailbox: 'orders@rapidcleanillawarra.com.au',
 			subject: 'For Review: SO-00042',
 			fromName: 'Orders',
@@ -614,6 +617,8 @@ describe('Order email conversation helpers', () => {
 			bodyPreview: 'Preview',
 			bodyText: 'Body',
 			hasAttachments: false,
+			webLink: null,
+			mailboxWebLinks: {},
 			sentAt: '2026-12-08T08:00:00.000Z',
 			syncedAt: '2026-12-08T09:00:00.000Z',
 			...overrides
@@ -662,6 +667,93 @@ describe('Order email conversation helpers', () => {
 		);
 		assert.ok(
 			threads[1].participants.includes('Marketing <marketing@rapidcleanillawarra.com.au>')
+		);
+	});
+
+	it('merges cross-mailbox Exchange conversationIds sharing the same thread root into one thread', () => {
+		const ordersConvId =
+			'AAQkADFjMDE1YjkzLTMwZTItNDg1Yy1hZDNkLTEyZGE4NGMyZTNkYgAQAOMj_QAUd5VAhOqcq8P4raw=';
+		const marketingConvId =
+			'AAQkADJjZDk1YWMwLTFhYjQtNGM1MC1hYzYwLTY1NjIzNDRmZTBjOQAQAOMj_QAUd5VAhOqcq8P4raw=';
+
+		assert.equal(
+			extractConversationRootId(null, ordersConvId),
+			extractConversationRootId(null, marketingConvId)
+		);
+
+		const makeMsg = (overrides: Partial<OrderEmailMessage>): OrderEmailMessage => ({
+			id: 1,
+			orderId: 12,
+			internetMessageId: '<m1@local>',
+			graphMessageId: 'g1',
+			graphConversationId: ordersConvId,
+			conversationRootId: '',
+			sourceMailbox: 'orders@rapidcleanillawarra.com.au',
+			subject: 'For Review: SO-00009 — Rapid Clean Illawarra',
+			fromName: 'Orders',
+			fromEmail: 'orders@rapidcleanillawarra.com.au',
+			toRecipients: [],
+			ccRecipients: [],
+			bodyPreview: '',
+			bodyText: 'Body',
+			hasAttachments: false,
+			webLink: null,
+			mailboxWebLinks: {},
+			sentAt: '2026-12-08T12:00:18.000Z',
+			syncedAt: '2026-12-08T12:03:00.000Z',
+			...overrides
+		});
+
+		const threads = groupOrderEmailsIntoThreads([
+			makeMsg({
+				id: 3,
+				internetMessageId: '<m3@local>',
+				graphConversationId: marketingConvId,
+				sourceMailbox: 'marketing@rapidcleanillawarra.com.au',
+				subject: 'Re: For Review: SO-00009 — Rapid Clean Illawarra',
+				fromEmail: 'marketing@rapidcleanillawarra.com.au',
+				sentAt: '2026-12-08T12:02:15.000Z'
+			}),
+			makeMsg({ id: 1 })
+		]);
+
+		assert.equal(threads.length, 1);
+		assert.equal(threads[0].messageCount, 2);
+		assert.deepEqual(
+			threads[0].messages.map((m) => m.id),
+			[1, 3]
+		);
+	});
+
+	it('resolves Outlook Web links preferring the signed-in user mailbox before shared mailboxes', () => {
+		const msg = {
+			sourceMailbox: 'marketing@rapidcleanillawarra.com.au',
+			webLink: 'https://outlook.office365.com/owa/?ItemID=fallback',
+			mailboxWebLinks: {
+				'orders@rapidcleanillawarra.com.au': 'https://outlook.office365.com/owa/?ItemID=orders',
+				'marketing@rapidcleanillawarra.com.au': 'https://outlook.office365.com/owa/?ItemID=marketing',
+				'rep@rapidcleanillawarra.com.au': 'https://outlook.office365.com/owa/?ItemID=rep'
+			}
+		};
+
+		assert.deepEqual(resolveOutlookWebLink(msg, 'REP@rapidcleanillawarra.com.au'), {
+			url: 'https://outlook.office365.com/owa/?ItemID=rep',
+			mailbox: 'rep@rapidcleanillawarra.com.au'
+		});
+		assert.deepEqual(resolveOutlookWebLink(msg, 'other@rapidcleanillawarra.com.au'), {
+			url: 'https://outlook.office365.com/owa/?ItemID=orders',
+			mailbox: 'orders@rapidcleanillawarra.com.au'
+		});
+		assert.deepEqual(
+			resolveOutlookWebLink(
+				{
+					sourceMailbox: 'orders@rapidcleanillawarra.com.au',
+					webLink: 'javascript:alert(1)',
+					mailboxWebLinks: {}
+				},
+				'rep@rapidcleanillawarra.com.au'
+			),
+			null
 		);
 	});
 });

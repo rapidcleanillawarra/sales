@@ -1,6 +1,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { Database, Json } from '#lib/database.types.ts';
 import {
+	extractConversationRootId,
 	groupOrderEmailsIntoThreads,
 	matchesOrderNumberToken,
 	normalizeInternetMessageId,
@@ -55,15 +56,36 @@ function parseStoredRecipients(raw: Json): OrderEmailParticipant[] {
 	return parsed;
 }
 
+function parseStoredMailboxWebLinks(raw: Json): Record<string, string> {
+	if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+	const result: Record<string, string> = {};
+	for (const [key, value] of Object.entries(raw)) {
+		const mailbox = key.trim().toLowerCase();
+		if (
+			mailbox &&
+			typeof value === 'string' &&
+			value.trim() &&
+			/^https?:\/\//i.test(value.trim())
+		) {
+			result[mailbox] = value.trim();
+		}
+	}
+	return result;
+}
+
 function mapRowToOrderEmailMessage(
 	row: Database['public']['Tables']['order_emails']['Row']
 ): OrderEmailMessage {
+	const conversationRootId =
+		row.conversation_root_id?.trim() ||
+		extractConversationRootId(null, row.graph_conversation_id);
 	return {
 		id: row.id,
 		orderId: row.order_id,
 		internetMessageId: row.internet_message_id,
 		graphMessageId: row.graph_message_id ?? null,
 		graphConversationId: row.graph_conversation_id,
+		conversationRootId,
 		sourceMailbox: row.source_mailbox,
 		subject: row.subject,
 		fromName: row.from_name ?? null,
@@ -73,9 +95,17 @@ function mapRowToOrderEmailMessage(
 		bodyPreview: row.body_preview,
 		bodyText: row.body_text,
 		hasAttachments: Boolean(row.has_attachments),
+		webLink: row.web_link ?? null,
+		mailboxWebLinks: parseStoredMailboxWebLinks(row.mailbox_web_links),
 		sentAt: row.sent_at,
 		syncedAt: row.synced_at
 	};
+}
+
+function extractEmailDomain(email: string): string {
+	const atIdx = email.lastIndexOf('@');
+	if (atIdx === -1) return '';
+	return email.slice(atIdx + 1).trim().toLowerCase();
 }
 
 export async function resolveMonitoredMailboxes(
@@ -86,12 +116,30 @@ export async function resolveMonitoredMailboxes(
 		loadAccountManagers(supabase).catch(() => [])
 	]);
 
-	const candidates: string[] = [
+	const coreCandidates: string[] = [
 		...DEFAULT_MONITORED_SHARED_MAILBOXES,
 		...(storedSettings?.senderEmail ? [storedSettings.senderEmail] : []),
-		...(storedSettings?.forReviewRecipients ?? []),
-		...accountManagers.filter((manager) => manager.role === 'sales').map((manager) => manager.email)
+		...(storedSettings?.forReviewRecipients ?? [])
 	];
+
+	const allowedDomains = new Set<string>();
+	for (const candidate of coreCandidates) {
+		const trimmed = candidate.trim();
+		if (!trimmed || !isValidEmailAddress(trimmed)) continue;
+		const domain = extractEmailDomain(trimmed);
+		if (domain) allowedDomains.add(domain);
+	}
+
+	const salesCandidates = accountManagers
+		.filter((manager) => manager.role === 'sales')
+		.map((manager) => manager.email)
+		.filter((email) => {
+			if (allowedDomains.size === 0) return true;
+			const domain = extractEmailDomain(email);
+			return Boolean(domain && allowedDomains.has(domain));
+		});
+
+	const candidates: string[] = [...coreCandidates, ...salesCandidates];
 
 	const resolved: string[] = [];
 	const seen = new Set<string>();
@@ -206,10 +254,24 @@ export async function syncOrderEmailConversations(params: {
 	}
 
 	const existingMessages = await loadOrderEmails(params.supabase, params.orderId);
-	const knownConversationIds = new Set<string>();
+	const knownConversationIdsByMailbox = new Map<string, Set<string>>();
+	const existingWebLinksByInternetId = new Map<string, Record<string, string>>();
 	for (const msg of existingMessages) {
 		const convId = msg.graphConversationId.trim();
-		if (convId) knownConversationIds.add(convId);
+		const mailboxKey = msg.sourceMailbox.trim().toLowerCase();
+		if (convId && mailboxKey) {
+			const bucket = knownConversationIdsByMailbox.get(mailboxKey) ?? new Set<string>();
+			bucket.add(convId);
+			knownConversationIdsByMailbox.set(mailboxKey, bucket);
+		}
+		const internetKey = normalizeInternetMessageId(msg.internetMessageId, msg.graphMessageId ?? String(msg.id));
+		if (Object.keys(msg.mailboxWebLinks).length > 0 || msg.webLink) {
+			const mergedLinks: Record<string, string> = { ...msg.mailboxWebLinks };
+			if (msg.webLink && mailboxKey && !mergedLinks[mailboxKey]) {
+				mergedLinks[mailboxKey] = msg.webLink;
+			}
+			existingWebLinksByInternetId.set(internetKey, mergedLinks);
+		}
 	}
 
 	const graphConfig: EmailConfig = {
@@ -233,7 +295,8 @@ export async function syncOrderEmailConversations(params: {
 				matchesOrderNumberToken(`${msg.subject}\n${msg.bodyText}`, trimmedOrderNumber)
 			);
 
-			const conversationIds = new Set<string>(knownConversationIds);
+			const mailboxKnown = knownConversationIdsByMailbox.get(mailbox.toLowerCase());
+			const conversationIds = new Set<string>(mailboxKnown ?? []);
 			for (const msg of matchedSearch) {
 				const convId = msg.conversationId.trim();
 				if (convId) conversationIds.add(convId);
@@ -278,6 +341,8 @@ export async function syncOrderEmailConversations(params: {
 		{
 			mailbox: string;
 			message: GraphMailMessage;
+			conversationRootId: string;
+			mailboxWebLinks: Record<string, string>;
 		}
 	>();
 
@@ -293,15 +358,31 @@ export async function syncOrderEmailConversations(params: {
 			warnings.push(warn);
 		}
 
+		const mailboxKey = outcome.value.mailbox.trim().toLowerCase();
+
 		for (const msg of outcome.value.messages) {
 			const key = normalizeInternetMessageId(msg.internetMessageId, msg.id);
+			const msgRootId = extractConversationRootId(msg.conversationIndex, msg.conversationId);
 			const existing = dedupedByInternetId.get(key);
+
 			if (!existing) {
+				const mailboxWebLinks: Record<string, string> = {
+					...(existingWebLinksByInternetId.get(key) ?? {})
+				};
+				if (msg.webLink && mailboxKey) {
+					mailboxWebLinks[mailboxKey] = msg.webLink;
+				}
 				dedupedByInternetId.set(key, {
 					mailbox: outcome.value.mailbox,
-					message: msg
+					message: msg,
+					conversationRootId: msgRootId,
+					mailboxWebLinks
 				});
 				continue;
+			}
+
+			if (msg.webLink && mailboxKey) {
+				existing.mailboxWebLinks[mailboxKey] = msg.webLink;
 			}
 
 			const currentBodyLen = existing.message.bodyText.trim().length;
@@ -314,21 +395,32 @@ export async function syncOrderEmailConversations(params: {
 				(nextBodyLen === currentBodyLen && nextPriority > currentPriority);
 
 			if (shouldReplaceMessage) {
+				const preferredMailbox =
+					nextPriority >= currentPriority ? outcome.value.mailbox : existing.mailbox;
+				const preferredWebLink =
+					existing.mailboxWebLinks[preferredMailbox.toLowerCase()] ??
+					msg.webLink ??
+					existing.message.webLink;
 				dedupedByInternetId.set(key, {
-					mailbox: nextPriority >= currentPriority ? outcome.value.mailbox : existing.mailbox,
+					mailbox: preferredMailbox,
 					message: {
 						...msg,
-						conversationId: msg.conversationId || existing.message.conversationId
-					}
+						conversationId: msg.conversationId || existing.message.conversationId,
+						webLink: preferredWebLink
+					},
+					conversationRootId: msgRootId || existing.conversationRootId,
+					mailboxWebLinks: existing.mailboxWebLinks
 				});
-			} else if (!existing.message.conversationId && msg.conversationId) {
-				dedupedByInternetId.set(key, {
-					mailbox: existing.mailbox,
-					message: {
-						...existing.message,
-						conversationId: msg.conversationId
-					}
-				});
+			} else {
+				if (!existing.message.conversationId && msg.conversationId) {
+					existing.message.conversationId = msg.conversationId;
+				}
+				if (!existing.conversationRootId && msgRootId) {
+					existing.conversationRootId = msgRootId;
+				}
+				if (!existing.message.webLink && msg.webLink) {
+					existing.message.webLink = msg.webLink;
+				}
 			}
 		}
 	});
@@ -346,6 +438,7 @@ export async function syncOrderEmailConversations(params: {
 				internet_message_id: internetMessageId,
 				graph_message_id: msg.id,
 				graph_conversation_id: msg.conversationId,
+				conversation_root_id: entry.conversationRootId,
 				source_mailbox: entry.mailbox,
 				subject: msg.subject,
 				from_name: msg.from?.name ?? null,
@@ -361,6 +454,8 @@ export async function syncOrderEmailConversations(params: {
 				body_preview: msg.bodyPreview,
 				body_text: msg.bodyText,
 				has_attachments: msg.hasAttachments,
+				web_link: msg.webLink,
+				mailbox_web_links: entry.mailboxWebLinks as unknown as Json,
 				sent_at: msg.sentAt,
 				synced_at: syncedAt
 			});

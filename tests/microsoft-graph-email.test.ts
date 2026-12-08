@@ -546,6 +546,7 @@ describe('microsoft-graph-email', () => {
 						{
 							id: 'msg-1',
 							conversationId: 'conv-1',
+							conversationIndex: 'AQH///8=',
 							internetMessageId: '<id1@example.com>',
 							subject: 'For Review: SO-00042',
 							from: { emailAddress: { address: 'orders@example.com', name: 'Orders' } },
@@ -555,6 +556,7 @@ describe('microsoft-graph-email', () => {
 							body: { contentType: 'text', content: 'Body 1' },
 							hasAttachments: true,
 							isDraft: false,
+							webLink: 'https://outlook.office365.com/owa/?ItemID=msg-1',
 							sentDateTime: '2026-12-08T08:00:00Z'
 						},
 						{
@@ -578,6 +580,8 @@ describe('microsoft-graph-email', () => {
 		assert.equal(messages.length, 1);
 		assert.equal(messages[0].id, 'msg-1');
 		assert.equal(messages[0].bodyText, 'Body 1');
+		assert.equal(messages[0].conversationIndex, 'AQH///8=');
+		assert.equal(messages[0].webLink, 'https://outlook.office365.com/owa/?ItemID=msg-1');
 		assert.equal(messages[0].hasAttachments, true);
 		assert.equal(messages[0].from?.address, 'orders@example.com');
 
@@ -587,6 +591,8 @@ describe('microsoft-graph-email', () => {
 		const parsedUrl = new URL(graphReq.url);
 		assert.equal(parsedUrl.searchParams.get('$search'), '"SO-00042"');
 		assert.equal(parsedUrl.searchParams.get('$top'), '25');
+		assert.ok((parsedUrl.searchParams.get('$select') ?? '').includes('webLink'));
+		assert.ok((parsedUrl.searchParams.get('$select') ?? '').includes('conversationIndex'));
 		assert.equal(parsedUrl.searchParams.has('$filter'), false);
 		assert.equal(parsedUrl.searchParams.has('$orderby'), false);
 	});

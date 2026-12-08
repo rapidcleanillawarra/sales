@@ -15,6 +15,7 @@
 		type SavedOrderDraft
 	} from '#lib/orders/draft-storage.ts';
 	import { clearLocalLineImagesForScope } from '#lib/orders/local-image-storage.ts';
+	import { toast } from '#lib/toast.svelte.ts';
 	import type { PageProps } from './$types';
 
 	type OrderRow = PageProps['data']['orders'][number];
@@ -25,8 +26,18 @@
 	let deleting = $state(false);
 	let savedDraft = $state<SavedOrderDraft | null>(null);
 	let confirmDiscardDraft = $state(false);
+	let toastedDeletedRedirect = false;
 
 	const draftStorageKey = $derived(buildOrderDraftStorageKey(data.user?.id));
+
+	$effect(() => {
+		if (data.deleted && !toastedDeletedRedirect) {
+			toastedDeletedRedirect = true;
+			toast.success('Order deleted', {
+				message: 'Order deleted successfully.'
+			});
+		}
+	});
 
 	$effect(() => {
 		if (typeof window === 'undefined') return;
@@ -566,10 +577,31 @@
 				class="mt-5 flex items-center justify-end gap-2"
 				use:enhance={() => {
 					deleting = true;
-					return async ({ update }) => {
+					const deletedLabel = orderPendingDelete
+						? getOrderDisplayNumber(orderPendingDelete)
+						: 'Order';
+					return async ({ result, update }) => {
 						deleting = false;
 						orderPendingDelete = null;
 						await update();
+						if (result.type === 'success') {
+							toast.success('Order deleted', {
+								message: `${deletedLabel} deleted successfully.`
+							});
+						} else if (result.type === 'failure') {
+							const errMsg =
+								result.data &&
+								typeof result.data === 'object' &&
+								'error' in result.data &&
+								typeof result.data.error === 'string'
+									? result.data.error
+									: 'Unable to delete this order.';
+							toast.error('Unable to delete order', { message: errMsg });
+						} else if (result.type === 'error') {
+							toast.error('Unable to delete order', {
+								message: 'An unexpected error occurred while deleting the order.'
+							});
+						}
 					};
 				}}
 			>

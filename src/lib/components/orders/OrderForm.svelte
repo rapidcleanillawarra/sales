@@ -53,6 +53,7 @@
 	interface Props {
 		mode: 'create' | 'edit';
 		orderId?: number | null;
+		orderDisplayNumber?: string | null;
 		isSuperadmin?: boolean;
 		hasMaropostOrder?: boolean;
 		action?: string;
@@ -73,6 +74,7 @@
 	let {
 		mode,
 		orderId = null,
+		orderDisplayNumber = null,
 		isSuperadmin = false,
 		hasMaropostOrder = false,
 		action,
@@ -147,9 +149,14 @@
 	let pendingLineImages = $state<Record<string, { file: File; previewUrl: string }>>({});
 
 	function handleRemoveFromBackorder(clientKey: string) {
+		const target = lines.find((line) => line.clientKey === clientKey);
+		const itemLabel = target ? target.sku.trim() || target.name.trim() || 'Item' : 'Item';
 		lines = lines.map((line) =>
 			line.clientKey === clientKey ? { ...line, ignore_backorder: true } : line
 		);
+		toast.info('Excluded from backorder', {
+			message: `${itemLabel} will be fulfilled in full. Save the order to apply.`
+		});
 	}
 	const activePreviewUrls = new Set<string>();
 
@@ -921,20 +928,28 @@
 							: mp?.maropostOrderId
 								? `Created Quote in Maropost (Order ID: ${mp.maropostOrderId}).`
 								: '';
+					const quoteTitle = mp?.maropostOrderId
+						? 'Quote created in Maropost'
+						: 'Marked as Quote Ready';
+					const statusPart = maropostPart || 'Order status updated to Quote Ready.';
 
 					if (notif?.sent) {
 						const emailPart = notif.recipientEmail
 							? `Notification email sent to ${notif.recipientEmail}.`
 							: 'Notification email sent to the order creator.';
-						toast.success('Quote created in Maropost', {
-							message: [maropostPart, emailPart].filter(Boolean).join(' ')
+						toast.success(quoteTitle, {
+							message: [statusPart, emailPart].filter(Boolean).join(' ')
+						});
+					} else if (notif) {
+						const warnPart =
+							notif.warning ||
+							'Creator notification email could not be sent.';
+						toast.warning(quoteTitle, {
+							message: [statusPart, warnPart].filter(Boolean).join(' ')
 						});
 					} else {
-						const warnPart =
-							notif?.warning ||
-							'Quote saved in Maropost, but the creator notification email could not be sent.';
-						toast.warning('Quote created in Maropost', {
-							message: [maropostPart, warnPart].filter(Boolean).join(' ')
+						toast.success(quoteTitle, {
+							message: statusPart
 						});
 					}
 				} else if (mp?.action === 'split_and_created') {
@@ -954,6 +969,11 @@
 				} else if (successData?.reviewAction === 'cancel') {
 					toast.success('Order cancelled', {
 						message: 'Order status changed to Cancelled.'
+					});
+				} else {
+					const targetLabel = orderDisplayNumber ? `${orderType} ${orderDisplayNumber}` : orderType;
+					toast.success(`${orderType} saved`, {
+						message: `${targetLabel} updated successfully (Status: ${orderStatus}).`
 					});
 				}
 			} else if (result.type === 'failure') {

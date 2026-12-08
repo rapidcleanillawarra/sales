@@ -1508,6 +1508,16 @@
 			lookupWarning
 		};
 
+		if (lookupWarning) {
+			toast.warning('Lines imported with warnings', {
+				message: `Imported ${hydrated.lines.length} line${hydrated.lines.length === 1 ? '' : 's'}. ${lookupWarning}`
+			});
+		} else {
+			toast.success('Lines imported', {
+				message: `Imported ${hydrated.lines.length} line${hydrated.lines.length === 1 ? '' : 's'} (${hydrated.matchedCount} matched from catalog).`
+			});
+		}
+
 		importing = false;
 		importText = '';
 		importError = null;

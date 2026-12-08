@@ -269,11 +269,26 @@
 		}
 	});
 
+	let toastedCreatedOrderId: number | null = null;
+
 	$effect(() => {
 		if (data.created) {
 			const storageKey = buildOrderDraftStorageKey(data.user?.id);
 			clearOrderDraft(storageKey);
 			void clearLocalLineImagesForScope(storageKey);
+
+			if (toastedCreatedOrderId !== data.orderId) {
+				toastedCreatedOrderId = data.orderId;
+				if (data.status === 'For Review') {
+					toast.success(`${data.orderType} submitted for review`, {
+						message: `${displayOrderNumber} was created and submitted for review.`
+					});
+				} else {
+					toast.success(`${data.orderType} created`, {
+						message: `${displayOrderNumber} was created successfully.`
+					});
+				}
+			}
 		}
 	});
 
@@ -600,6 +615,7 @@
 	<OrderForm
 		mode="edit"
 		orderId={data.orderId}
+		orderDisplayNumber={displayOrderNumber}
 		isSuperadmin={isSuperadminUser}
 		hasMaropostOrder={Boolean(data.maropostOrderId)}
 		action="?/update"
@@ -728,9 +744,23 @@
 				class="mt-5 flex items-center justify-end gap-2"
 				use:enhance={() => {
 					deleting = true;
-					return async ({ update }) => {
+					return async ({ result, update }) => {
 						deleting = false;
 						deleteModalOpen = false;
+						if (result.type === 'failure') {
+							const errMsg =
+								result.data &&
+								typeof result.data === 'object' &&
+								'error' in result.data &&
+								typeof result.data.error === 'string'
+									? result.data.error
+									: 'Unable to delete this order.';
+							toast.error('Unable to delete order', { message: errMsg });
+						} else if (result.type === 'error') {
+							toast.error('Unable to delete order', {
+								message: 'An unexpected error occurred while deleting the order.'
+							});
+						}
 						await update();
 					};
 				}}

@@ -170,6 +170,7 @@ export interface CustomerSearchOption {
 	first_name: string | null;
 	last_name: string | null;
 	email: string;
+	secondary_emails?: string | null;
 	phone: string | null;
 	fax: string | null;
 	user_group: string;

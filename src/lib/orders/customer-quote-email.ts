@@ -1,0 +1,615 @@
+import type { OrderType } from './constants.ts';
+
+export const DEFAULT_TENANT_EMAIL_DOMAINS = ['rapidcleanillawarra.com.au'] as const;
+
+export interface CustomerQuoteLineItem {
+	sku: string;
+	title: string;
+	qty: number;
+	unitPrice: number;
+	discountPercent: number;
+	lineTotal: number;
+}
+
+export interface CustomerQuoteBackorderGroup {
+	orderNumber: string;
+	status: string;
+	lines: CustomerQuoteLineItem[];
+}
+
+export interface CustomerQuoteAddress {
+	company?: string | null;
+	firstName?: string | null;
+	lastName?: string | null;
+	street1?: string | null;
+	street2?: string | null;
+	suburb?: string | null;
+	state?: string | null;
+	postalCode?: string | null;
+	country?: string | null;
+}
+
+export interface CustomerQuoteSenderInfo {
+	fromEmail: string;
+	usesLoggedInMailbox: boolean;
+	fallbackReason: string | null;
+	senderName: string | null;
+}
+
+export interface CustomerQuoteEmailContext {
+	orderId: number;
+	orderNumber: string;
+	subject?: string | null;
+	orderType: OrderType;
+	status: string;
+	createdAt: string;
+	dateRequired?: string | null;
+	purchaseOrderNumber?: string | null;
+	customerDisplayName: string;
+	billingName?: string | null;
+	billingCompany?: string | null;
+	billingAddress?: CustomerQuoteAddress | null;
+	shippingAddress?: CustomerQuoteAddress | null;
+	shippingOption?: string | null;
+	customerInstructions?: string | null;
+	personalMessage?: string | null;
+	senderName?: string | null;
+	senderEmail?: string | null;
+	taxInclusive: boolean;
+	taxRate: number;
+	productSubtotal: number;
+	discountSubtotal: number;
+	shippingCost: number;
+	surchargeAmount: number;
+	taxAmount: number;
+	grandTotal: number;
+	lines: CustomerQuoteLineItem[];
+	includeBackorders: boolean;
+	backorders: CustomerQuoteBackorderGroup[];
+}
+
+export interface CustomerQuotePreviewData {
+	orderId: number;
+	orderNumber: string;
+	orderType: OrderType;
+	status: string;
+	createdAt: string;
+	dateRequired: string | null;
+	purchaseOrderNumber: string | null;
+	customerDisplayName: string;
+	defaultTo: string;
+	secondaryEmails: string[];
+	defaultSubject: string;
+	sender: CustomerQuoteSenderInfo;
+	billingName: string | null;
+	billingCompany: string | null;
+	billingAddress: CustomerQuoteAddress | null;
+	shippingAddress: CustomerQuoteAddress | null;
+	shippingOption: string | null;
+	customerInstructions: string | null;
+	taxInclusive: boolean;
+	taxRate: number;
+	productSubtotal: number;
+	discountSubtotal: number;
+	shippingCost: number;
+	surchargeAmount: number;
+	taxAmount: number;
+	grandTotal: number;
+	lines: CustomerQuoteLineItem[];
+	backorders: CustomerQuoteBackorderGroup[];
+}
+
+export function canSendQuoteToCustomer(status: string | null | undefined): boolean {
+	if (typeof status !== 'string') return false;
+	const trimmed = status.trim();
+	return trimmed === 'Quote Ready' || trimmed === 'Quote';
+}
+
+export function buildDefaultCustomerQuoteSubject(orderNumber: string): string {
+	const cleanNumber = orderNumber.trim() || 'Draft';
+	return `Quote ${cleanNumber} — Rapid Clean Illawarra`;
+}
+
+export function resolveCustomerQuoteSender(params: {
+	currentUserEmail?: string | null;
+	defaultSenderEmail: string;
+	tenantDomains?: readonly string[];
+}): {
+	fromEmail: string;
+	usesLoggedInMailbox: boolean;
+	fallbackReason: string | null;
+} {
+	const normalizedDefault = params.defaultSenderEmail.trim().toLowerCase();
+	const normalizedUser = params.currentUserEmail?.trim().toLowerCase() ?? '';
+	const domains = (params.tenantDomains ?? DEFAULT_TENANT_EMAIL_DOMAINS)
+		.map((d) => d.trim().toLowerCase())
+		.filter(Boolean);
+
+	const atIndex = normalizedUser.lastIndexOf('@');
+	if (atIndex > 0 && atIndex < normalizedUser.length - 1) {
+		const userDomain = normalizedUser.slice(atIndex + 1);
+		if (domains.includes(userDomain)) {
+			return {
+				fromEmail: normalizedUser,
+				usesLoggedInMailbox: true,
+				fallbackReason: null
+			};
+		}
+		return {
+			fromEmail: normalizedDefault,
+			usesLoggedInMailbox: false,
+			fallbackReason: `Your login (${normalizedUser}) is outside ${domains[0] ?? 'the tenant domain'}, so quotes will send from ${normalizedDefault}.`
+		};
+	}
+
+	return {
+		fromEmail: normalizedDefault,
+		usesLoggedInMailbox: false,
+		fallbackReason: `No tenant mailbox was found for your login, so quotes will send from ${normalizedDefault}.`
+	};
+}
+
+function escapeHtml(value: string): string {
+	return value
+		.replace(/&/g, '&amp;')
+		.replace(/</g, '&lt;')
+		.replace(/>/g, '&gt;')
+		.replace(/"/g, '&quot;')
+		.replace(/'/g, '&#39;');
+}
+
+function formatMultilineHtml(value: string): string {
+	return escapeHtml(value).replace(/\r\n|\r|\n/g, '<br />');
+}
+
+function formatCurrency(value: number): string {
+	const numeric = Number.isFinite(value) ? value : 0;
+	return `$${numeric.toLocaleString('en-AU', {
+		minimumFractionDigits: 2,
+		maximumFractionDigits: 2
+	})}`;
+}
+
+function formatQty(value: number): string {
+	const numeric = Number.isFinite(value) ? value : 0;
+	return Number.isInteger(numeric) ? String(numeric) : numeric.toFixed(2).replace(/\.?0+$/, '');
+}
+
+function formatPercent(value: number): string {
+	const numeric = Number.isFinite(value) ? value : 0;
+	return Number.isInteger(numeric) ? `${numeric}%` : `${numeric.toFixed(2).replace(/\.?0+$/, '')}%`;
+}
+
+function formatDisplayDate(isoOrDate: string | null | undefined): string | null {
+	if (!isoOrDate?.trim()) return null;
+	const parsed = new Date(isoOrDate);
+	if (Number.isNaN(parsed.getTime())) {
+		return isoOrDate.trim();
+	}
+	return parsed.toLocaleDateString('en-AU', {
+		day: '2-digit',
+		month: 'short',
+		year: 'numeric',
+		timeZone: 'Australia/Sydney'
+	});
+}
+
+function formatAddressLines(address: CustomerQuoteAddress | null | undefined): string[] {
+	if (!address) return [];
+	const lines: string[] = [];
+	const personName = [address.firstName?.trim(), address.lastName?.trim()].filter(Boolean).join(' ');
+	if (address.company?.trim()) lines.push(address.company.trim());
+	if (personName && personName !== address.company?.trim()) lines.push(personName);
+	if (address.street1?.trim()) lines.push(address.street1.trim());
+	if (address.street2?.trim()) lines.push(address.street2.trim());
+	const cityLine = [address.suburb?.trim(), address.state?.trim(), address.postalCode?.trim()]
+		.filter(Boolean)
+		.join(' ');
+	if (cityLine) lines.push(cityLine);
+	if (address.country?.trim() && address.country.trim().toLowerCase() !== 'australia') {
+		lines.push(address.country.trim());
+	}
+	return lines;
+}
+
+export function buildCustomerQuoteEmail(ctx: CustomerQuoteEmailContext): {
+	subject: string;
+	html: string;
+	text: string;
+} {
+	const cleanOrderNumber = ctx.orderNumber.trim() || `#${ctx.orderId}`;
+	const subject =
+		ctx.subject?.trim() || buildDefaultCustomerQuoteSubject(cleanOrderNumber);
+	const taxLabel = ctx.taxInclusive ? 'incl. GST' : 'excl. GST';
+	const greetingName =
+		ctx.billingName?.trim() || ctx.customerDisplayName.trim() || 'there';
+	const personalMessage = ctx.personalMessage?.trim() ?? '';
+	const instructions = ctx.customerInstructions?.trim() ?? '';
+	const issuedDate = formatDisplayDate(ctx.createdAt);
+	const requiredDate = formatDisplayDate(ctx.dateRequired);
+	const hasDiscounts = ctx.lines.some((line) => Number(line.discountPercent) > 0);
+	const billingAddressLines = formatAddressLines(ctx.billingAddress);
+	const shippingAddressLines = formatAddressLines(ctx.shippingAddress);
+	const backorderGroups = ctx.includeBackorders
+		? ctx.backorders.filter((group) => group.lines.length > 0)
+		: [];
+	const senderDisplay = ctx.senderName?.trim() || 'Rapid Clean Illawarra Sales Team';
+	const senderEmail = ctx.senderEmail?.trim() || null;
+
+	const itemRowsHtml =
+		ctx.lines.length > 0
+			? ctx.lines
+					.map((line) => {
+						const discountCell = hasDiscounts
+							? `<td style="padding:10px 10px;border-bottom:1px solid #e2e8f0;text-align:right;font-size:13px;color:#475569;white-space:nowrap;">${
+									line.discountPercent > 0 ? escapeHtml(formatPercent(line.discountPercent)) : '—'
+								}</td>`
+							: '';
+
+						return `<tr>
+							<td style="padding:10px 12px;border-bottom:1px solid #e2e8f0;vertical-align:top;">
+								<div style="font-size:13px;font-weight:600;color:#0f172a;">${escapeHtml(line.title || line.sku || 'Item')}</div>
+								${
+									line.sku
+										? `<div style="margin-top:2px;font-family:monospace;font-size:11px;color:#64748b;">SKU: ${escapeHtml(line.sku)}</div>`
+										: ''
+								}
+							</td>
+							<td style="padding:10px 10px;border-bottom:1px solid #e2e8f0;text-align:right;font-size:13px;color:#0f172a;white-space:nowrap;">${escapeHtml(formatQty(line.qty))}</td>
+							<td style="padding:10px 10px;border-bottom:1px solid #e2e8f0;text-align:right;font-size:13px;color:#0f172a;white-space:nowrap;">${escapeHtml(formatCurrency(line.unitPrice))}</td>
+							${discountCell}
+							<td style="padding:10px 12px;border-bottom:1px solid #e2e8f0;text-align:right;font-size:13px;font-weight:600;color:#0f172a;white-space:nowrap;">${escapeHtml(formatCurrency(line.lineTotal))}</td>
+						</tr>`;
+					})
+					.join('')
+			: `<tr>
+					<td colspan="${hasDiscounts ? 5 : 4}" style="padding:16px;text-align:center;font-size:13px;color:#64748b;">No line items on this quote.</td>
+				</tr>`;
+
+	const metadataRows: Array<[string, string]> = [
+		['Quote Reference', cleanOrderNumber],
+		...(issuedDate ? [['Quote Date', issuedDate] as [string, string]] : []),
+		...(requiredDate ? [['Date Required', requiredDate] as [string, string]] : []),
+		...(ctx.purchaseOrderNumber?.trim()
+			? [['Purchase Order #', ctx.purchaseOrderNumber.trim()] as [string, string]]
+			: []),
+		...(ctx.shippingOption?.trim()
+			? [['Delivery Method', ctx.shippingOption.trim()] as [string, string]]
+			: [])
+	];
+
+	const metadataHtml = metadataRows
+		.map(
+			([label, value]) => `<tr>
+				<td style="padding:5px 0;font-size:12px;color:#64748b;width:150px;">${escapeHtml(label)}</td>
+				<td style="padding:5px 0;font-size:13px;font-weight:600;color:#0f172a;">${escapeHtml(value)}</td>
+			</tr>`
+		)
+		.join('');
+
+	const totalsRowsHtml = [
+		`<tr>
+			<td style="padding:5px 0;font-size:13px;color:#475569;">Product Subtotal</td>
+			<td style="padding:5px 0;text-align:right;font-size:13px;color:#0f172a;font-weight:500;">${escapeHtml(formatCurrency(ctx.productSubtotal))}</td>
+		</tr>`,
+		ctx.discountSubtotal > 0
+			? `<tr>
+				<td style="padding:5px 0;font-size:13px;color:#047857;">Discount</td>
+				<td style="padding:5px 0;text-align:right;font-size:13px;color:#047857;font-weight:600;">-${escapeHtml(formatCurrency(ctx.discountSubtotal))}</td>
+			</tr>`
+			: '',
+		ctx.shippingCost > 0 || ctx.shippingOption?.trim()
+			? `<tr>
+				<td style="padding:5px 0;font-size:13px;color:#475569;">Shipping${ctx.shippingOption?.trim() ? ` (${escapeHtml(ctx.shippingOption.trim())})` : ''}</td>
+				<td style="padding:5px 0;text-align:right;font-size:13px;color:#0f172a;font-weight:500;">${escapeHtml(formatCurrency(ctx.shippingCost))}</td>
+			</tr>`
+			: '',
+		ctx.surchargeAmount > 0
+			? `<tr>
+				<td style="padding:5px 0;font-size:13px;color:#475569;">Surcharge</td>
+				<td style="padding:5px 0;text-align:right;font-size:13px;color:#0f172a;font-weight:500;">${escapeHtml(formatCurrency(ctx.surchargeAmount))}</td>
+			</tr>`
+			: '',
+		`<tr>
+			<td style="padding:5px 0;font-size:13px;color:#475569;">GST (${escapeHtml(formatPercent(ctx.taxRate))})${ctx.taxInclusive ? ' included' : ''}</td>
+			<td style="padding:5px 0;text-align:right;font-size:13px;color:#0f172a;font-weight:500;">${escapeHtml(formatCurrency(ctx.taxAmount))}</td>
+		</tr>`,
+		`<tr>
+			<td style="padding:10px 0 2px 0;border-top:2px solid #cbd5e1;font-size:15px;font-weight:700;color:#0f172a;">Grand Total (AUD)</td>
+			<td style="padding:10px 0 2px 0;border-top:2px solid #cbd5e1;text-align:right;font-size:16px;font-weight:700;color:#047857;">${escapeHtml(formatCurrency(ctx.grandTotal))} <span style="font-size:12px;font-weight:500;color:#475569;">${escapeHtml(taxLabel)}</span></td>
+		</tr>`
+	]
+		.filter(Boolean)
+		.join('');
+
+	const addressColumnsHtml =
+		billingAddressLines.length > 0 || shippingAddressLines.length > 0
+			? `<table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="margin:18px 0 20px 0;border-collapse:collapse;">
+					<tr>
+						${
+							billingAddressLines.length > 0
+								? `<td style="width:50%;vertical-align:top;padding-right:10px;">
+										<div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:12px 14px;">
+											<div style="font-size:11px;font-weight:700;letter-spacing:0.06em;text-transform:uppercase;color:#64748b;margin-bottom:6px;">Billing Details</div>
+											<div style="font-size:13px;line-height:1.5;color:#1e293b;">${billingAddressLines.map(escapeHtml).join('<br />')}</div>
+										</div>
+									</td>`
+								: ''
+						}
+						${
+							shippingAddressLines.length > 0
+								? `<td style="width:50%;vertical-align:top;padding-left:${billingAddressLines.length > 0 ? '10px' : '0'};">
+										<div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:12px 14px;">
+											<div style="font-size:11px;font-weight:700;letter-spacing:0.06em;text-transform:uppercase;color:#64748b;margin-bottom:6px;">Delivery Address</div>
+											<div style="font-size:13px;line-height:1.5;color:#1e293b;">${shippingAddressLines.map(escapeHtml).join('<br />')}</div>
+										</div>
+									</td>`
+								: ''
+						}
+					</tr>
+				</table>`
+			: '';
+
+	const backordersHtml =
+		backorderGroups.length > 0
+			? `<div style="margin-top:22px;border:1px solid #fde68a;background:#fffbeb;border-radius:8px;padding:14px 16px;">
+					<div style="font-size:13px;font-weight:700;color:#92400e;">Items on Backorder (Pending Stock)</div>
+					<p style="margin:4px 0 12px 0;font-size:12px;line-height:1.5;color:#78350f;">
+						The following items are currently on backorder pending stock availability and are listed separately for your reference:
+					</p>
+					${backorderGroups
+						.map(
+							(group) => `<div style="margin-top:10px;background:#ffffff;border:1px solid #fcd34d;border-radius:6px;overflow:hidden;">
+								<div style="padding:7px 12px;background:#fef3c7;font-size:12px;font-weight:600;color:#92400e;">
+									${escapeHtml(group.orderNumber)} — ${escapeHtml(group.status)}
+								</div>
+								<table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="border-collapse:collapse;">
+									${group.lines
+										.map(
+											(line) => `<tr>
+												<td style="padding:7px 12px;border-top:1px solid #fef3c7;font-size:12px;color:#0f172a;">
+													<strong>${escapeHtml(line.title || line.sku)}</strong>
+													${
+														line.sku
+															? ` <span style="font-family:monospace;font-size:11px;color:#64748b;">(${escapeHtml(line.sku)})</span>`
+															: ''
+													}
+												</td>
+												<td style="padding:7px 12px;border-top:1px solid #fef3c7;text-align:right;font-size:12px;font-weight:600;color:#0f172a;white-space:nowrap;">
+													Qty: ${escapeHtml(formatQty(line.qty))}
+												</td>
+											</tr>`
+										)
+										.join('')}
+								</table>
+							</div>`
+						)
+						.join('')}
+				</div>`
+			: '';
+
+	const instructionsHtml = instructions
+		? `<div style="margin-top:18px;border:1px solid #e2e8f0;background:#f8fafc;border-radius:8px;padding:12px 14px;">
+				<div style="font-size:11px;font-weight:700;letter-spacing:0.06em;text-transform:uppercase;color:#64748b;margin-bottom:5px;">Customer Instructions</div>
+				<div style="font-size:13px;line-height:1.5;color:#1e293b;">${formatMultilineHtml(instructions)}</div>
+			</div>`
+		: '';
+
+	const personalMessageHtml = personalMessage
+		? `<div style="margin:0 0 18px 0;border-left:3px solid #047857;background:#f0fdf4;border-radius:0 8px 8px 0;padding:12px 14px;font-size:14px;line-height:1.55;color:#1e293b;">
+				${formatMultilineHtml(personalMessage)}
+			</div>`
+		: '';
+
+	const html = `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>${escapeHtml(subject)}</title>
+</head>
+<body style="margin:0;padding:0;background-color:#f8fafc;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#0f172a;">
+<table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="background-color:#f8fafc;padding:24px 12px;">
+<tr>
+<td align="center">
+<table role="presentation" cellpadding="0" cellspacing="0" width="660" style="max-width:660px;width:100%;background-color:#ffffff;border:1px solid #e2e8f0;border-radius:10px;overflow:hidden;">
+<tr>
+<td style="background-color:#047857;padding:20px 28px;color:#ffffff;">
+<div style="font-size:11px;letter-spacing:0.08em;text-transform:uppercase;color:#a7f3d0;font-weight:700;">Rapid Clean Illawarra</div>
+<h1 style="margin:6px 0 0 0;font-size:21px;line-height:1.3;font-weight:700;color:#ffffff;">Quote ${escapeHtml(cleanOrderNumber)}</h1>
+<div style="margin-top:4px;font-size:13px;color:#d1fae5;">Prepared for ${escapeHtml(ctx.customerDisplayName)}</div>
+</td>
+</tr>
+<tr>
+<td style="padding:24px 28px;">
+<p style="margin:0 0 14px 0;font-size:15px;line-height:1.5;color:#1e293b;">Hi ${escapeHtml(greetingName)},</p>
+${personalMessageHtml}
+<p style="margin:0 0 18px 0;font-size:14px;line-height:1.6;color:#334155;">
+Thank you for your enquiry. Please find your quote details below from Rapid Clean Illawarra.
+</p>
+
+<table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:12px 16px;border-collapse:separate;">
+${metadataHtml}
+</table>
+
+${addressColumnsHtml}
+
+<table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="border:1px solid #e2e8f0;border-radius:8px;overflow:hidden;border-collapse:collapse;">
+<thead>
+<tr style="background:#f1f5f9;">
+<th style="padding:10px 12px;text-align:left;font-size:11px;font-weight:700;letter-spacing:0.05em;text-transform:uppercase;color:#475569;border-bottom:1px solid #e2e8f0;">Item</th>
+<th style="padding:10px 10px;text-align:right;font-size:11px;font-weight:700;letter-spacing:0.05em;text-transform:uppercase;color:#475569;border-bottom:1px solid #e2e8f0;">Qty</th>
+<th style="padding:10px 10px;text-align:right;font-size:11px;font-weight:700;letter-spacing:0.05em;text-transform:uppercase;color:#475569;border-bottom:1px solid #e2e8f0;">Unit Price</th>
+${
+	hasDiscounts
+		? '<th style="padding:10px 10px;text-align:right;font-size:11px;font-weight:700;letter-spacing:0.05em;text-transform:uppercase;color:#475569;border-bottom:1px solid #e2e8f0;">Discount</th>'
+		: ''
+}
+<th style="padding:10px 12px;text-align:right;font-size:11px;font-weight:700;letter-spacing:0.05em;text-transform:uppercase;color:#475569;border-bottom:1px solid #e2e8f0;">Total</th>
+</tr>
+</thead>
+<tbody>
+${itemRowsHtml}
+</tbody>
+</table>
+
+<table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="margin-top:16px;border-collapse:collapse;">
+<tr>
+<td style="width:45%;"></td>
+<td style="width:55%;">
+<table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="border-collapse:collapse;">
+${totalsRowsHtml}
+</table>
+</td>
+</tr>
+</table>
+
+${backordersHtml}
+${instructionsHtml}
+
+<div style="margin-top:24px;padding-top:18px;border-top:1px solid #e2e8f0;">
+<p style="margin:0 0 12px 0;font-size:13px;line-height:1.6;color:#475569;">
+Please reply directly to this email if you would like to proceed with this quote or request any adjustments.
+</p>
+<p style="margin:0;font-size:13px;line-height:1.5;color:#1e293b;">
+Kind regards,<br />
+<strong>${escapeHtml(senderDisplay)}</strong><br />
+<span style="color:#64748b;">Rapid Clean Illawarra${senderEmail ? ` · ${escapeHtml(senderEmail)}` : ''}</span>
+</p>
+</div>
+</td>
+</tr>
+</table>
+</td>
+</tr>
+</table>
+</body>
+</html>`;
+
+	const textLines: string[] = [
+		subject,
+		`Prepared for: ${ctx.customerDisplayName}`,
+		'',
+		`Hi ${greetingName},`,
+		''
+	];
+
+	if (personalMessage) {
+		textLines.push(personalMessage, '');
+	}
+
+	textLines.push(
+		'Thank you for your enquiry. Please find your quote details below from Rapid Clean Illawarra.',
+		''
+	);
+
+	for (const [label, value] of metadataRows) {
+		textLines.push(`${label}: ${value}`);
+	}
+
+	if (billingAddressLines.length > 0) {
+		textLines.push('', 'Billing Details:', ...billingAddressLines);
+	}
+	if (shippingAddressLines.length > 0) {
+		textLines.push('', 'Delivery Address:', ...shippingAddressLines);
+	}
+
+	textLines.push('', 'Quote Items:');
+	for (const line of ctx.lines) {
+		const parts = [
+			`- ${line.title || line.sku || 'Item'}`,
+			line.sku ? `[${line.sku}]` : '',
+			`x${formatQty(line.qty)}`,
+			`@ ${formatCurrency(line.unitPrice)}`,
+			line.discountPercent > 0 ? `(-${formatPercent(line.discountPercent)})` : '',
+			`= ${formatCurrency(line.lineTotal)}`
+		].filter(Boolean);
+		textLines.push(parts.join(' '));
+	}
+
+	textLines.push(
+		'',
+		`Product Subtotal: ${formatCurrency(ctx.productSubtotal)}`,
+		...(ctx.discountSubtotal > 0 ? [`Discount: -${formatCurrency(ctx.discountSubtotal)}`] : []),
+		...(ctx.shippingCost > 0 || ctx.shippingOption?.trim()
+			? [
+					`Shipping${ctx.shippingOption?.trim() ? ` (${ctx.shippingOption.trim()})` : ''}: ${formatCurrency(ctx.shippingCost)}`
+				]
+			: []),
+		...(ctx.surchargeAmount > 0 ? [`Surcharge: ${formatCurrency(ctx.surchargeAmount)}`] : []),
+		`GST (${formatPercent(ctx.taxRate)})${ctx.taxInclusive ? ' included' : ''}: ${formatCurrency(ctx.taxAmount)}`,
+		`Grand Total (AUD): ${formatCurrency(ctx.grandTotal)} ${taxLabel}`
+	);
+
+	if (backorderGroups.length > 0) {
+		textLines.push('', 'Items on Backorder (Pending Stock):');
+		for (const group of backorderGroups) {
+			textLines.push(`${group.orderNumber} (${group.status}):`);
+			for (const line of group.lines) {
+				textLines.push(
+					`  - ${line.title || line.sku}${line.sku ? ` [${line.sku}]` : ''} x${formatQty(line.qty)}`
+				);
+			}
+		}
+	}
+
+	if (instructions) {
+		textLines.push('', 'Customer Instructions:', instructions);
+	}
+
+	textLines.push(
+		'',
+		'Please reply directly to this email if you would like to proceed with this quote or request any adjustments.',
+		'',
+		'Kind regards,',
+		senderDisplay,
+		`Rapid Clean Illawarra${senderEmail ? ` (${senderEmail})` : ''}`
+	);
+
+	return {
+		subject,
+		html,
+		text: textLines.join('\n')
+	};
+}
+
+export function toCustomerQuoteEmailContext(
+	preview: CustomerQuotePreviewData,
+	options: {
+		subject?: string | null;
+		personalMessage?: string | null;
+		includeBackorders: boolean;
+	}
+): CustomerQuoteEmailContext {
+	return {
+		orderId: preview.orderId,
+		orderNumber: preview.orderNumber,
+		subject: options.subject ?? null,
+		orderType: preview.orderType,
+		status: preview.status,
+		createdAt: preview.createdAt,
+		dateRequired: preview.dateRequired,
+		purchaseOrderNumber: preview.purchaseOrderNumber,
+		customerDisplayName: preview.customerDisplayName,
+		billingName: preview.billingName,
+		billingCompany: preview.billingCompany,
+		billingAddress: preview.billingAddress,
+		shippingAddress: preview.shippingAddress,
+		shippingOption: preview.shippingOption,
+		customerInstructions: preview.customerInstructions,
+		personalMessage: options.personalMessage ?? null,
+		senderName: preview.sender.senderName,
+		senderEmail: preview.sender.fromEmail,
+		taxInclusive: preview.taxInclusive,
+		taxRate: preview.taxRate,
+		productSubtotal: preview.productSubtotal,
+		discountSubtotal: preview.discountSubtotal,
+		shippingCost: preview.shippingCost,
+		surchargeAmount: preview.surchargeAmount,
+		taxAmount: preview.taxAmount,
+		grandTotal: preview.grandTotal,
+		lines: preview.lines,
+		includeBackorders: options.includeBackorders,
+		backorders: preview.backorders
+	};
+}

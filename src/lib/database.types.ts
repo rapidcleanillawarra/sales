@@ -532,6 +532,9 @@ export type Database = {
           parent_order_id: number | null
           product_subtotal: number
           purchase_order_number: string | null
+          quote_sent_at: string | null
+          quote_sent_by: string | null
+          quote_sent_to: string | null
           sales_channel: string
           shipping_address_id: number | null
           shipping_company: string | null
@@ -599,6 +602,9 @@ export type Database = {
           parent_order_id?: number | null
           product_subtotal?: number
           purchase_order_number?: string | null
+          quote_sent_at?: string | null
+          quote_sent_by?: string | null
+          quote_sent_to?: string | null
           sales_channel?: string
           shipping_address_id?: number | null
           shipping_company?: string | null
@@ -665,6 +671,9 @@ export type Database = {
           parent_order_id?: number | null
           product_subtotal?: number
           purchase_order_number?: string | null
+          quote_sent_at?: string | null
+          quote_sent_by?: string | null
+          quote_sent_to?: string | null
           sales_channel?: string
           shipping_address_id?: number | null
           shipping_company?: string | null

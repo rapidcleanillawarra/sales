@@ -4,6 +4,8 @@
 	import { isSuperAdmin } from '#lib/auth/rbac.ts';
 	import OrderEmailConversationsSection from '#lib/components/orders/OrderEmailConversationsSection.svelte';
 	import OrderForm from '#lib/components/orders/OrderForm.svelte';
+	import SendQuoteDrawer from '#lib/components/orders/SendQuoteDrawer.svelte';
+	import { canSendQuoteToCustomer } from '#lib/orders/customer-quote-email.ts';
 	import {
 		formatCurrency,
 		getOrderDisplayNumber,
@@ -29,6 +31,9 @@
 	let startingReview = $state(false);
 	let emailDrawerOpen = $state(false);
 	let emailMessageCount = $state<number | null>(null);
+	let emailSyncNonce = $state(0);
+	let sendQuoteDrawerOpen = $state(false);
+	let sendQuoteSending = $state(false);
 
 	let maropostModalOpen = $state(false);
 	let maropostPreviewLoading = $state(false);
@@ -47,6 +52,7 @@
 	const canManageShipping = $derived(isSuperAdmin(data.role));
 	const isSuperadminUser = $derived(isSuperAdmin(data.role));
 	const isReadOnlyForSales = $derived(isOrderLockedForRole(data.status, data.role));
+	const canSendQuote = $derived(canSendQuoteToCustomer(data.status));
 	const canCreateMaropostOrder = $derived(
 		!isReadOnlyForSales &&
 			canSubmitOrderToMaropost({
@@ -353,6 +359,19 @@
 				return 'bg-indigo-50 text-indigo-700 ring-indigo-600/20';
 		}
 	}
+	async function handleQuoteSent(result: {
+		sentAt: string;
+		sentTo: string;
+		fromEmail: string;
+		warning: string | null;
+	}) {
+		toast.success(`Quote sent to ${result.sentTo}`, `From ${result.fromEmail}`);
+		if (result.warning) {
+			toast.warning('Quote tracking warning', result.warning);
+		}
+		await invalidateAll();
+		emailSyncNonce += 1;
+	}
 </script>
 
 <svelte:head>
@@ -362,7 +381,9 @@
 <svelte:window
 	onkeydown={(e) => {
 		if (e.key === 'Escape') {
-			if (emailDrawerOpen) {
+			if (sendQuoteDrawerOpen && !sendQuoteSending) {
+				sendQuoteDrawerOpen = false;
+			} else if (emailDrawerOpen) {
 				emailDrawerOpen = false;
 			} else if (maropostModalOpen && !maropostSubmitting) {
 				closeMaropostModal();
@@ -399,6 +420,14 @@
 						Maropost Synced
 					</span>
 				{/if}
+				{#if data.quoteSentAt}
+					<span
+						class="inline-flex items-center gap-1 rounded-full bg-teal-50 px-2.5 py-0.5 text-xs font-medium text-teal-800 ring-1 ring-teal-600/20 ring-inset"
+						title={data.quoteSentTo ? `Last sent to ${data.quoteSentTo}` : 'Quote sent to customer'}
+					>
+						Quote Sent
+					</span>
+				{/if}
 				{#if showLocalOrderRef}
 					<span class="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2.5 py-0.5 font-mono text-xs font-medium text-slate-600 ring-1 ring-slate-300/60 ring-inset">
 						Ref: {data.orderNumber}
@@ -423,6 +452,23 @@
 					class="inline-flex min-h-10 items-center justify-center rounded-lg bg-sky-600 px-3.5 py-2 text-sm font-semibold text-white transition-colors hover:bg-sky-700"
 				>
 					Start Review
+				</button>
+			{/if}
+
+			{#if canSendQuote}
+				<button
+					type="button"
+					onclick={() => (sendQuoteDrawerOpen = true)}
+					class="inline-flex min-h-10 items-center justify-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 py-2 text-sm font-semibold text-white transition-colors hover:bg-indigo-700"
+				>
+					<svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+						<path
+							stroke-linecap="round"
+							stroke-linejoin="round"
+							d="M21.75 6.75v10.5a2.25 2.25 0 0 1-2.25 2.25h-15a2.25 2.25 0 0 1-2.25-2.25V6.75m19.5 0A2.25 2.25 0 0 0 19.5 4.5h-15a2.25 2.25 0 0 0-2.25 2.25m19.5 0v.243a2.25 2.25 0 0 1-1.07 1.916l-7.5 4.615a2.25 2.25 0 0 1-2.36 0L3.32 8.91a2.25 2.25 0 0 1-1.07-1.916V6.75"
+						/>
+					</svg>
+					Send Quote to Customer
 				</button>
 			{/if}
 
@@ -806,10 +852,20 @@
 		currentUserEmail={data.user?.email ?? null}
 		initialMessages={data.orderEmails}
 		initialLastSyncedAt={data.emailsLastSyncedAt}
+		refreshNonce={emailSyncNonce}
 		bind:open={emailDrawerOpen}
 		bind:messageCount={emailMessageCount}
 	/>
 </div>
+
+<SendQuoteDrawer
+	bind:open={sendQuoteDrawerOpen}
+	bind:sending={sendQuoteSending}
+	previewData={data.quotePreviewData}
+	lastSentAt={data.quoteSentAt}
+	lastSentTo={data.quoteSentTo}
+	onSent={handleQuoteSent}
+/>
 
 {#if reviewModalOpen}
 	<div class="fixed inset-0 z-50 flex items-center justify-center p-4">

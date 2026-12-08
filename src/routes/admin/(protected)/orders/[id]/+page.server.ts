@@ -28,6 +28,7 @@ import {
 import { parseAndValidateOrderForm } from '#lib/orders/validation.ts';
 import { requireAdmin, requireRole } from '#lib/server/auth.ts';
 import { checkInlineCustomerUsernameConflict } from '#lib/server/customer-maropost.ts';
+import { buildCustomerQuotePreviewData } from '#lib/server/customer-quote.ts';
 import { getStoredEmailSettings } from '#lib/server/email.ts';
 import {
 	executeOrderMaropostPush,
@@ -67,7 +68,7 @@ function parseOrderId(raw: string): number | null {
 }
 
 export const load: PageServerLoad = async ({ locals, params, url }) => {
-	const { role } = await requireAdmin(locals, url);
+	const { user, role } = await requireAdmin(locals, url);
 	const supabase = locals.supabase!;
 
 	const orderId = parseOrderId(params.id);
@@ -108,7 +109,9 @@ export const load: PageServerLoad = async ({ locals, params, url }) => {
 		creatorSummary,
 		parentOrderRes,
 		relatedBackordersRes,
-		orderEmails
+		orderEmails,
+		storedEmailSettings,
+		currentUserSummary
 	] = await Promise.all([
 		order.customer_id
 			? loadCustomerWithAddresses(supabase, order.customer_id)
@@ -132,7 +135,9 @@ export const load: PageServerLoad = async ({ locals, params, url }) => {
 			.eq('parent_order_id', rootOrderId)
 			.neq('id', order.id)
 			.order('id', { ascending: true }),
-		loadOrderEmails(supabase, order.id)
+		loadOrderEmails(supabase, order.id),
+		getStoredEmailSettings(supabase),
+		loadOrderCreatorSummary(supabase, user.id)
 	]);
 
 	const parentOrder = parentOrderRes.data
@@ -383,10 +388,18 @@ export const load: PageServerLoad = async ({ locals, params, url }) => {
 		? url.searchParams.get('reviewNotifyWarning')?.trim() || null
 		: null;
 	const reviewNotifyRecipients = reviewNotified
-		? await getStoredEmailSettings(supabase)
-				.then((settings) => settings.forReviewRecipients)
-				.catch(() => [] as string[])
+		? storedEmailSettings.forReviewRecipients
 		: ([] as string[]);
+
+	const quotePreviewData = buildCustomerQuotePreviewData({
+		order,
+		lines: dbLines,
+		childBackorders,
+		customerSecondaryEmailsRaw: initialCustomer?.secondary_emails ?? null,
+		defaultSenderEmail: storedEmailSettings.senderEmail,
+		currentUserName: currentUserSummary?.name ?? null,
+		currentUserEmail: currentUserSummary?.email ?? user.email ?? null
+	});
 
 	return {
 		orderId: order.id,
@@ -407,6 +420,9 @@ export const load: PageServerLoad = async ({ locals, params, url }) => {
 		shippingOptions,
 		orderEmails,
 		emailsLastSyncedAt: order.emails_last_synced_at ?? null,
+		quotePreviewData,
+		quoteSentAt: order.quote_sent_at ?? null,
+		quoteSentTo: order.quote_sent_to ?? null,
 		created,
 		reviewNotified,
 		reviewNotifyRecipients,

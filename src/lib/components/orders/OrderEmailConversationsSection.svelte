@@ -16,6 +16,7 @@
 		initialLastSyncedAt: string | null;
 		open?: boolean;
 		messageCount?: number | null;
+		refreshNonce?: number;
 	}
 
 	let {
@@ -25,7 +26,8 @@
 		initialMessages,
 		initialLastSyncedAt,
 		open = $bindable(false),
-		messageCount = $bindable<number | null>(null)
+		messageCount = $bindable<number | null>(null),
+		refreshNonce = 0
 	}: Props = $props();
 
 	let messages = $state<OrderEmailMessage[]>([]);
@@ -39,6 +41,7 @@
 
 	let hydratedOrderId: number | null = null;
 	let autoSyncedOrderId: number | null = null;
+	let lastRefreshNonce = 0;
 
 	const threads = $derived(groupOrderEmailsIntoThreads(messages));
 	const displayedCount = $derived(messageCount ?? initialMessages.length);
@@ -67,6 +70,13 @@
 		const isStale = !Number.isFinite(lastMs) || Date.now() - lastMs >= 60_000;
 		if (isStale) {
 			void runSync(false);
+		}
+	});
+
+	$effect(() => {
+		if (refreshNonce > lastRefreshNonce) {
+			lastRefreshNonce = refreshNonce;
+			void runSync(true);
 		}
 	});
 

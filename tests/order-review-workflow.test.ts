@@ -30,6 +30,13 @@ import {
 	splitQuotedEmailBody,
 	type OrderEmailMessage
 } from '../src/lib/orders/order-emails.ts';
+import {
+	buildCustomerQuoteEmail,
+	buildDefaultCustomerQuoteSubject,
+	canSendQuoteToCustomer,
+	resolveCustomerQuoteSender,
+	type CustomerQuoteEmailContext
+} from '../src/lib/orders/customer-quote-email.ts';
 
 function buildOrderFormData(lines: unknown[], overrides: Record<string, string> = {}): FormData {
 	const fd = new FormData();
@@ -770,5 +777,163 @@ describe('Order email conversation helpers', () => {
 			),
 			null
 		);
+	});
+});
+
+describe('Customer quote email builder & sender resolution', () => {
+	it('only enables sending customer quotes for Quote Ready and Quote statuses', () => {
+		assert.equal(canSendQuoteToCustomer('Quote Ready'), true);
+		assert.equal(canSendQuoteToCustomer('Quote'), true);
+		assert.equal(canSendQuoteToCustomer(' Quote Ready '), true);
+		assert.equal(canSendQuoteToCustomer('For Review'), false);
+		assert.equal(canSendQuoteToCustomer('Under Review'), false);
+		assert.equal(canSendQuoteToCustomer('Approved'), false);
+		assert.equal(canSendQuoteToCustomer('Cancelled'), false);
+		assert.equal(canSendQuoteToCustomer(null), false);
+	});
+
+	it('builds customer quote subjects using the immutable order number', () => {
+		assert.equal(
+			buildDefaultCustomerQuoteSubject('SO-00009'),
+			'Quote SO-00009 — Rapid Clean Illawarra'
+		);
+		assert.equal(
+			buildDefaultCustomerQuoteSubject('  QT-1042  '),
+			'Quote QT-1042 — Rapid Clean Illawarra'
+		);
+	});
+
+	it('resolves tenant mailbox senders vs external email fallback', () => {
+		assert.deepEqual(
+			resolveCustomerQuoteSender({
+				currentUserEmail: 'Marketing@RapidCleanIllawarra.com.au',
+				defaultSenderEmail: 'orders@rapidcleanillawarra.com.au'
+			}),
+			{
+				fromEmail: 'marketing@rapidcleanillawarra.com.au',
+				usesLoggedInMailbox: true,
+				fallbackReason: null
+			}
+		);
+
+		const external = resolveCustomerQuoteSender({
+			currentUserEmail: 'cervezajoeven@gmail.com',
+			defaultSenderEmail: 'orders@rapidcleanillawarra.com.au'
+		});
+		assert.equal(external.fromEmail, 'orders@rapidcleanillawarra.com.au');
+		assert.equal(external.usesLoggedInMailbox, false);
+		assert.match(external.fallbackReason ?? '', /cervezajoeven@gmail\.com/);
+
+		const missing = resolveCustomerQuoteSender({
+			currentUserEmail: null,
+			defaultSenderEmail: 'orders@rapidcleanillawarra.com.au'
+		});
+		assert.equal(missing.fromEmail, 'orders@rapidcleanillawarra.com.au');
+		assert.equal(missing.usesLoggedInMailbox, false);
+		assert.ok(missing.fallbackReason);
+	});
+
+	it('builds escaped HTML and text customer quote emails with optional message and backorders', () => {
+		const baseContext: CustomerQuoteEmailContext = {
+			orderId: 9,
+			orderNumber: 'SO-00009',
+			orderType: 'Quote',
+			status: 'Quote Ready',
+			createdAt: '2026-12-08T10:00:00.000Z',
+			dateRequired: '2026-12-15',
+			purchaseOrderNumber: 'PO-<77>',
+			customerDisplayName: 'Acme & <Co>',
+			billingName: 'Jane <Buyer>',
+			billingCompany: 'Acme Pty Ltd',
+			billingAddress: {
+				company: 'Acme Pty Ltd',
+				street1: '10 Main St',
+				suburb: 'Wollongong',
+				state: 'NSW',
+				postalCode: '2500'
+			},
+			shippingAddress: {
+				company: 'Acme Warehouse',
+				street1: '20 Dock Rd',
+				suburb: 'Port Kembla',
+				state: 'NSW',
+				postalCode: '2505'
+			},
+			shippingOption: 'Local Courier',
+			customerInstructions: 'Deliver to <Rear Dock>\nCall on arrival',
+			personalMessage: 'Hi Jane,\nHere is your <updated> quote.',
+			senderName: 'Luke Richardson',
+			senderEmail: 'luke@rapidcleanillawarra.com.au',
+			taxInclusive: false,
+			taxRate: 10,
+			productSubtotal: 200,
+			discountSubtotal: 20,
+			shippingCost: 15,
+			surchargeAmount: 0,
+			taxAmount: 19.5,
+			grandTotal: 214.5,
+			lines: [
+				{
+					sku: 'CLEAN-<01>',
+					title: 'Floor Cleaner & <Degreaser>',
+					qty: 2,
+					unitPrice: 100,
+					discountPercent: 10,
+					lineTotal: 180
+				}
+			],
+			includeBackorders: true,
+			backorders: [
+				{
+					orderNumber: 'BO-00010',
+					status: 'Backorder',
+					lines: [
+						{
+							sku: 'MOP-99',
+							title: 'Microfibre Mop <Head>',
+							qty: 5,
+							unitPrice: 25,
+							discountPercent: 0,
+							lineTotal: 125
+						}
+					]
+				}
+			]
+		};
+
+		const withBackorders = buildCustomerQuoteEmail(baseContext);
+		assert.equal(withBackorders.subject, 'Quote SO-00009 — Rapid Clean Illawarra');
+		assert.match(withBackorders.html, /Hi Jane &lt;Buyer&gt;,/);
+		assert.match(withBackorders.html, /Here is your &lt;updated&gt; quote\./);
+		assert.match(withBackorders.html, /Floor Cleaner &amp; &lt;Degreaser&gt;/);
+		assert.match(withBackorders.html, /CLEAN-&lt;01&gt;/);
+		assert.match(withBackorders.html, /Discount/);
+		assert.match(withBackorders.html, /\$214\.50/);
+		assert.match(withBackorders.html, /excl\. GST/);
+		assert.match(withBackorders.html, /Items on Backorder \(Pending Stock\)/);
+		assert.match(withBackorders.html, /BO-00010/);
+		assert.match(withBackorders.html, /Deliver to &lt;Rear Dock&gt;<br \/>Call on arrival/);
+		assert.match(withBackorders.text, /Items on Backorder \(Pending Stock\):/);
+		assert.match(withBackorders.text, /BO-00010 \(Backorder\):/);
+
+		const withoutBackorders = buildCustomerQuoteEmail({
+			...baseContext,
+			includeBackorders: false,
+			discountSubtotal: 0,
+			lines: [
+				{
+					sku: 'CLEAN-01',
+					title: 'Floor Cleaner',
+					qty: 2,
+					unitPrice: 100,
+					discountPercent: 0,
+					lineTotal: 200
+				}
+			]
+		});
+		assert.doesNotMatch(withoutBackorders.html, /Items on Backorder \(Pending Stock\)/);
+		assert.doesNotMatch(withoutBackorders.html, /BO-00010/);
+		assert.doesNotMatch(withoutBackorders.text, /Items on Backorder/);
+		assert.doesNotMatch(withoutBackorders.html, />Discount</);
 	});
 });

@@ -40,6 +40,7 @@ function mapCustomerSearchOption(
 		first_name: customer.first_name,
 		last_name: customer.last_name,
 		email: customer.email,
+		secondary_emails: customer.secondary_emails ?? null,
 		phone: customer.phone,
 		fax: customer.fax,
 		user_group: customer.user_group,

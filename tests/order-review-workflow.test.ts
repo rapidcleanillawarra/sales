@@ -15,6 +15,12 @@ import {
 	normalizeUnderReviewSubmitIntent,
 	resolveUnderReviewSubmission
 } from '../src/lib/orders/quote-ready-email.ts';
+import {
+	DEFAULT_FOR_REVIEW_RECIPIENTS,
+	buildOrderForReviewEmail,
+	parseRecipientEmails,
+	shouldNotifyOrderForReview
+} from '../src/lib/orders/for-review-email.ts';
 
 function buildOrderFormData(lines: unknown[], overrides: Record<string, string> = {}): FormData {
 	const fd = new FormData();
@@ -343,5 +349,175 @@ describe('Quote Ready workflow transitions and guards', () => {
 
 		assert.equal(unsyncedEmail.subject, 'Quote Ready: ORD-10043 — Acme Co');
 		assert.doesNotMatch(unsyncedEmail.html, /Local Reference/);
+	});
+});
+
+describe('For Review email notifications', () => {
+	it('parses, trims, deduplicates, and separates valid and invalid recipients', () => {
+		assert.deepEqual(DEFAULT_FOR_REVIEW_RECIPIENTS, [
+			'marketing@rapidcleanillawarra.com.au',
+			'orders@rapidcleanillawarra.com.au'
+		]);
+
+		const parsed = parseRecipientEmails(
+			'  marketing@rapidcleanillawarra.com.au,\nORDERS@rapidcleanillawarra.com.au; bad-email, Marketing@rapidcleanillawarra.com.au\nbad-email\n'
+		);
+		assert.deepEqual(parsed.recipients, [
+			'marketing@rapidcleanillawarra.com.au',
+			'ORDERS@rapidcleanillawarra.com.au'
+		]);
+		assert.deepEqual(parsed.invalid, ['bad-email']);
+
+		assert.deepEqual(parseRecipientEmails(null), { recipients: [], invalid: [] });
+		assert.deepEqual(parseRecipientEmails([]), { recipients: [], invalid: [] });
+	});
+
+	it('triggers notification on new For Review orders and transitions into For Review only', () => {
+		assert.equal(
+			shouldNotifyOrderForReview({ isNewOrder: true, nextStatus: 'For Review' }),
+			true
+		);
+		assert.equal(
+			shouldNotifyOrderForReview({ isNewOrder: true, nextStatus: 'New' }),
+			false
+		);
+
+		for (const prev of ['New', 'Under Review', 'Quote Ready', 'Quote', 'Cancelled']) {
+			assert.equal(
+				shouldNotifyOrderForReview({
+					isNewOrder: false,
+					previousStatus: prev,
+					nextStatus: 'For Review'
+				}),
+				true
+			);
+		}
+
+		assert.equal(
+			shouldNotifyOrderForReview({
+				isNewOrder: false,
+				previousStatus: 'For Review',
+				nextStatus: 'For Review'
+			}),
+			false
+		);
+		assert.equal(
+			shouldNotifyOrderForReview({
+				isNewOrder: false,
+				previousStatus: 'For Review',
+				nextStatus: 'Under Review'
+			}),
+			false
+		);
+	});
+
+	it('builds escaped For Review email for created orders with requested items and notes', () => {
+		const email = buildOrderForReviewEmail({
+			orderId: 88,
+			orderNumber: 'ORD-10088',
+			maropostOrderId: null,
+			orderType: 'Sales Order',
+			trigger: 'created',
+			customerDisplayName: 'Acme & <Co> "Pty"',
+			salesChannel: 'Phone',
+			purchaseOrderNumber: 'PO-<777>',
+			dateRequired: '2026-12-15',
+			shippingOption: 'North',
+			shippingCost: 25,
+			submitterName: 'Sam <Sales>',
+			submitterEmail: 'sam@rapidcleanillawarra.com.au',
+			lines: [
+				{
+					sku: 'CAT-100',
+					name: 'Catalog Mop',
+					qty: 2,
+					unitPrice: 15,
+					lineTotal: 30,
+					taxFree: false,
+					isRequested: false,
+					lineNote: null
+				},
+				{
+					sku: 'REQ-<9>',
+					name: 'Custom <Dispenser>',
+					qty: 1,
+					unitPrice: 0,
+					lineTotal: 0,
+					taxFree: false,
+					isRequested: true,
+					lineNote: 'Check supplier <lead> time'
+				}
+			],
+			grandTotal: 60.5,
+			taxInclusive: true,
+			customerInstructions: 'Deliver to <Back> Dock\nCall on arrival',
+			internalNotes: 'Urgent <Quote>\nCheck stock',
+			orderUrl: 'https://sales.example.com/admin/orders/88'
+		});
+
+		assert.equal(email.subject, 'For Review: ORD-10088 — Acme & <Co> "Pty"');
+		assert.match(email.html, /New Order For Review/);
+		assert.match(email.html, /ORD-10088 is ready for review/);
+		assert.match(email.html, /Action needed:/);
+		assert.match(email.html, /Acme &amp; &lt;Co&gt; &quot;Pty&quot;/);
+		assert.match(email.html, /Sam &lt;Sales&gt; \(sam@rapidcleanillawarra\.com\.au\)/);
+		assert.match(email.html, /PO-&lt;777&gt;/);
+		assert.match(email.html, /2026-12-15/);
+		assert.match(email.html, /North \(\$25\.00\)/);
+		assert.match(email.html, /\$60\.50 AUD \(incl\. GST\) \(preliminary\)/);
+		assert.match(email.html, /REQ-&lt;9&gt;/);
+		assert.match(email.html, /Custom &lt;Dispenser&gt;/);
+		assert.match(email.html, /Requested/);
+		assert.match(email.html, /TBD/);
+		assert.match(email.html, /Note: Check supplier &lt;lead&gt; time/);
+		assert.match(email.html, /Urgent &lt;Quote&gt;<br \/>Check stock/);
+		assert.match(email.html, /Deliver to &lt;Back&gt; Dock<br \/>Call on arrival/);
+		assert.match(email.html, /Review ORD-10088/);
+		assert.doesNotMatch(email.html, /Local Reference/);
+		assert.doesNotMatch(email.html, /<Dispenser>/);
+
+		assert.match(email.text, /\[REQ-<9>\] Custom <Dispenser> \[Requested\] x 1 — TBD \| Note: Check supplier <lead> time/);
+		assert.match(email.text, /ACTION NEEDED: 1 "Will be requested" non-catalog item/);
+		assert.match(email.text, /Review order: https:\/\/sales\.example\.com\/admin\/orders\/88/);
+	});
+
+	it('builds status_changed For Review email with Local Reference when synced Maropost ID exists', () => {
+		const email = buildOrderForReviewEmail({
+			orderId: 91,
+			orderNumber: 'ORD-10091',
+			maropostOrderId: '25-009100',
+			orderType: 'Quote',
+			trigger: 'status_changed',
+			previousStatus: 'Quote Ready',
+			customerDisplayName: 'Illawarra Cleaners',
+			submitterName: null,
+			submitterEmail: 'rep@rapidcleanillawarra.com.au',
+			lines: [
+				{
+					sku: 'CLEAN-1',
+					name: 'Floor Cleaner 5L',
+					qty: 4,
+					unitPrice: 25,
+					lineTotal: 100,
+					taxFree: false,
+					isRequested: false
+				}
+			],
+			grandTotal: 110,
+			taxInclusive: false,
+			orderUrl: 'https://sales.example.com/admin/orders/91'
+		});
+
+		assert.equal(email.subject, 'For Review: 25-009100 — Illawarra Cleaners');
+		assert.match(email.html, /Status Changed To For Review/);
+		assert.match(email.html, /moved from <strong>Quote Ready<\/strong> to <strong>For Review<\/strong>/);
+		assert.match(email.html, /Local Reference/);
+		assert.match(email.html, /ORD-10091/);
+		assert.match(email.html, /\(was Quote Ready\)/);
+		assert.match(email.html, /\$110\.00 AUD \(excl\. GST\)/);
+		assert.doesNotMatch(email.html, /Action needed:/);
+		assert.doesNotMatch(email.html, /preliminary/);
+		assert.match(email.text, /Status: For Review \(was Quote Ready\)/);
+		assert.match(email.text, /Local Reference: ORD-10091/);
 	});
 });

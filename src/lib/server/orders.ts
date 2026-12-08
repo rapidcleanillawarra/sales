@@ -282,6 +282,8 @@ export type OrderMutationResult =
 	| {
 			ok: true;
 			orderId: number;
+			orderNumber?: string;
+			grandTotal?: number;
 			customerId?: number | null;
 			shippingAddressId?: number | null;
 	  }
@@ -439,18 +441,20 @@ export async function createOrderWithLines(
 		};
 	}
 
+	const writeFields = buildOrderWriteFields(
+		payload,
+		effectiveCustomerId,
+		shippingAddressId,
+		0,
+		resolvedShipping
+	);
+
 	const { data: createdOrder, error: insertError } = await supabase
 		.from('orders')
 		.insert({
 			order_number: orderNumber,
 			created_by: userId,
-			...buildOrderWriteFields(
-				payload,
-				effectiveCustomerId,
-				shippingAddressId,
-				0,
-				resolvedShipping
-			)
+			...writeFields
 		})
 		.select('id')
 		.single();
@@ -497,7 +501,12 @@ export async function createOrderWithLines(
 		}
 	}
 
-	return { ok: true, orderId: createdOrder.id };
+	return {
+		ok: true,
+		orderId: createdOrder.id,
+		orderNumber,
+		grandTotal: writeFields.grand_total
+	};
 }
 
 export async function updateOrderWithLines(

@@ -15,6 +15,7 @@ import {
 	type OrderStatus,
 	type OrderType
 } from '#lib/orders/constants.ts';
+import { shouldNotifyOrderForReview } from '#lib/orders/for-review-email.ts';
 import {
 	shouldCreateMaropostOrderOnSave,
 	shouldSyncExistingMaropostQuoteOnSave
@@ -27,13 +28,15 @@ import {
 import { parseAndValidateOrderForm } from '#lib/orders/validation.ts';
 import { requireAdmin, requireRole } from '#lib/server/auth.ts';
 import { checkInlineCustomerUsernameConflict } from '#lib/server/customer-maropost.ts';
+import { getStoredEmailSettings } from '#lib/server/email.ts';
 import {
 	executeOrderMaropostPush,
 	syncUpdatedQuoteToMaropost
 } from '#lib/server/maropost-orders.ts';
 import {
 	loadOrderCreatorSummary,
-	notifyOrderCreatorQuoteReady
+	notifyOrderCreatorQuoteReady,
+	notifyOrderForReview
 } from '#lib/server/order-notifications.ts';
 import {
 	cleanupUploadedOrderLineImages,
@@ -366,6 +369,17 @@ export const load: PageServerLoad = async ({ locals, params, url }) => {
 		lines: lines.length > 0 ? lines : [createEmptyOrderLine('line-1')]
 	};
 
+	const created = url.searchParams.get('created') === '1';
+	const reviewNotified = created && url.searchParams.get('reviewNotified') === '1';
+	const reviewNotifyWarning = created
+		? url.searchParams.get('reviewNotifyWarning')?.trim() || null
+		: null;
+	const reviewNotifyRecipients = reviewNotified
+		? await getStoredEmailSettings(supabase)
+				.then((settings) => settings.forReviewRecipients)
+				.catch(() => [] as string[])
+		: ([] as string[]);
+
 	return {
 		orderId: order.id,
 		orderNumber: order.order_number,
@@ -383,7 +397,10 @@ export const load: PageServerLoad = async ({ locals, params, url }) => {
 		creatorSummary,
 		initialValues,
 		shippingOptions,
-		created: url.searchParams.get('created') === '1'
+		created,
+		reviewNotified,
+		reviewNotifyRecipients,
+		reviewNotifyWarning
 	};
 };
 
@@ -734,9 +751,46 @@ export const actions: Actions = {
 				});
 			}
 
+			let forReviewNotification:
+				| Awaited<ReturnType<typeof notifyOrderForReview>>
+				| undefined;
+
+			if (
+				shouldNotifyOrderForReview({
+					isNewOrder: false,
+					previousStatus: existingOrder.status,
+					nextStatus: maropostSync.finalStatus
+				})
+			) {
+				forReviewNotification = await notifyOrderForReview({
+					supabase,
+					orderId,
+					orderNumber: existingOrder.order_number,
+					maropostOrderId: maropostSync.maropostOrderId,
+					orderType: validated.data.order_type,
+					trigger: 'status_changed',
+					previousStatus: existingOrder.status,
+					customerDisplayName: buildOrderCustomerDisplayName(validated.data),
+					actorUserId: user.id,
+					actorEmail: user.email ?? null,
+					salesChannel: validated.data.sales_channel,
+					purchaseOrderNumber: validated.data.purchase_order_number,
+					dateRequired: validated.data.date_required,
+					shippingOption: resolvedShipping.shippingOption,
+					shippingCost: resolvedShipping.shippingCost,
+					lines: validated.data.lines,
+					grandTotal: maropostSync.fulfillGrandTotal,
+					taxInclusive: validated.data.tax_inclusive,
+					customerInstructions: validated.data.customer_instructions,
+					internalNotes: validated.data.internal_notes,
+					origin: url.origin
+				});
+			}
+
 			return {
 				success: true,
 				reviewAction: submissionPlan.mode === 'quote_ready' ? ('quote_ready' as const) : undefined,
+				...(forReviewNotification ? { forReviewNotification } : {}),
 				maropostResult: {
 					action: maropostSync.action,
 					maropostOrderId: maropostSync.maropostOrderId,
@@ -791,6 +845,52 @@ export const actions: Actions = {
 			return {
 				success: true,
 				reviewAction: 'cancel' as const
+			};
+		}
+
+		if (
+			shouldNotifyOrderForReview({
+				isNewOrder: false,
+				previousStatus: existingOrder.status,
+				nextStatus: validated.data.status
+			})
+		) {
+			const totals = calculateOrderTotals(validated.data.lines, {
+				taxInclusive: validated.data.tax_inclusive,
+				taxRate: validated.data.tax_rate,
+				shippingCost: resolvedShipping.shippingCost,
+				shippingDiscountAmount: 0,
+				taxFreeShipping: resolvedShipping.taxFreeShipping,
+				surchargePercent: validated.data.surcharge_percent,
+				amountPaid: 0
+			});
+			const forReviewNotification = await notifyOrderForReview({
+				supabase,
+				orderId,
+				orderNumber: existingOrder.order_number,
+				maropostOrderId: existingOrder.maropost_order_id,
+				orderType: validated.data.order_type,
+				trigger: 'status_changed',
+				previousStatus: existingOrder.status,
+				customerDisplayName: buildOrderCustomerDisplayName(validated.data),
+				actorUserId: user.id,
+				actorEmail: user.email ?? null,
+				salesChannel: validated.data.sales_channel,
+				purchaseOrderNumber: validated.data.purchase_order_number,
+				dateRequired: validated.data.date_required,
+				shippingOption: resolvedShipping.shippingOption,
+				shippingCost: resolvedShipping.shippingCost,
+				lines: validated.data.lines,
+				grandTotal: totals.grandTotal,
+				taxInclusive: validated.data.tax_inclusive,
+				customerInstructions: validated.data.customer_instructions,
+				internalNotes: validated.data.internal_notes,
+				origin: url.origin
+			});
+
+			return {
+				success: true,
+				forReviewNotification
 			};
 		}
 

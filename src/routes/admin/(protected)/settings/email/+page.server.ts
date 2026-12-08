@@ -1,4 +1,9 @@
 import { fail } from '@sveltejs/kit';
+import {
+	DEFAULT_FOR_REVIEW_RECIPIENTS,
+	MAX_FOR_REVIEW_RECIPIENTS,
+	parseRecipientEmails
+} from '#lib/orders/for-review-email.ts';
 import { requireRole } from '#lib/server/auth.ts';
 import {
 	EmailSendError,
@@ -24,6 +29,7 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 	let senderEmail = '';
 	let defaultReplyTo = '';
 	let saveToSentItems = true;
+	let forReviewRecipients: string[] = [...DEFAULT_FOR_REVIEW_RECIPIENTS];
 	let updatedAt: string | null = null;
 	let loadError: string | null = null;
 
@@ -32,6 +38,7 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 		senderEmail = stored.senderEmail;
 		defaultReplyTo = stored.defaultReplyTo;
 		saveToSentItems = stored.saveToSentItems;
+		forReviewRecipients = stored.forReviewRecipients;
 		updatedAt = stored.updatedAt;
 	} catch (err) {
 		loadError = err instanceof Error ? err.message : 'Failed to load email settings.';
@@ -46,6 +53,7 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 		senderEmail,
 		defaultReplyTo,
 		saveToSentItems,
+		forReviewRecipients,
 		updatedAt,
 		currentUserEmail: admin.user.email ?? '',
 		loadError
@@ -60,7 +68,13 @@ export const actions: Actions = {
 		const senderEmail = String(formData.get('sender_email') ?? '').trim();
 		const defaultReplyTo = String(formData.get('default_reply_to') ?? '').trim();
 		const saveToSentItems = formData.get('save_to_sent_items') === 'on';
-		const values = { senderEmail, defaultReplyTo, saveToSentItems };
+		const forReviewRecipientsRaw = String(formData.get('for_review_recipients') ?? '');
+		const values = {
+			senderEmail,
+			defaultReplyTo,
+			saveToSentItems,
+			forReviewRecipientsText: forReviewRecipientsRaw
+		};
 
 		if (!senderEmail) {
 			return fail(400, {
@@ -89,6 +103,25 @@ export const actions: Actions = {
 			});
 		}
 
+		const parsedForReview = parseRecipientEmails(forReviewRecipientsRaw);
+		if (parsedForReview.invalid.length > 0) {
+			return fail(400, {
+				action: 'saveSettings' as const,
+				saveSuccess: false as const,
+				saveError: `Invalid For Review recipient email${parsedForReview.invalid.length === 1 ? '' : 's'}: ${parsedForReview.invalid.join(', ')}.`,
+				values
+			});
+		}
+
+		if (parsedForReview.recipients.length > MAX_FOR_REVIEW_RECIPIENTS) {
+			return fail(400, {
+				action: 'saveSettings' as const,
+				saveSuccess: false as const,
+				saveError: `Enter at most ${MAX_FOR_REVIEW_RECIPIENTS} For Review notification recipients.`,
+				values
+			});
+		}
+
 		if (!locals.supabase) {
 			return fail(500, {
 				action: 'saveSettings' as const,
@@ -103,6 +136,7 @@ export const actions: Actions = {
 				senderEmail,
 				defaultReplyTo,
 				saveToSentItems,
+				forReviewRecipients: parsedForReview.recipients,
 				updatedBy: admin.user.id
 			});
 
@@ -112,6 +146,7 @@ export const actions: Actions = {
 				senderEmail: saved.senderEmail,
 				defaultReplyTo: saved.defaultReplyTo,
 				saveToSentItems: saved.saveToSentItems,
+				forReviewRecipients: saved.forReviewRecipients,
 				updatedAt: saved.updatedAt
 			};
 		} catch (err) {

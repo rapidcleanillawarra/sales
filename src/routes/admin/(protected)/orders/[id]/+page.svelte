@@ -243,6 +243,19 @@
 				})
 			: null
 	);
+	const forReviewNotification = $derived(
+		form &&
+			'forReviewNotification' in form &&
+			form.forReviewNotification &&
+			typeof form.forReviewNotification === 'object'
+			? (form.forReviewNotification as {
+					attempted?: boolean;
+					sent?: boolean;
+					recipients?: string[];
+					warning?: string | null;
+				})
+			: null
+	);
 	const formMaropostResult = $derived(
 		form &&
 			'maropostResult' in form &&
@@ -549,32 +562,56 @@
 			{/if}
 		</div>
 	{:else if updateSucceeded && formMaropostResult?.action === 'updated_in_place'}
-		<div class="rounded-lg border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-800" role="status">
-			Updated Quote <strong class="font-mono">{formMaropostResult.maropostOrderId}</strong> in Maropost.
-			{#if formMaropostResult.warnings.length > 0}
-				<p class="mt-1 text-xs text-amber-800">
-					Maropost warnings: {formMaropostResult.warnings.join('; ')}
-				</p>
+		<div class="space-y-2">
+			<div class="rounded-lg border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-800" role="status">
+				Updated Quote <strong class="font-mono">{formMaropostResult.maropostOrderId}</strong> in Maropost.
+				{#if forReviewNotification?.sent}
+					Notification email sent to{' '}
+					<strong>{forReviewNotification.recipients?.join(', ') || 'the review team'}</strong>.
+				{/if}
+				{#if formMaropostResult.warnings.length > 0}
+					<p class="mt-1 text-xs text-amber-800">
+						Maropost warnings: {formMaropostResult.warnings.join('; ')}
+					</p>
+				{/if}
+			</div>
+			{#if forReviewNotification && !forReviewNotification.sent}
+				<div class="rounded-lg border border-amber-200 bg-amber-50 p-3.5 text-sm text-amber-900" role="alert">
+					Order updated, but the For Review notification email could not be sent:
+					{forReviewNotification.warning || 'Unknown email error.'}
+				</div>
 			{/if}
 		</div>
 	{:else if updateSucceeded && (formMaropostResult?.action === 'replaced_quote' || formMaropostResult?.action === 'replaced_and_split')}
-		<div class="rounded-lg border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-800" role="status">
-			Updated Quote in Maropost: created new Order ID{' '}
-			<strong class="font-mono">{formMaropostResult.maropostOrderId}</strong> and cancelled previous Quote{' '}
-			<strong class="font-mono">{formMaropostResult.previousMaropostOrderId}</strong>.
-			{#if formMaropostResult.childBackorder}
-				Remaining out-of-stock items were placed on linked backorder{' '}
-				<a
-					href={`/admin/orders/${formMaropostResult.childBackorder.id}`}
-					class="font-semibold underline hover:text-emerald-950"
-				>
-					{formMaropostResult.childBackorder.orderNumber}
-				</a>.
-			{/if}
-			{#if formMaropostResult.warnings.length > 0}
-				<p class="mt-1 text-xs text-amber-800">
-					Maropost warnings: {formMaropostResult.warnings.join('; ')}
-				</p>
+		<div class="space-y-2">
+			<div class="rounded-lg border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-800" role="status">
+				Updated Quote in Maropost: created new Order ID{' '}
+				<strong class="font-mono">{formMaropostResult.maropostOrderId}</strong> and cancelled previous Quote{' '}
+				<strong class="font-mono">{formMaropostResult.previousMaropostOrderId}</strong>.
+				{#if formMaropostResult.childBackorder}
+					Remaining out-of-stock items were placed on linked backorder{' '}
+					<a
+						href={`/admin/orders/${formMaropostResult.childBackorder.id}`}
+						class="font-semibold underline hover:text-emerald-950"
+					>
+						{formMaropostResult.childBackorder.orderNumber}
+					</a>.
+				{/if}
+				{#if forReviewNotification?.sent}
+					Notification email sent to{' '}
+					<strong>{forReviewNotification.recipients?.join(', ') || 'the review team'}</strong>.
+				{/if}
+				{#if formMaropostResult.warnings.length > 0}
+					<p class="mt-1 text-xs text-amber-800">
+						Maropost warnings: {formMaropostResult.warnings.join('; ')}
+					</p>
+				{/if}
+			</div>
+			{#if forReviewNotification && !forReviewNotification.sent}
+				<div class="rounded-lg border border-amber-200 bg-amber-50 p-3.5 text-sm text-amber-900" role="alert">
+					Order updated, but the For Review notification email could not be sent:
+					{forReviewNotification.warning || 'Unknown email error.'}
+				</div>
 			{/if}
 		</div>
 	{:else if updateSucceeded && formMaropostResult?.action === 'held_backorder'}
@@ -648,14 +685,38 @@
 			Order marked as <strong>Cancelled</strong>.
 		</div>
 	{:else if updateSucceeded}
-		<div class="rounded-lg border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-800" role="status">
-			{data.orderType} updated successfully.
+		<div class="space-y-2">
+			<div class="rounded-lg border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-800" role="status">
+				{data.orderType} updated successfully.
+				{#if forReviewNotification?.sent}
+					Notification email sent to{' '}
+					<strong>{forReviewNotification.recipients?.join(', ') || 'the review team'}</strong>.
+				{/if}
+			</div>
+			{#if forReviewNotification && !forReviewNotification.sent}
+				<div class="rounded-lg border border-amber-200 bg-amber-50 p-3.5 text-sm text-amber-900" role="alert">
+					Order updated, but the For Review notification email could not be sent:
+					{forReviewNotification.warning || 'Unknown email error.'}
+				</div>
+			{/if}
 		</div>
 	{:else if data.created}
-		<div class="rounded-lg border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-800" role="status">
-			{data.status === 'For Review'
-				? `${data.orderType} submitted for review.`
-				: `${data.orderType} created successfully.`}
+		<div class="space-y-2">
+			<div class="rounded-lg border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-800" role="status">
+				{data.status === 'For Review'
+					? `${data.orderType} submitted for review.`
+					: `${data.orderType} created successfully.`}
+				{#if data.reviewNotified}
+					Notification email sent to{' '}
+					<strong>{data.reviewNotifyRecipients.join(', ') || 'the review team'}</strong>.
+				{/if}
+			</div>
+			{#if data.reviewNotifyWarning}
+				<div class="rounded-lg border border-amber-200 bg-amber-50 p-3.5 text-sm text-amber-900" role="alert">
+					Order submitted for review, but the notification email could not be sent:
+					{data.reviewNotifyWarning}
+				</div>
+			{/if}
 		</div>
 	{/if}
 

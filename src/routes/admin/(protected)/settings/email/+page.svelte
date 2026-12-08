@@ -24,6 +24,12 @@
 			: data.saveToSentItems
 	);
 
+	const forReviewRecipientsTextValue = $derived(
+		form?.action === 'saveSettings' && 'values' in form && form.values
+			? form.values.forReviewRecipientsText
+			: data.forReviewRecipients.join('\n')
+	);
+
 	const testRecipientValue = $derived(
 		form?.action === 'testEmail' && 'testRecipient' in form && typeof form.testRecipient === 'string'
 			? form.testRecipient
@@ -154,6 +160,25 @@
 					Applied when <code class="rounded bg-slate-100 px-1 py-0.5">replyTo</code> is not
 					specified per call. Pass <code class="rounded bg-slate-100 px-1 py-0.5">replyTo: null</code>
 					to omit it.
+				</p>
+			</div>
+
+			<div>
+				<label for="for_review_recipients" class="block text-sm font-medium text-slate-700">
+					For Review Notification Recipients
+				</label>
+				<textarea
+					id="for_review_recipients"
+					name="for_review_recipients"
+					rows="3"
+					value={forReviewRecipientsTextValue}
+					placeholder="marketing@rapidcleanillawarra.com.au&#10;orders@rapidcleanillawarra.com.au"
+					class="mt-1.5 block w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-xs text-slate-900 shadow-2xs placeholder:text-slate-400 focus:border-slate-500 focus:ring-2 focus:ring-slate-900/10 focus:outline-none sm:text-sm"
+				></textarea>
+				<p class="mt-1 text-xs text-slate-500">
+					One email per line (or comma-separated). Notified when a new order is submitted or an
+					order status changes to <span class="font-medium text-slate-700">For Review</span>. Leave
+					blank to disable automatic For Review notifications.
 				</p>
 			</div>
 

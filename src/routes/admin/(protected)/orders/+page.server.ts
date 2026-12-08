@@ -1,11 +1,50 @@
 import { fail } from '@sveltejs/kit';
+import type { SupabaseClient } from '@supabase/supabase-js';
+import type { Database } from '#lib/database.types.ts';
 import { isOrderLockedForRole, normalizeShippingOption } from '#lib/orders/constants.ts';
 import { requireAdmin } from '#lib/server/auth.ts';
-import { sanitizeSearchQuery } from '#lib/server/customers.ts';
+import { loadAccountManagers, sanitizeSearchQuery } from '#lib/server/customers.ts';
 import { loadAllShippingOptionNames } from '#lib/server/shipping.ts';
+import { getSupabaseAdminClient } from '#lib/server/supabase-admin.ts';
 import type { Actions, PageServerLoad } from './$types';
 
 const PAGE_SIZE = 25;
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export interface OrderCreatorOption {
+	id: string;
+	label: string;
+}
+
+const ORDER_LIST_SELECT = `
+	id,
+	order_number,
+	parent_order_id,
+	maropost_order_id,
+	order_type,
+	status,
+	customer_id,
+	billing_company,
+	billing_first_name,
+	billing_last_name,
+	billing_email,
+	shipping_company,
+	shipping_first_name,
+	shipping_last_name,
+	purchase_order_number,
+	shipping_option,
+	shipping_cost,
+	grand_total,
+	amount_owed,
+	created_at,
+	created_by
+` as const;
+
+export interface OrderCreatorInfo {
+	id: string;
+	name: string | null;
+	email: string;
+}
 
 export interface OrderListRow {
 	id: number;
@@ -28,91 +67,15 @@ export interface OrderListRow {
 	grand_total: number;
 	amount_owed: number;
 	created_at: string;
+	created_by: string | null;
+	creator: OrderCreatorInfo | null;
+	backorders: OrderListRow[];
 }
 
-export const load: PageServerLoad = async ({ locals, url }) => {
-	await requireAdmin(locals, url);
-	const supabase = locals.supabase!;
+type RawOrderListRow = Omit<OrderListRow, 'backorders' | 'creator'>;
 
-	const q = url.searchParams.get('q')?.trim() ?? '';
-	const status = url.searchParams.get('status')?.trim() ?? '';
-	const shipping = url.searchParams.get('shipping')?.trim() ?? '';
-	const deleted = url.searchParams.get('deleted') === '1';
-
-	const rawPage = Number.parseInt(url.searchParams.get('page') ?? '1', 10);
-	const page = Number.isFinite(rawPage) && rawPage > 0 ? rawPage : 1;
-	const from = (page - 1) * PAGE_SIZE;
-	const to = from + PAGE_SIZE - 1;
-
-	let query = supabase
-		.from('orders')
-		.select(
-			`
-			id,
-			order_number,
-			parent_order_id,
-			maropost_order_id,
-			order_type,
-			status,
-			customer_id,
-			billing_company,
-			billing_first_name,
-			billing_last_name,
-			billing_email,
-			shipping_company,
-			shipping_first_name,
-			shipping_last_name,
-			purchase_order_number,
-			shipping_option,
-			shipping_cost,
-			grand_total,
-			amount_owed,
-			created_at
-		`,
-			{ count: 'exact' }
-		)
-		.order('created_at', { ascending: false })
-		.range(from, to);
-
-	const sanitizedQuery = sanitizeSearchQuery(q);
-	if (sanitizedQuery) {
-		const pattern = `%${sanitizedQuery}%`;
-		query = query.or(
-			`order_number.ilike.${pattern},maropost_order_id.ilike.${pattern},billing_company.ilike.${pattern},billing_first_name.ilike.${pattern},billing_last_name.ilike.${pattern},billing_email.ilike.${pattern},shipping_company.ilike.${pattern},purchase_order_number.ilike.${pattern}`
-		);
-	}
-
-	if (status) {
-		query = query.eq('status', status);
-	}
-
-	if (shipping) {
-		if (shipping.toLowerCase() === 'special shipping') {
-			query = query.or('shipping_option.ilike.Special Shipping,shipping_option.ilike.Special Shipping |%');
-		} else {
-			query = query.eq('shipping_option', shipping);
-		}
-	}
-
-	const [{ data, count, error }, shippingOptions] = await Promise.all([
-		query,
-		loadAllShippingOptionNames(supabase)
-	]);
-
-	if (error) {
-		return {
-			orders: [] as OrderListRow[],
-			shippingOptions,
-			totalCount: 0,
-			page,
-			pageSize: PAGE_SIZE,
-			filters: { q, status, shipping },
-			deleted,
-			loadError: error.message
-		};
-	}
-
-	const orders: OrderListRow[] = (data ?? []).map((row) => ({
+function mapOrderRow(row: RawOrderListRow): OrderListRow {
+	return {
 		id: row.id,
 		order_number: row.order_number,
 		parent_order_id: row.parent_order_id,
@@ -132,16 +95,294 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 		shipping_cost: Number(row.shipping_cost ?? 0),
 		grand_total: Number(row.grand_total ?? 0),
 		amount_owed: Number(row.amount_owed ?? 0),
-		created_at: row.created_at
+		created_at: row.created_at,
+		created_by: row.created_by,
+		creator: null,
+		backorders: []
+	};
+}
+
+function sortBackorders(rows: OrderListRow[]): OrderListRow[] {
+	return [...rows].sort((a, b) => {
+		const timeDiff = Date.parse(a.created_at) - Date.parse(b.created_at);
+		if (Number.isFinite(timeDiff) && timeDiff !== 0) return timeDiff;
+		return a.id - b.id;
+	});
+}
+
+async function attachOrderCreators(
+	supabase: SupabaseClient<Database>,
+	orders: OrderListRow[]
+): Promise<void> {
+	const creatorIdSet = new Set<string>();
+	for (const order of orders) {
+		const id = order.created_by?.trim();
+		if (id) creatorIdSet.add(id);
+		for (const backorder of order.backorders) {
+			const boId = backorder.created_by?.trim();
+			if (boId) creatorIdSet.add(boId);
+		}
+	}
+
+	const creatorIds = Array.from(creatorIdSet);
+	if (creatorIds.length === 0) return;
+
+	const lookupClient = getSupabaseAdminClient() ?? supabase;
+	const { data: profiles, error } = await lookupClient
+		.from('profiles')
+		.select('id, full_name, email')
+		.in('id', creatorIds);
+
+	if (error || !profiles) return;
+
+	const creatorMap = new Map<string, OrderCreatorInfo>();
+	for (const profile of profiles) {
+		const name = profile.full_name?.trim() || null;
+		const email = (profile.email ?? '').trim();
+		if (!name && !email) continue;
+		creatorMap.set(profile.id, {
+			id: profile.id,
+			name,
+			email
+		});
+	}
+
+	for (const order of orders) {
+		const id = order.created_by?.trim();
+		order.creator = id ? (creatorMap.get(id) ?? null) : null;
+		for (const backorder of order.backorders) {
+			const boId = backorder.created_by?.trim();
+			backorder.creator = boId ? (creatorMap.get(boId) ?? null) : null;
+		}
+	}
+}
+
+export const load: PageServerLoad = async ({ locals, url }) => {
+	const { user, role } = await requireAdmin(locals, url);
+	const supabase = locals.supabase!;
+
+	const q = url.searchParams.get('q')?.trim() ?? '';
+	const status = url.searchParams.get('status')?.trim() ?? '';
+	const shipping = url.searchParams.get('shipping')?.trim() ?? '';
+	const deleted = url.searchParams.get('deleted') === '1';
+
+	const defaultCreator = role === 'sales' ? user.id : 'all';
+	const rawCreator = url.searchParams.get('creator')?.trim() ?? '';
+	const creator = rawCreator === 'all' || UUID_RE.test(rawCreator) ? rawCreator : defaultCreator;
+	const creatorUserIdFilter = creator === 'all' ? null : creator;
+
+	const rawPage = Number.parseInt(url.searchParams.get('page') ?? '1', 10);
+	const page = Number.isFinite(rawPage) && rawPage > 0 ? rawPage : 1;
+	const from = (page - 1) * PAGE_SIZE;
+	const to = from + PAGE_SIZE - 1;
+
+	const sanitizedQuery = sanitizeSearchQuery(q);
+	const shouldGroupFromRoots = !sanitizedQuery && !status && !shipping;
+
+	let query = supabase
+		.from('orders')
+		.select(ORDER_LIST_SELECT, { count: 'exact' })
+		.order('created_at', { ascending: false })
+		.range(from, to);
+
+	if (shouldGroupFromRoots) {
+		query = query.is('parent_order_id', null);
+	}
+
+	if (creatorUserIdFilter) {
+		query = query.eq('created_by', creatorUserIdFilter);
+	}
+
+	if (sanitizedQuery) {
+		const pattern = `%${sanitizedQuery}%`;
+		query = query.or(
+			`order_number.ilike.${pattern},maropost_order_id.ilike.${pattern},billing_company.ilike.${pattern},billing_first_name.ilike.${pattern},billing_last_name.ilike.${pattern},billing_email.ilike.${pattern},shipping_company.ilike.${pattern},purchase_order_number.ilike.${pattern}`
+		);
+	}
+
+	if (status) {
+		query = query.eq('status', status);
+	}
+
+	if (shipping) {
+		if (shipping.toLowerCase() === 'special shipping') {
+			query = query.or('shipping_option.ilike.Special Shipping,shipping_option.ilike.Special Shipping |%');
+		} else {
+			query = query.eq('shipping_option', shipping);
+		}
+	}
+
+	const [{ data, count, error }, shippingOptions, accountManagers] = await Promise.all([
+		query,
+		loadAllShippingOptionNames(supabase),
+		loadAccountManagers(supabase)
+	]);
+
+	const creatorOptions: OrderCreatorOption[] = accountManagers.map((manager) => ({
+		id: manager.id,
+		label: manager.full_name?.trim() || manager.email
 	}));
+	if (!creatorOptions.some((opt) => opt.id === user.id)) {
+		creatorOptions.unshift({
+			id: user.id,
+			label: user.email?.trim() || 'Me'
+		});
+	}
+
+	const filters = { q, status, shipping, creator };
+
+	if (error) {
+		return {
+			orders: [] as OrderListRow[],
+			shippingOptions,
+			creatorOptions,
+			totalCount: 0,
+			page,
+			pageSize: PAGE_SIZE,
+			filters,
+			deleted,
+			loadError: error.message
+		};
+	}
+
+	if (shouldGroupFromRoots) {
+		const rootOrders = (data ?? []).map(mapOrderRow);
+		if (rootOrders.length > 0) {
+			const { data: childData, error: childError } = await supabase
+				.from('orders')
+				.select(ORDER_LIST_SELECT)
+				.in(
+					'parent_order_id',
+					rootOrders.map((order) => order.id)
+				)
+				.order('created_at', { ascending: true })
+				.order('id', { ascending: true });
+
+			if (childError) {
+				await attachOrderCreators(supabase, rootOrders);
+				return {
+					orders: rootOrders,
+					shippingOptions,
+					creatorOptions,
+					totalCount: count ?? rootOrders.length,
+					page,
+					pageSize: PAGE_SIZE,
+					filters,
+					deleted,
+					loadError: childError.message
+				};
+			}
+
+			const childrenByParent = new Map<number, OrderListRow[]>();
+			for (const row of childData ?? []) {
+				if (row.parent_order_id === null) continue;
+				const mapped = mapOrderRow(row);
+				const list = childrenByParent.get(row.parent_order_id);
+				if (list) {
+					list.push(mapped);
+				} else {
+					childrenByParent.set(row.parent_order_id, [mapped]);
+				}
+			}
+
+			for (const order of rootOrders) {
+				order.backorders = sortBackorders(childrenByParent.get(order.id) ?? []);
+			}
+		}
+
+		await attachOrderCreators(supabase, rootOrders);
+
+		return {
+			orders: rootOrders,
+			shippingOptions,
+			creatorOptions,
+			totalCount: count ?? rootOrders.length,
+			page,
+			pageSize: PAGE_SIZE,
+			filters,
+			deleted,
+			loadError: null
+		};
+	}
+
+	const matchedOrders = (data ?? []).map(mapOrderRow);
+	const matchedById = new Map(matchedOrders.map((order) => [order.id, order]));
+	const topLevelOrders: OrderListRow[] = [];
+
+	for (const order of matchedOrders) {
+		if (order.parent_order_id !== null && matchedById.has(order.parent_order_id)) {
+			matchedById.get(order.parent_order_id)!.backorders.push(order);
+		} else {
+			topLevelOrders.push(order);
+		}
+	}
+
+	if (!status) {
+		const rootIds = topLevelOrders
+			.filter((order) => order.parent_order_id === null)
+			.map((order) => order.id);
+
+		if (rootIds.length > 0) {
+			let childQuery = supabase
+				.from('orders')
+				.select(ORDER_LIST_SELECT)
+				.in('parent_order_id', rootIds)
+				.order('created_at', { ascending: true })
+				.order('id', { ascending: true });
+
+			if (shipping) {
+				if (shipping.toLowerCase() === 'special shipping') {
+					childQuery = childQuery.or(
+						'shipping_option.ilike.Special Shipping,shipping_option.ilike.Special Shipping |%'
+					);
+				} else {
+					childQuery = childQuery.eq('shipping_option', shipping);
+				}
+			}
+
+			const { data: childData, error: childError } = await childQuery;
+			if (childError) {
+				await attachOrderCreators(supabase, topLevelOrders);
+				return {
+					orders: topLevelOrders,
+					shippingOptions,
+					creatorOptions,
+					totalCount: count ?? matchedOrders.length,
+					page,
+					pageSize: PAGE_SIZE,
+					filters,
+					deleted,
+					loadError: childError.message
+				};
+			}
+
+			for (const row of childData ?? []) {
+				if (row.parent_order_id === null) continue;
+				const parent = matchedById.get(row.parent_order_id);
+				if (!parent) continue;
+				if (!parent.backorders.some((existing) => existing.id === row.id)) {
+					parent.backorders.push(mapOrderRow(row));
+				}
+			}
+		}
+	}
+
+	for (const order of topLevelOrders) {
+		if (order.backorders.length > 0) {
+			order.backorders = sortBackorders(order.backorders);
+		}
+	}
+
+	await attachOrderCreators(supabase, topLevelOrders);
 
 	return {
-		orders,
+		orders: topLevelOrders,
 		shippingOptions,
-		totalCount: count ?? orders.length,
+		creatorOptions,
+		totalCount: count ?? matchedOrders.length,
 		page,
 		pageSize: PAGE_SIZE,
-		filters: { q, status, shipping },
+		filters,
 		deleted,
 		loadError: null
 	};

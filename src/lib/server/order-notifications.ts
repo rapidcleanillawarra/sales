@@ -1,8 +1,18 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { Database } from '#lib/database.types.ts';
 import type { OrderType } from '#lib/orders/constants.ts';
+import {
+	buildOrderForReviewEmail,
+	type ForReviewEmailLineItem
+} from '#lib/orders/for-review-email.ts';
 import { buildQuoteReadyEmail } from '#lib/orders/quote-ready-email.ts';
-import { getEmailConfig, isValidEmailAddress, sendEmail } from '#lib/server/email.ts';
+import {
+	getEmailConfig,
+	getStoredEmailSettings,
+	isValidEmailAddress,
+	sendEmail
+} from '#lib/server/email.ts';
+import { lookupActiveProductsBySkus } from '#lib/server/products.ts';
 import { getSupabaseAdminClient } from '#lib/server/supabase-admin.ts';
 
 export interface OrderCreatorSummary {
@@ -15,6 +25,13 @@ export interface QuoteReadyNotificationResult {
 	sent: boolean;
 	recipientEmail: string | null;
 	recipientName: string | null;
+	warning: string | null;
+}
+
+export interface OrderForReviewNotificationResult {
+	attempted: boolean;
+	sent: boolean;
+	recipients: string[];
 	warning: string | null;
 }
 
@@ -137,6 +154,160 @@ export async function notifyOrderCreatorQuoteReady(params: {
 				err instanceof Error
 					? err.message
 					: 'Failed to send Quote Ready email notification.'
+		};
+	}
+}
+
+export async function notifyOrderForReview(params: {
+	supabase: SupabaseClient<Database>;
+	orderId: number;
+	orderNumber: string;
+	maropostOrderId?: string | null;
+	orderType: OrderType;
+	trigger: 'created' | 'status_changed';
+	previousStatus?: string | null;
+	customerDisplayName: string;
+	actorUserId: string | null;
+	actorEmail: string | null;
+	salesChannel?: string | null;
+	purchaseOrderNumber?: string | null;
+	dateRequired?: string | null;
+	shippingOption?: string | null;
+	shippingCost?: number;
+	lines: readonly {
+		sku: string;
+		name: string;
+		qty: number;
+		unit_price: number;
+		line_total: number;
+		tax_free: boolean;
+		line_note: string | null;
+	}[];
+	grandTotal: number;
+	taxInclusive: boolean;
+	customerInstructions?: string | null;
+	internalNotes?: string | null;
+	origin: string;
+}): Promise<OrderForReviewNotificationResult> {
+	let recipients: string[] = [];
+
+	try {
+		const [emailConfig, storedSettings] = await Promise.all([
+			getEmailConfig(params.supabase),
+			getStoredEmailSettings(params.supabase)
+		]);
+
+		recipients = storedSettings.forReviewRecipients;
+
+		if (recipients.length === 0) {
+			return {
+				attempted: false,
+				sent: false,
+				recipients: [],
+				warning: 'No For Review notification recipients are configured (check Settings → Email).'
+			};
+		}
+
+		if (!emailConfig.isConfigured) {
+			return {
+				attempted: false,
+				sent: false,
+				recipients,
+				warning: 'Email notifications are not configured (check Settings → Email).'
+			};
+		}
+
+		const [actorSummary, activeCatalogProducts] = await Promise.all([
+			loadOrderCreatorSummary(params.supabase, params.actorUserId),
+			lookupActiveProductsBySkus(
+				params.supabase,
+				params.lines.map((line) => line.sku)
+			)
+		]);
+
+		const activeSkuSet = new Set(
+			activeCatalogProducts.map((product) => product.sku.trim().toLowerCase()).filter(Boolean)
+		);
+
+		const emailLines: ForReviewEmailLineItem[] = params.lines.map((line) => {
+			const trimmedSku = line.sku.trim();
+			const trimmedName = line.name.trim();
+			return {
+				sku: trimmedSku,
+				name: trimmedName,
+				qty: line.qty,
+				unitPrice: line.unit_price,
+				lineTotal: line.line_total,
+				taxFree: line.tax_free,
+				isRequested: Boolean(
+					(trimmedSku || trimmedName) && !activeSkuSet.has(trimmedSku.toLowerCase())
+				),
+				lineNote: line.line_note
+			};
+		});
+
+		const submitterName = actorSummary?.name ?? null;
+		const submitterEmail = actorSummary?.email ?? (params.actorEmail?.trim() || null);
+		const orderUrl = new URL(`/admin/orders/${params.orderId}`, params.origin).toString();
+
+		const emailContent = buildOrderForReviewEmail({
+			orderId: params.orderId,
+			orderNumber: params.orderNumber,
+			maropostOrderId: params.maropostOrderId ?? null,
+			orderType: params.orderType,
+			trigger: params.trigger,
+			previousStatus: params.previousStatus ?? null,
+			customerDisplayName: params.customerDisplayName,
+			salesChannel: params.salesChannel ?? null,
+			purchaseOrderNumber: params.purchaseOrderNumber ?? null,
+			dateRequired: params.dateRequired ?? null,
+			shippingOption: params.shippingOption ?? null,
+			shippingCost: params.shippingCost,
+			submitterName,
+			submitterEmail,
+			lines: emailLines,
+			grandTotal: params.grandTotal,
+			taxInclusive: params.taxInclusive,
+			customerInstructions: params.customerInstructions ?? null,
+			internalNotes: params.internalNotes ?? null,
+			orderUrl
+		});
+
+		const replyTo =
+			submitterEmail && isValidEmailAddress(submitterEmail)
+				? submitterName
+					? { address: submitterEmail, name: submitterName }
+					: submitterEmail
+				: undefined;
+
+		await sendEmail(
+			{
+				to: recipients,
+				...(replyTo ? { replyTo } : {}),
+				subject: emailContent.subject,
+				html: emailContent.html,
+				text: emailContent.text
+			},
+			{
+				supabase: params.supabase
+			}
+		);
+
+		return {
+			attempted: true,
+			sent: true,
+			recipients,
+			warning: null
+		};
+	} catch (err) {
+		return {
+			attempted: true,
+			sent: false,
+			recipients,
+			warning:
+				err instanceof Error
+					? err.message
+					: 'Failed to send For Review email notification.'
 		};
 	}
 }

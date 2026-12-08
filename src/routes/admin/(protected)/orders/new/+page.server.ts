@@ -1,11 +1,14 @@
 import { fail, redirect } from '@sveltejs/kit';
+import { calculateOrderTotals } from '#lib/orders/calculations.ts';
 import {
 	applyCustomerToOrderFormValues,
+	buildOrderCustomerDisplayName,
 	createEmptyOrderFormValues
 } from '#lib/orders/constants.ts';
 import { parseAndValidateOrderForm } from '#lib/orders/validation.ts';
 import { requireAdmin } from '#lib/server/auth.ts';
 import { checkInlineCustomerUsernameConflict } from '#lib/server/customer-maropost.ts';
+import { notifyOrderForReview } from '#lib/server/order-notifications.ts';
 import {
 	cleanupUploadedOrderLineImages,
 	extractAndValidateLineImageUploads,
@@ -166,6 +169,47 @@ export const actions: Actions = {
 			});
 		}
 
-		redirect(303, `/admin/orders/${result.orderId}?created=1`);
+		const grandTotal =
+			result.grandTotal ??
+			calculateOrderTotals(validated.data.lines, {
+				taxInclusive: validated.data.tax_inclusive,
+				taxRate: validated.data.tax_rate,
+				shippingCost: resolvedRate.cost,
+				shippingDiscountAmount: 0,
+				taxFreeShipping: resolvedRate.taxFree,
+				surchargePercent: validated.data.surcharge_percent,
+				amountPaid: 0
+			}).grandTotal;
+
+		const reviewNotification = await notifyOrderForReview({
+			supabase,
+			orderId: result.orderId,
+			orderNumber: result.orderNumber ?? `#${result.orderId}`,
+			orderType: validated.data.order_type,
+			trigger: 'created',
+			customerDisplayName: buildOrderCustomerDisplayName(validated.data),
+			actorUserId: user.id,
+			actorEmail: user.email ?? null,
+			salesChannel: validated.data.sales_channel,
+			purchaseOrderNumber: validated.data.purchase_order_number,
+			dateRequired: validated.data.date_required,
+			shippingOption: matchedOption.name,
+			shippingCost: resolvedRate.cost,
+			lines: validated.data.lines,
+			grandTotal,
+			taxInclusive: validated.data.tax_inclusive,
+			customerInstructions: validated.data.customer_instructions,
+			internalNotes: validated.data.internal_notes,
+			origin: url.origin
+		});
+
+		const redirectParams = new URLSearchParams({ created: '1' });
+		if (reviewNotification.sent) {
+			redirectParams.set('reviewNotified', '1');
+		} else if (reviewNotification.warning) {
+			redirectParams.set('reviewNotifyWarning', reviewNotification.warning.slice(0, 300));
+		}
+
+		redirect(303, `/admin/orders/${result.orderId}?${redirectParams.toString()}`);
 	}
 };

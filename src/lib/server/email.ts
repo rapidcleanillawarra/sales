@@ -6,6 +6,11 @@ import {
 } from '$app/env/private';
 import type { Database } from '#lib/database.types.ts';
 import {
+	DEFAULT_FOR_REVIEW_RECIPIENTS,
+	MAX_FOR_REVIEW_RECIPIENTS,
+	parseRecipientEmails
+} from '#lib/orders/for-review-email.ts';
+import {
 	acquireGraphAccessToken,
 	clearGraphTokenCache,
 	EmailSendError,
@@ -24,6 +29,7 @@ import { getSupabaseAdminClient } from './supabase-admin.ts';
 
 export {
 	clearGraphTokenCache,
+	DEFAULT_FOR_REVIEW_RECIPIENTS,
 	EmailSendError,
 	isValidEmailAddress,
 	type EmailAttachment,
@@ -47,6 +53,7 @@ export interface StoredEmailSettings {
 	senderEmail: string;
 	defaultReplyTo: string;
 	saveToSentItems: boolean;
+	forReviewRecipients: string[];
 	updatedAt: string | null;
 }
 
@@ -98,13 +105,14 @@ export async function getStoredEmailSettings(
 			senderEmail: '',
 			defaultReplyTo: '',
 			saveToSentItems: true,
+			forReviewRecipients: [...DEFAULT_FOR_REVIEW_RECIPIENTS],
 			updatedAt: null
 		};
 	}
 
 	const { data, error } = await client
 		.from('email_settings')
-		.select('sender_email, default_reply_to, save_to_sent_items, updated_at')
+		.select('sender_email, default_reply_to, save_to_sent_items, for_review_recipients, updated_at')
 		.eq('id', true)
 		.maybeSingle();
 
@@ -114,10 +122,15 @@ export async function getStoredEmailSettings(
 		});
 	}
 
+	const forReviewRecipients = data
+		? parseRecipientEmails(data.for_review_recipients).recipients
+		: [...DEFAULT_FOR_REVIEW_RECIPIENTS];
+
 	return {
 		senderEmail: (data?.sender_email ?? '').trim(),
 		defaultReplyTo: (data?.default_reply_to ?? '').trim(),
 		saveToSentItems: data?.save_to_sent_items ?? true,
+		forReviewRecipients,
 		updatedAt: data?.updated_at ?? null
 	};
 }
@@ -128,6 +141,7 @@ export async function saveStoredEmailSettings(
 		senderEmail: string;
 		defaultReplyTo?: string;
 		saveToSentItems?: boolean;
+		forReviewRecipients?: string[];
 		updatedBy?: string | null;
 	}
 ): Promise<StoredEmailSettings> {
@@ -147,6 +161,24 @@ export async function saveStoredEmailSettings(
 		});
 	}
 
+	let normalizedForReviewRecipients: string[] | undefined;
+	if (input.forReviewRecipients !== undefined) {
+		const parsed = parseRecipientEmails(input.forReviewRecipients);
+		if (parsed.invalid.length > 0) {
+			throw new EmailSendError(
+				`Invalid For Review notification recipient email${parsed.invalid.length === 1 ? '' : 's'}: ${parsed.invalid.join(', ')}.`,
+				{ stage: 'validation' }
+			);
+		}
+		if (parsed.recipients.length > MAX_FOR_REVIEW_RECIPIENTS) {
+			throw new EmailSendError(
+				`You can configure at most ${MAX_FOR_REVIEW_RECIPIENTS} For Review notification recipients.`,
+				{ stage: 'validation' }
+			);
+		}
+		normalizedForReviewRecipients = parsed.recipients;
+	}
+
 	const { data, error } = await supabase
 		.from('email_settings')
 		.upsert(
@@ -155,11 +187,14 @@ export async function saveStoredEmailSettings(
 				sender_email: senderEmail,
 				default_reply_to: defaultReplyTo,
 				save_to_sent_items: saveToSentItems,
+				...(normalizedForReviewRecipients !== undefined
+					? { for_review_recipients: normalizedForReviewRecipients }
+					: {}),
 				updated_by: input.updatedBy ?? null
 			},
 			{ onConflict: 'id' }
 		)
-		.select('sender_email, default_reply_to, save_to_sent_items, updated_at')
+		.select('sender_email, default_reply_to, save_to_sent_items, for_review_recipients, updated_at')
 		.single();
 
 	if (error) {
@@ -172,6 +207,7 @@ export async function saveStoredEmailSettings(
 		senderEmail: (data.sender_email ?? '').trim(),
 		defaultReplyTo: (data.default_reply_to ?? '').trim(),
 		saveToSentItems: data.save_to_sent_items ?? true,
+		forReviewRecipients: parseRecipientEmails(data.for_review_recipients).recipients,
 		updatedAt: data.updated_at ?? null
 	};
 }

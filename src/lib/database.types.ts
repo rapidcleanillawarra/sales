@@ -208,6 +208,7 @@ export type Database = {
         Row: {
           created_at: string
           default_reply_to: string
+          for_review_recipients: string[]
           id: boolean
           save_to_sent_items: boolean
           sender_email: string
@@ -218,6 +219,7 @@ export type Database = {
         Insert: {
           created_at?: string
           default_reply_to?: string
+          for_review_recipients?: string[]
           id?: boolean
           save_to_sent_items?: boolean
           sender_email?: string
@@ -227,6 +229,7 @@ export type Database = {
         Update: {
           created_at?: string
           default_reply_to?: string
+          for_review_recipients?: string[]
           id?: boolean
           save_to_sent_items?: boolean
           sender_email?: string

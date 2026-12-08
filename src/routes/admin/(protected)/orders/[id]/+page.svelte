@@ -249,18 +249,23 @@
 			form.maropostResult &&
 			typeof form.maropostResult === 'object'
 			? (form.maropostResult as {
-					action: 'created' | 'split_and_created' | 'held_backorder';
+					action:
+						| 'created'
+						| 'split_and_created'
+						| 'held_backorder'
+						| 'updated_in_place'
+						| 'replaced_quote'
+						| 'replaced_and_split'
+						| 'cancelled_to_backorder';
 					maropostOrderId: string | null;
+					previousMaropostOrderId?: string | null;
 					childBackorder: { id: number; orderNumber: string } | null;
 					warnings: string[];
 				})
 			: null
 	);
 	const displayedMaropostError = $derived(
-		formMaropostError ??
-			(!updateSucceeded && !maropostActionResult && !data.maropostOrderId
-				? data.maropostSyncError
-				: null)
+		formMaropostError ?? (!updateSucceeded && !maropostActionResult ? data.maropostSyncError : null)
 	);
 
 	$effect(() => {
@@ -512,7 +517,9 @@
 					!
 				</span>
 				<div class="min-w-0 flex-1 space-y-1">
-					<p class="font-semibold text-red-950">Maropost Order Creation Failed</p>
+					<p class="font-semibold text-red-950">
+						{data.maropostOrderId ? 'Maropost Quote Sync Failed' : 'Maropost Order Creation Failed'}
+					</p>
 					<p class="whitespace-pre-wrap break-words text-red-800">{displayedMaropostError}</p>
 					<p class="text-xs text-red-700">
 						{#if maropostOrderSaved}
@@ -529,6 +536,46 @@
 	{#if reviewJustStarted}
 		<div class="rounded-lg border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-800" role="status">
 			Review started. This order is now <strong>Under Review</strong> and locked for sales users.
+		</div>
+	{:else if updateSucceeded && formMaropostResult?.action === 'cancelled_to_backorder'}
+		<div class="rounded-lg border border-orange-200 bg-orange-50 p-4 text-sm text-orange-900" role="status">
+			Cancelled Maropost Quote{' '}
+			<strong class="font-mono">{formMaropostResult.previousMaropostOrderId}</strong> and moved this order to{' '}
+			<strong>Backorder</strong> locally (0 stock available).
+			{#if formMaropostResult.warnings.length > 0}
+				<p class="mt-1 text-xs text-amber-800">
+					Maropost warnings: {formMaropostResult.warnings.join('; ')}
+				</p>
+			{/if}
+		</div>
+	{:else if updateSucceeded && formMaropostResult?.action === 'updated_in_place'}
+		<div class="rounded-lg border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-800" role="status">
+			Updated Quote <strong class="font-mono">{formMaropostResult.maropostOrderId}</strong> in Maropost.
+			{#if formMaropostResult.warnings.length > 0}
+				<p class="mt-1 text-xs text-amber-800">
+					Maropost warnings: {formMaropostResult.warnings.join('; ')}
+				</p>
+			{/if}
+		</div>
+	{:else if updateSucceeded && (formMaropostResult?.action === 'replaced_quote' || formMaropostResult?.action === 'replaced_and_split')}
+		<div class="rounded-lg border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-800" role="status">
+			Updated Quote in Maropost: created new Order ID{' '}
+			<strong class="font-mono">{formMaropostResult.maropostOrderId}</strong> and cancelled previous Quote{' '}
+			<strong class="font-mono">{formMaropostResult.previousMaropostOrderId}</strong>.
+			{#if formMaropostResult.childBackorder}
+				Remaining out-of-stock items were placed on linked backorder{' '}
+				<a
+					href={`/admin/orders/${formMaropostResult.childBackorder.id}`}
+					class="font-semibold underline hover:text-emerald-950"
+				>
+					{formMaropostResult.childBackorder.orderNumber}
+				</a>.
+			{/if}
+			{#if formMaropostResult.warnings.length > 0}
+				<p class="mt-1 text-xs text-amber-800">
+					Maropost warnings: {formMaropostResult.warnings.join('; ')}
+				</p>
+			{/if}
 		</div>
 	{:else if updateSucceeded && formMaropostResult?.action === 'held_backorder'}
 		<div class="rounded-lg border border-orange-200 bg-orange-50 p-4 text-sm text-orange-900" role="status">

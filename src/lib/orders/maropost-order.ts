@@ -344,6 +344,272 @@ export function shouldCreateMaropostOrderOnSave(params: {
 	return normalizedStatus === 'Quote Ready' || normalizedStatus === 'Quote';
 }
 
+export function shouldSyncExistingMaropostQuoteOnSave(params: {
+	existingStatus: string;
+	effectiveStatus: string;
+	existingMaropostOrderId: string | null | undefined;
+}): boolean {
+	if (
+		typeof params.existingMaropostOrderId !== 'string' ||
+		params.existingMaropostOrderId.trim().length === 0
+	) {
+		return false;
+	}
+	return (
+		params.existingStatus.trim() === 'Quote' || params.effectiveStatus.trim() === 'Quote'
+	);
+}
+
+const LOCAL_TO_MAROPOST_STATUS_MAP: Record<string, string> = {
+	Quote: 'Quote',
+	'Quote Ready': 'Quote',
+	Cancelled: 'Cancelled',
+	New: 'New',
+	Approved: 'New',
+	Pick: 'Pick',
+	Pack: 'Pack',
+	Dispatched: 'Dispatched',
+	Completed: 'Dispatched',
+	Pending: 'On Hold'
+};
+
+export function mapLocalStatusToMaropostOrderStatus(localStatus: string): string | null {
+	return LOCAL_TO_MAROPOST_STATUS_MAP[localStatus.trim()] ?? null;
+}
+
+export function parseMaropostOrderLineNumericId(
+	orderLineId: string | number | null | undefined
+): number | null {
+	if (typeof orderLineId === 'number') {
+		return Number.isInteger(orderLineId) && orderLineId >= 0 ? orderLineId : null;
+	}
+	if (typeof orderLineId !== 'string') return null;
+	const trimmed = orderLineId.trim();
+	if (!trimmed) return null;
+	if (/^\d+$/.test(trimmed)) {
+		return Number.parseInt(trimmed, 10);
+	}
+	const suffixMatch = /-(\d+)$/.exec(trimmed);
+	return suffixMatch ? Number.parseInt(suffixMatch[1], 10) : null;
+}
+
+export interface RemoteMaropostOrderLineLike {
+	OrderLineID?: string;
+	SKU?: string;
+	ProductName?: string;
+	Quantity?: string | number;
+	UnitPrice?: string | number;
+	CostPrice?: string | number;
+	PercentDiscount?: string | number;
+	ProductDiscount?: string | number;
+	ItemNotes?: string;
+}
+
+export interface RemoteMaropostOrderLike {
+	OrderStatus?: string;
+	ShippingOption?: string;
+	ShippingTotal?: string | number;
+	TaxInclusive?: string | boolean;
+	InternalOrderNotes?: string;
+	OrderLine?: RemoteMaropostOrderLineLike[];
+}
+
+export interface MatchedQuoteLineUpdate {
+	orderLineId: number | null;
+	sku: string;
+	itemDescription?: string;
+	itemNotes?: string;
+}
+
+export interface QuoteSyncClassification {
+	strategy: 'update_in_place' | 'replace_quote';
+	reasons: string[];
+	matchedLineUpdates: MatchedQuoteLineUpdate[];
+}
+
+function parseMaropostBool(value: unknown): boolean {
+	if (typeof value === 'boolean') return value;
+	if (typeof value === 'string') return value.trim().toLowerCase() === 'true';
+	return Boolean(value);
+}
+
+/**
+ * Classifies whether a synced Quote edit can run via in-place `UpdateOrder`
+ * or requires replacing the Maropost Quote (`AddOrder` + cancel old Quote).
+ */
+export function classifyMaropostQuoteSyncStrategy(params: {
+	localLines: readonly SplitSourceOrderLine[];
+	localShippingOption: string | null;
+	localShippingCost: number;
+	localTaxInclusive: boolean;
+	localTaxFreeShipping: boolean;
+	targetLocalStatus: string;
+	remoteOrder: RemoteMaropostOrderLike;
+	lastAddOrderPayload?: Record<string, unknown> | null;
+}): QuoteSyncClassification {
+	if (params.targetLocalStatus.trim() === 'Cancelled') {
+		return {
+			strategy: 'update_in_place',
+			reasons: ['Order cancelled'],
+			matchedLineUpdates: []
+		};
+	}
+
+	const reasons: string[] = [];
+	const payload = params.lastAddOrderPayload ?? null;
+
+	const remoteShippingOption = (params.remoteOrder.ShippingOption ?? '').trim().toLowerCase();
+	const localShippingOption = (params.localShippingOption ?? '').trim().toLowerCase();
+	if (localShippingOption !== remoteShippingOption) {
+		reasons.push('Shipping option changed');
+	}
+
+	const remoteShippingCost = roundTo(Number(params.remoteOrder.ShippingTotal ?? 0) || 0, 2);
+	const localShippingCost = roundTo(Math.max(0, Number(params.localShippingCost) || 0), 2);
+	if (localShippingCost !== remoteShippingCost) {
+		reasons.push('Shipping cost changed');
+	}
+
+	const remoteTaxInclusive = parseMaropostBool(params.remoteOrder.TaxInclusive);
+	if (Boolean(params.localTaxInclusive) !== remoteTaxInclusive) {
+		reasons.push('Tax inclusive setting changed');
+	}
+
+	if (payload && typeof payload.TaxFreeShipping === 'boolean') {
+		if (Boolean(params.localTaxFreeShipping) !== payload.TaxFreeShipping) {
+			reasons.push('Tax-free shipping setting changed');
+		}
+	}
+
+	const activeLocalLines = params.localLines.filter((line) => line.qty > 0);
+	const remoteLines = params.remoteOrder.OrderLine ?? [];
+	const snapshotLines = Array.isArray(payload?.OrderLine)
+		? (payload.OrderLine as Array<Record<string, unknown>>)
+		: [];
+
+	if (activeLocalLines.length !== remoteLines.length) {
+		reasons.push('Order line count changed');
+		return {
+			strategy: 'replace_quote',
+			reasons,
+			matchedLineUpdates: []
+		};
+	}
+
+	const usedRemoteIndices = new Set<number>();
+	const usedSnapshotIndices = new Set<number>();
+	const matchedLineUpdates: MatchedQuoteLineUpdate[] = [];
+
+	for (const localLine of activeLocalLines) {
+		const localSku = localLine.sku.trim().toLowerCase();
+		const localQty = Math.max(0, Math.trunc(localLine.qty));
+		const localUnitPrice = roundTo(localLine.unit_price, 2);
+		const localBuyPrice = roundTo(Math.max(0, localLine.buy_price), 2);
+		const localDiscountType = localLine.discount_type === 'amount' ? 'amount' : 'percent';
+		const localDiscountVal = roundTo(
+			Math.max(
+				0,
+				localDiscountType === 'percent' ? localLine.discount_percent : localLine.discount_amount
+			),
+			2
+		);
+
+		let matchedRemoteIdx = -1;
+		for (let i = 0; i < remoteLines.length; i++) {
+			if (usedRemoteIndices.has(i)) continue;
+			const r = remoteLines[i];
+			const rSku = (r.SKU ?? '').trim().toLowerCase();
+			const rQty = Math.trunc(Number(r.Quantity ?? 0) || 0);
+			const rUnitPrice = roundTo(Number(r.UnitPrice ?? 0) || 0, 2);
+			if (rSku !== localSku || rQty !== localQty || rUnitPrice !== localUnitPrice) {
+				continue;
+			}
+
+			const rPercentDiscount = roundTo(Number(r.PercentDiscount ?? 0) || 0, 2);
+			const rProductDiscount = roundTo(Number(r.ProductDiscount ?? 0) || 0, 2);
+			if (localDiscountType === 'percent') {
+				if (rPercentDiscount !== localDiscountVal) continue;
+				if (localDiscountVal === 0 && rProductDiscount !== 0) continue;
+			} else {
+				if (rProductDiscount !== localDiscountVal) continue;
+				if (localDiscountVal === 0 && rPercentDiscount !== 0) continue;
+			}
+
+			const rCostPrice = roundTo(Number(r.CostPrice ?? 0) || 0, 2);
+			if (localBuyPrice > 0 && rCostPrice !== localBuyPrice) {
+				continue;
+			}
+
+			matchedRemoteIdx = i;
+			break;
+		}
+
+		if (matchedRemoteIdx === -1) {
+			reasons.push(`Line ${localLine.sku.trim()} added, removed, or financially modified`);
+			continue;
+		}
+		usedRemoteIndices.add(matchedRemoteIdx);
+		const remoteLine = remoteLines[matchedRemoteIdx];
+
+		if (snapshotLines.length > 0) {
+			const snapIdx = snapshotLines.findIndex((s, idx) => {
+				if (usedSnapshotIndices.has(idx)) return false;
+				const sSku = String(s.SKU ?? '').trim().toLowerCase();
+				const sQty = Math.trunc(Number(s.Quantity ?? 0) || 0);
+				const sUnitPrice = roundTo(Number(s.UnitPrice ?? 0) || 0, 2);
+				return sSku === localSku && sQty === localQty && sUnitPrice === localUnitPrice;
+			});
+			if (snapIdx !== -1) {
+				usedSnapshotIndices.add(snapIdx);
+				const snapLine = snapshotLines[snapIdx];
+				if (typeof snapLine.TaxFree === 'boolean' && Boolean(localLine.tax_free) !== snapLine.TaxFree) {
+					reasons.push(`Tax-free flag changed on ${localLine.sku.trim()}`);
+				}
+				const snapCost = roundTo(Number(snapLine.UnitCost ?? 0) || 0, 2);
+				if (localBuyPrice === 0 && snapCost > 0) {
+					reasons.push(`Buy price cleared on ${localLine.sku.trim()}`);
+				}
+			}
+		}
+
+		const nextDesc = localLine.name.trim().slice(0, 255);
+		const prevDesc = (remoteLine.ProductName ?? '').trim().slice(0, 255);
+		const nextNotes = (localLine.line_note ?? '').trim().slice(0, 255);
+		const prevNotes = (remoteLine.ItemNotes ?? '').trim().slice(0, 255);
+
+		if (nextDesc !== prevDesc || nextNotes !== prevNotes) {
+			const updateEntry: MatchedQuoteLineUpdate = {
+				orderLineId: parseMaropostOrderLineNumericId(remoteLine.OrderLineID),
+				sku: localLine.sku.trim().slice(0, 25)
+			};
+			if (nextDesc !== prevDesc && nextDesc) {
+				updateEntry.itemDescription = nextDesc;
+			}
+			if (nextNotes !== prevNotes) {
+				// Maropost ignores empty string on UpdateOrder ItemNotes; "\n" clears blank notes.
+				updateEntry.itemNotes = nextNotes || '\n';
+			}
+			if (updateEntry.itemDescription !== undefined || updateEntry.itemNotes !== undefined) {
+				matchedLineUpdates.push(updateEntry);
+			}
+		}
+	}
+
+	if (reasons.length > 0) {
+		return {
+			strategy: 'replace_quote',
+			reasons,
+			matchedLineUpdates: []
+		};
+	}
+
+	return {
+		strategy: 'update_in_place',
+		reasons: [],
+		matchedLineUpdates
+	};
+}
+
 function buildSplitLineVariant(params: {
 	source: SplitSourceOrderLine;
 	qty: number;
@@ -569,10 +835,9 @@ function fullContactName(first: string | null | undefined, last: string | null |
 	return [first?.trim(), last?.trim()].filter(Boolean).join(' ').trim();
 }
 
-export function buildMaropostAddOrderPayload(params: {
+export interface MaropostOrderHeaderBuildParams {
 	orderNumber: string;
 	rootOrderNumber?: string | null;
-	customerUsername?: string | null;
 	email: string | null;
 	billingFirstName: string | null;
 	billingLastName: string | null;
@@ -597,15 +862,12 @@ export function buildMaropostAddOrderPayload(params: {
 	purchaseOrderNumber: string | null;
 	dateRequired: string | null;
 	salesChannel: string | null;
-	docTemplate: string | null;
 	customerInstructions: string | null;
 	internalNotes: string | null;
-	shippingOption: string | null;
-	shippingCost: number;
-	taxInclusive: boolean;
-	taxFreeShipping: boolean;
-	lines: readonly SplitSourceOrderLine[];
-}) {
+	supersedesMaropostOrderId?: string | null;
+}
+
+function buildOrderHeaderContactFields(params: MaropostOrderHeaderBuildParams) {
 	const localOrderNumber = params.orderNumber.trim();
 	const email = (params.email ?? '').trim().slice(0, 250);
 	const billName = fullContactName(params.billingFirstName, params.billingLastName);
@@ -632,7 +894,18 @@ export function buildMaropostAddOrderPayload(params: {
 		: localOrderNumber
 			? `Sales App Order: ${localOrderNumber}`
 			: '';
-	const combinedInternalNotes = [existingInternalNotes, referenceNote].filter(Boolean).join('\n');
+	const supersedesId = params.supersedesMaropostOrderId?.trim() || '';
+	const supersedesNote = supersedesId ? `Supersedes Maropost Quote: ${supersedesId}` : '';
+
+	const noteParts: string[] = [];
+	if (existingInternalNotes) noteParts.push(existingInternalNotes);
+	if (referenceNote && !existingInternalNotes.includes(referenceNote)) {
+		noteParts.push(referenceNote);
+	}
+	if (supersedesNote && !existingInternalNotes.includes(supersedesNote)) {
+		noteParts.push(supersedesNote);
+	}
+	const combinedInternalNotes = noteParts.join('\n');
 
 	const optionalFields: Record<string, unknown> = {};
 	const setOptionalText = (key: string, value: string | null | undefined, maxLen?: number) => {
@@ -641,7 +914,6 @@ export function buildMaropostAddOrderPayload(params: {
 		optionalFields[key] = maxLen ? trimmed.slice(0, maxLen) : trimmed;
 	};
 
-	setOptionalText('Username', params.customerUsername, 25);
 	setOptionalText('BillFirstName', params.billingFirstName, 50);
 	setOptionalText('BillLastName', params.billingLastName, 50);
 	setOptionalText('BillStreet1', params.billingStreet1, 50);
@@ -663,11 +935,37 @@ export function buildMaropostAddOrderPayload(params: {
 	setOptionalText('PurchaseOrderNumber', params.purchaseOrderNumber, 50);
 	setOptionalText('DateRequired', params.dateRequired);
 	setOptionalText('SalesChannel', params.salesChannel, 15);
-	setOptionalText('DocumentTemplate', params.docTemplate, 50);
 	setOptionalText('ShipInstructions', params.customerInstructions);
 	setOptionalText('InternalOrderNotes', combinedInternalNotes);
 	setOptionalText('CustomerRef1', isChildBackorder ? rootOrderRef : localOrderNumber, 50);
-	setOptionalText('ShippingMethod', params.shippingOption, 50);
+
+	return {
+		email,
+		billCompany,
+		billCountry,
+		shipCompany,
+		shipCountry,
+		optionalFields,
+		setOptionalText
+	};
+}
+
+export function buildMaropostAddOrderPayload(
+	params: MaropostOrderHeaderBuildParams & {
+		customerUsername?: string | null;
+		docTemplate: string | null;
+		shippingOption: string | null;
+		shippingCost: number;
+		taxInclusive: boolean;
+		taxFreeShipping: boolean;
+		orderStatus?: string;
+		lines: readonly SplitSourceOrderLine[];
+	}
+) {
+	const header = buildOrderHeaderContactFields(params);
+	header.setOptionalText('Username', params.customerUsername, 25);
+	header.setOptionalText('DocumentTemplate', params.docTemplate, 50);
+	header.setOptionalText('ShippingMethod', params.shippingOption, 50);
 
 	const orderLines = params.lines.map((line) => {
 		const entry: {
@@ -709,16 +1007,101 @@ export function buildMaropostAddOrderPayload(params: {
 
 	return {
 		OrderType: 'sales' as const,
-		OrderStatus: 'Quote' as const,
-		Email: email,
-		BillCompany: billCompany,
-		BillCountry: billCountry,
-		ShipCompany: shipCompany,
-		ShipCountry: shipCountry,
+		OrderStatus: (params.orderStatus?.trim() || 'Quote') as string,
+		Email: header.email,
+		BillCompany: header.billCompany,
+		BillCountry: header.billCountry,
+		ShipCompany: header.shipCompany,
+		ShipCountry: header.shipCountry,
 		TaxInclusive: Boolean(params.taxInclusive),
 		TaxFreeShipping: Boolean(params.taxFreeShipping),
 		ShippingCost: roundTo(Math.max(0, params.shippingCost), 2),
-		...optionalFields,
+		...header.optionalFields,
 		OrderLine: orderLines
+	};
+}
+
+export interface MaropostQuoteUpdateLinePayload {
+	OrderLineID?: number;
+	SKU: string;
+	ItemDescription?: string;
+	ItemNotes?: string;
+}
+
+export interface MaropostQuoteUpdatePayload {
+	OrderID: string;
+	OrderStatus?: string;
+	Email?: string;
+	BillCompany?: string;
+	BillCountry?: string;
+	ShipCompany?: string;
+	ShipCountry?: string;
+	OrderLine?: MaropostQuoteUpdateLinePayload[];
+	[key: string]: unknown;
+}
+
+export function buildMaropostUpdateOrderPayload(
+	params: MaropostOrderHeaderBuildParams & {
+		maropostOrderId: string;
+		orderStatus?: string | null;
+		matchedLineUpdates?: readonly MatchedQuoteLineUpdate[];
+	}
+): MaropostQuoteUpdatePayload {
+	const header = buildOrderHeaderContactFields(params);
+
+	const payload: MaropostQuoteUpdatePayload = {
+		OrderID: params.maropostOrderId.trim().slice(0, 15),
+		OrderStatus: params.orderStatus?.trim() || 'Quote',
+		Email: header.email,
+		BillCompany: header.billCompany,
+		BillCountry: header.billCountry,
+		ShipCompany: header.shipCompany,
+		ShipCountry: header.shipCountry,
+		...header.optionalFields
+	};
+
+	const lineEntries: MaropostQuoteUpdateLinePayload[] = [];
+	for (const item of params.matchedLineUpdates ?? []) {
+		const entry: MaropostQuoteUpdateLinePayload = {
+			SKU: item.sku.trim().slice(0, 25)
+		};
+		if (item.orderLineId !== null) {
+			entry.OrderLineID = item.orderLineId;
+		}
+		if (item.itemDescription !== undefined) {
+			entry.ItemDescription = item.itemDescription.slice(0, 255);
+		}
+		if (item.itemNotes !== undefined) {
+			entry.ItemNotes = item.itemNotes.slice(0, 255);
+		}
+		lineEntries.push(entry);
+	}
+
+	if (lineEntries.length > 0) {
+		payload.OrderLine = lineEntries;
+	}
+
+	return payload;
+}
+
+export function buildMaropostCancelOrderPayload(params: {
+	maropostOrderId: string;
+	reasonNote: string;
+	existingInternalNotes?: string | null;
+}): {
+	OrderID: string;
+	OrderStatus: 'Cancelled';
+	InternalOrderNotes?: string;
+} {
+	const existing = params.existingInternalNotes?.trim() || '';
+	const reason = params.reasonNote.trim();
+	const combinedNotes = [existing, reason && !existing.includes(reason) ? reason : '']
+		.filter(Boolean)
+		.join('\n');
+
+	return {
+		OrderID: params.maropostOrderId.trim().slice(0, 15),
+		OrderStatus: 'Cancelled',
+		...(combinedNotes ? { InternalOrderNotes: combinedNotes } : {})
 	};
 }

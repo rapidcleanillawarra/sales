@@ -906,8 +906,16 @@
 								warning?: string | null;
 							};
 							maropostResult?: {
-								action: 'created' | 'split_and_created' | 'held_backorder';
+								action:
+									| 'created'
+									| 'split_and_created'
+									| 'held_backorder'
+									| 'updated_in_place'
+									| 'replaced_quote'
+									| 'replaced_and_split'
+									| 'cancelled_to_backorder';
 								maropostOrderId: string | null;
+								previousMaropostOrderId?: string | null;
 								childBackorder: { id: number; orderNumber: string } | null;
 								warnings: string[];
 							};
@@ -920,6 +928,41 @@
 						message:
 							'All items are currently out of stock in Maropost, so the order was held locally as Backorder.'
 					});
+				} else if (mp?.action === 'cancelled_to_backorder') {
+					toast.info('Moved to Backorder', {
+						message: `Cancelled Maropost Quote ${mp.previousMaropostOrderId} and held locally as Backorder.`
+					});
+				} else if (mp?.action === 'updated_in_place') {
+					const hasWarnings = mp.warnings && mp.warnings.length > 0;
+					if (hasWarnings) {
+						toast.warning('Quote updated in Maropost with warnings', {
+							message: `Maropost Quote ${mp.maropostOrderId} updated. ${mp.warnings.join('; ')}`
+						});
+					} else {
+						toast.success('Quote updated in Maropost', {
+							message: `Maropost Quote ${mp.maropostOrderId} updated in place.`
+						});
+					}
+				} else if (mp?.action === 'replaced_quote') {
+					const msg = `Created Quote ${mp.maropostOrderId} and cancelled previous Quote ${mp.previousMaropostOrderId}.`;
+					if (mp.warnings && mp.warnings.length > 0) {
+						toast.warning('Quote replaced in Maropost with warnings', {
+							message: `${msg} ${mp.warnings.join('; ')}`
+						});
+					} else {
+						toast.success('Quote replaced in Maropost', { message: msg });
+					}
+				} else if (mp?.action === 'replaced_and_split') {
+					const splitMsg = mp.childBackorder
+						? `Created Quote ${mp.maropostOrderId}, cancelled ${mp.previousMaropostOrderId}, and linked backorder ${mp.childBackorder.orderNumber}.`
+						: `Created Quote ${mp.maropostOrderId} and cancelled ${mp.previousMaropostOrderId}.`;
+					if (mp.warnings && mp.warnings.length > 0) {
+						toast.warning('Quote replaced & split with warnings', {
+							message: `${splitMsg} ${mp.warnings.join('; ')}`
+						});
+					} else {
+						toast.success('Quote replaced & split into Backorder', { message: splitMsg });
+					}
 				} else if (successData?.reviewAction === 'quote_ready') {
 					const notif = successData.quoteReadyNotification;
 					const maropostPart =
@@ -1247,6 +1290,12 @@
 					{/if}
 				</div>
 			{/if}
+		{/if}
+
+		{#if mode === 'edit' && !readOnly && hasMaropostOrder && orderStatus === 'Quote'}
+			<div class="rounded-lg border border-cyan-200 bg-cyan-50/70 px-4 py-2.5 text-xs text-cyan-900">
+				Synced with <span class="font-semibold">Maropost</span>: address, note, and status edits update this Quote ID in place; line item, quantity, price, discount, or shipping changes create a new Maropost Quote ID and cancel the previous one.
+			</div>
 		{/if}
 
 		<div class="flex flex-col-reverse gap-3 sm:flex-row sm:items-center sm:justify-end">

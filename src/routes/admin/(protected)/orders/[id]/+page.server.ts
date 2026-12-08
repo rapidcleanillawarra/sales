@@ -16,7 +16,8 @@ import {
 	type OrderType
 } from '#lib/orders/constants.ts';
 import {
-	shouldCreateMaropostOrderOnSave
+	shouldCreateMaropostOrderOnSave,
+	shouldSyncExistingMaropostQuoteOnSave
 } from '#lib/orders/maropost-order.ts';
 import {
 	findUnresolvedRequestedSkus,
@@ -26,7 +27,10 @@ import {
 import { parseAndValidateOrderForm } from '#lib/orders/validation.ts';
 import { requireAdmin, requireRole } from '#lib/server/auth.ts';
 import { checkInlineCustomerUsernameConflict } from '#lib/server/customer-maropost.ts';
-import { executeOrderMaropostPush } from '#lib/server/maropost-orders.ts';
+import {
+	executeOrderMaropostPush,
+	syncUpdatedQuoteToMaropost
+} from '#lib/server/maropost-orders.ts';
 import {
 	loadOrderCreatorSummary,
 	notifyOrderCreatorQuoteReady
@@ -485,8 +489,17 @@ export const actions: Actions = {
 			effectiveStatus: validated.data.status,
 			existingMaropostOrderId: existingOrder.maropost_order_id
 		});
+		const shouldSyncExistingQuote = shouldSyncExistingMaropostQuoteOnSave({
+			existingStatus: existingOrder.status,
+			effectiveStatus: validated.data.status,
+			existingMaropostOrderId: existingOrder.maropost_order_id
+		});
 
-		if (submissionPlan.requiresResolvedRequestedLines || shouldCreateInMaropost) {
+		if (
+			submissionPlan.requiresResolvedRequestedLines ||
+			shouldCreateInMaropost ||
+			(shouldSyncExistingQuote && validated.data.status !== 'Cancelled')
+		) {
 			const activeCatalogProducts = await lookupActiveProductsBySkus(
 				supabase,
 				validated.data.lines.map((line) => line.sku)
@@ -597,9 +610,10 @@ export const actions: Actions = {
 			}
 		}
 
-		const savePayload = shouldCreateInMaropost
-			? { ...validated.data, status: existingOrderStatus }
-			: validated.data;
+		const savePayload =
+			shouldCreateInMaropost || shouldSyncExistingQuote
+				? { ...validated.data, status: existingOrderStatus }
+				: validated.data;
 
 		const result = await updateOrderWithLines(supabase, orderId, savePayload, resolvedShipping);
 
@@ -611,6 +625,20 @@ export const actions: Actions = {
 				values: failureValues()
 			});
 		}
+
+		const buildRetryValues = (): OrderFormValues => {
+			const baseRetry = failureValues();
+			return validated.data.create_new_customer
+				? {
+						...baseRetry,
+						create_new_customer: false,
+						customer_id: result.customerId ?? baseRetry.customer_id,
+						shipping_address_id: result.shippingAddressId ?? baseRetry.shipping_address_id,
+						new_customer_username: '',
+						new_customer_password: ''
+					}
+				: baseRetry;
+		};
 
 		if (shouldCreateInMaropost) {
 			const writeClient = getSupabaseAdminClient() ?? supabase;
@@ -627,30 +655,19 @@ export const actions: Actions = {
 			});
 
 			if (!maropostPush.ok) {
-				const baseRetry = failureValues();
-				const retryValues: OrderFormValues = validated.data.create_new_customer
-					? {
-							...baseRetry,
-							create_new_customer: false,
-							customer_id: result.customerId ?? baseRetry.customer_id,
-							shipping_address_id: result.shippingAddressId ?? baseRetry.shipping_address_id,
-							new_customer_username: '',
-							new_customer_password: ''
-						}
-					: baseRetry;
-
 				return fail(maropostPush.status, {
 					error: maropostPush.error,
 					maropostError: maropostPush.error,
 					maropostOrderSaved: true,
 					fieldErrors: maropostPush.fieldErrors ?? {},
-					values: retryValues
+					values: buildRetryValues()
 				});
 			}
 
 			const maropostResult = {
 				action: maropostPush.action,
 				maropostOrderId: maropostPush.maropostOrderId,
+				previousMaropostOrderId: null,
 				childBackorder: maropostPush.childBackorder,
 				warnings: maropostPush.warnings
 			};
@@ -691,6 +708,42 @@ export const actions: Actions = {
 				reviewAction: submissionPlan.mode === 'quote_ready' ? ('quote_ready' as const) : undefined,
 				...(quoteReadyNotification ? { quoteReadyNotification } : {}),
 				maropostResult
+			};
+		}
+
+		if (shouldSyncExistingQuote) {
+			const writeClient = getSupabaseAdminClient() ?? supabase;
+			const maropostSync = await syncUpdatedQuoteToMaropost({
+				supabase,
+				writeClient,
+				fetch,
+				orderId,
+				targetStatus: validated.data.status,
+				newCustomerPassword: validated.data.create_new_customer
+					? validated.data.new_customer_password
+					: null
+			});
+
+			if (!maropostSync.ok) {
+				return fail(maropostSync.status, {
+					error: maropostSync.error,
+					maropostError: maropostSync.error,
+					maropostOrderSaved: true,
+					fieldErrors: maropostSync.fieldErrors ?? {},
+					values: buildRetryValues()
+				});
+			}
+
+			return {
+				success: true,
+				reviewAction: submissionPlan.mode === 'quote_ready' ? ('quote_ready' as const) : undefined,
+				maropostResult: {
+					action: maropostSync.action,
+					maropostOrderId: maropostSync.maropostOrderId,
+					previousMaropostOrderId: maropostSync.previousMaropostOrderId,
+					childBackorder: maropostSync.childBackorder,
+					warnings: maropostSync.warnings
+				}
 			};
 		}
 

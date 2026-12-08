@@ -4,10 +4,14 @@ import type { OrderStatus } from '#lib/orders/constants.ts';
 import { calculateOrderTotals, roundTo } from '#lib/orders/calculations.ts';
 import {
 	buildMaropostAddOrderPayload,
+	buildMaropostCancelOrderPayload,
+	buildMaropostUpdateOrderPayload,
 	buildNextBackorderNumber,
 	canSubmitOrderToMaropost,
+	classifyMaropostQuoteSyncStrategy,
 	computeOrderStockSplit,
 	isMaropostCustomerNotFoundMessage,
+	mapLocalStatusToMaropostOrderStatus,
 	type MaropostOrderSplitPreview,
 	type OrderStockSplitMode,
 	type SplitLineAllocation,
@@ -22,7 +26,9 @@ import {
 	MaropostApiError,
 	addMaropostOrder,
 	formatMaropostErrorMessage,
-	getMaropostConfig
+	getMaropostConfig,
+	getMaropostOrders,
+	updateMaropostOrder
 } from './maropost.ts';
 import { fetchMaropostProductStock } from './maropost-products.ts';
 import { lookupActiveProductsBySkus } from './products.ts';
@@ -44,6 +50,26 @@ export type ExecuteOrderMaropostPushResult =
 			orderNumber: string;
 			finalStatus: OrderStatus;
 			maropostOrderId: string | null;
+			fulfillLineCount: number;
+			fulfillGrandTotal: number;
+			childBackorder: { id: number; orderNumber: string } | null;
+			warnings: string[];
+	  }
+	| { ok: false; status: number; error: string; fieldErrors?: Record<string, string> };
+
+export type SyncUpdatedQuoteResult =
+	| {
+			ok: true;
+			action:
+				| 'updated_in_place'
+				| 'replaced_quote'
+				| 'replaced_and_split'
+				| 'cancelled_to_backorder';
+			orderId: number;
+			orderNumber: string;
+			finalStatus: OrderStatus;
+			maropostOrderId: string | null;
+			previousMaropostOrderId: string;
 			fulfillLineCount: number;
 			fulfillGrandTotal: number;
 			childBackorder: { id: number; orderNumber: string } | null;
@@ -323,6 +349,358 @@ async function persistMaropostSyncError(
 	await writeClient.from('orders').update(fields).eq('id', orderId);
 }
 
+async function ensureLinkedCustomerInMaropostForOrder(params: {
+	writeClient: SupabaseClient<Database>;
+	fetch: typeof fetch;
+	orderId: number;
+	customerId: number | null;
+	customerUsername: string | null;
+	newCustomerPassword?: string | null;
+	forceCheck: boolean;
+	payloadForErrorLog?: NonNullable<Json>;
+}): Promise<{ ok: true } | { ok: false; status: number; error: string }> {
+	if (params.customerId === null || !params.customerUsername) {
+		return { ok: true };
+	}
+	const customerSync = await ensureCustomerExistsInMaropost({
+		supabase: params.writeClient,
+		fetch: params.fetch,
+		customerId: params.customerId,
+		plaintextPassword: params.newCustomerPassword ?? null,
+		forceCheck: params.forceCheck
+	});
+	if (!customerSync.ok) {
+		const errorMsg = `Failed to save customer "${params.customerUsername}" to Maropost before creating quote: ${customerSync.error}`;
+		await persistMaropostSyncError(params.writeClient, params.orderId, {
+			maropost_sync_error: errorMsg,
+			...(params.payloadForErrorLog ? { maropost_payload: params.payloadForErrorLog } : {})
+		});
+		return {
+			ok: false,
+			status: 502,
+			error: errorMsg
+		};
+	}
+	return { ok: true };
+}
+
+async function submitAddOrderWithCustomerRetry(params: {
+	writeClient: SupabaseClient<Database>;
+	fetch: typeof fetch;
+	orderId: number;
+	customerId: number | null;
+	customerUsername: string | null;
+	newCustomerPassword?: string | null;
+	addOrderPayload: ReturnType<typeof buildMaropostAddOrderPayload>;
+}): Promise<
+	| {
+			ok: true;
+			maropostOrderId: string;
+			maropostResponse: Awaited<ReturnType<typeof addMaropostOrder>>;
+			warningMessages: string[];
+	  }
+	| { ok: false; status: number; error: string }
+> {
+	const serializedPayload = params.addOrderPayload as unknown as NonNullable<Json>;
+	let maropostResponse: Awaited<ReturnType<typeof addMaropostOrder>>;
+	let retriedMissingCustomer = false;
+
+	while (true) {
+		try {
+			maropostResponse = await addMaropostOrder(params.addOrderPayload, {
+				fetch: params.fetch
+			});
+			const createdCheck = maropostResponse.Order ?? [];
+			if (
+				createdCheck.length === 0 &&
+				!retriedMissingCustomer &&
+				params.customerId !== null &&
+				params.customerUsername
+			) {
+				const combinedText = [
+					...(maropostResponse.Errors ?? []),
+					...(maropostResponse.Warnings ?? [])
+				]
+					.map((entry) => entry.Description || entry.Message || '')
+					.join(' ');
+				if (isMaropostCustomerNotFoundMessage(combinedText)) {
+					retriedMissingCustomer = true;
+					const retrySync = await ensureLinkedCustomerInMaropostForOrder({
+						writeClient: params.writeClient,
+						fetch: params.fetch,
+						orderId: params.orderId,
+						customerId: params.customerId,
+						customerUsername: params.customerUsername,
+						newCustomerPassword: params.newCustomerPassword,
+						forceCheck: true,
+						payloadForErrorLog: serializedPayload
+					});
+					if (!retrySync.ok) return retrySync;
+					continue;
+				}
+			}
+			break;
+		} catch (err) {
+			if (
+				!retriedMissingCustomer &&
+				isMaropostCustomerNotFoundError(err) &&
+				params.customerId !== null &&
+				params.customerUsername
+			) {
+				retriedMissingCustomer = true;
+				const retrySync = await ensureLinkedCustomerInMaropostForOrder({
+					writeClient: params.writeClient,
+					fetch: params.fetch,
+					orderId: params.orderId,
+					customerId: params.customerId,
+					customerUsername: params.customerUsername,
+					newCustomerPassword: params.newCustomerPassword,
+					forceCheck: true,
+					payloadForErrorLog: serializedPayload
+				});
+				if (!retrySync.ok) return retrySync;
+				continue;
+			}
+			const errorMsg =
+				err instanceof MaropostApiError || err instanceof Error
+					? err.message
+					: 'Failed to create order in Maropost.';
+			const status =
+				err instanceof MaropostApiError && err.status && err.status >= 400 ? err.status : 502;
+			await persistMaropostSyncError(params.writeClient, params.orderId, {
+				maropost_sync_error: errorMsg,
+				maropost_payload: serializedPayload
+			});
+			return { ok: false, status, error: errorMsg };
+		}
+	}
+
+	const warningMessages = (maropostResponse.Warnings ?? [])
+		.map((entry) => entry.Description || entry.Message || '')
+		.filter(Boolean);
+
+	const createdOrders = maropostResponse.Order ?? [];
+	if (createdOrders.length === 0) {
+		const combinedDetails = [
+			...(maropostResponse.Errors ?? []),
+			...(maropostResponse.Warnings ?? [])
+		];
+		const errorMsg =
+			combinedDetails.length > 0
+				? formatMaropostErrorMessage('AddOrder', combinedDetails)
+				: 'Maropost AddOrder did not return a created order ID.';
+		await persistMaropostSyncError(params.writeClient, params.orderId, {
+			maropost_sync_error: errorMsg,
+			maropost_payload: serializedPayload,
+			maropost_response: maropostResponse as unknown as NonNullable<Json>
+		});
+		return { ok: false, status: 502, error: errorMsg };
+	}
+
+	const maropostOrderId = createdOrders[0]?.OrderID?.trim() || '';
+	if (!maropostOrderId) {
+		const errorMsg = 'Maropost AddOrder succeeded but did not return a generated OrderID.';
+		await persistMaropostSyncError(params.writeClient, params.orderId, {
+			maropost_sync_error: errorMsg,
+			maropost_payload: serializedPayload,
+			maropost_response: maropostResponse as unknown as NonNullable<Json>
+		});
+		return { ok: false, status: 502, error: errorMsg };
+	}
+
+	return {
+		ok: true,
+		maropostOrderId,
+		maropostResponse,
+		warningMessages
+	};
+}
+
+async function applyPartialSplitBackorder(params: {
+	writeClient: SupabaseClient<Database>;
+	order: OrderRow;
+	bundleLines: readonly SplitSourceOrderLine[];
+	rootOrderNumber: string;
+	split: ReturnType<typeof computeOrderStockSplit>;
+	maropostOrderId: string;
+	warningMessages: string[];
+}): Promise<{ id: number; orderNumber: string } | null> {
+	const { order, split, warningMessages } = params;
+	if (split.mode !== 'partial' || split.backorderLines.length === 0) {
+		await params.writeClient
+			.from('order_lines')
+			.update({ status: 'New', bko: 0 })
+			.eq('order_id', order.id);
+		return null;
+	}
+
+	const fulfillIds = new Set(split.fulfillLines.map((line) => line.id));
+	const lineIdsToRemove = params.bundleLines
+		.map((line) => line.id)
+		.filter((id) => !fulfillIds.has(id));
+
+	if (lineIdsToRemove.length > 0) {
+		const { error: deleteErr } = await params.writeClient
+			.from('order_lines')
+			.delete()
+			.eq('order_id', order.id)
+			.in('id', lineIdsToRemove);
+		if (deleteErr) {
+			warningMessages.push(
+				`Failed to trim backordered lines from parent order: ${deleteErr.message}`
+			);
+		}
+	}
+
+	for (const fLine of split.fulfillLines) {
+		const { error: lineUpdErr } = await params.writeClient
+			.from('order_lines')
+			.update({
+				sort_order: fLine.sort_order,
+				status: fLine.status,
+				qty: fLine.qty,
+				bko: 0,
+				discount_percent: fLine.discount_percent,
+				discount_amount: fLine.discount_amount,
+				coupon_discount: fLine.coupon_discount,
+				line_total: fLine.line_total
+			})
+			.eq('id', fLine.id)
+			.eq('order_id', order.id);
+		if (lineUpdErr) {
+			warningMessages.push(
+				`Failed to update split quantity on line "${fLine.sku}": ${lineUpdErr.message}`
+			);
+		}
+	}
+
+	const rootOrderId = order.parent_order_id ?? order.id;
+	const { data: siblings } = await params.writeClient
+		.from('orders')
+		.select('order_number')
+		.eq('parent_order_id', rootOrderId);
+
+	const childOrderNumber = buildNextBackorderNumber(
+		params.rootOrderNumber,
+		(siblings ?? []).map((row) => row.order_number)
+	);
+
+	const childTotals = calculateOrderTotals(split.backorderLines, {
+		taxInclusive: order.tax_inclusive,
+		taxRate: order.tax_rate,
+		shippingCost: 0,
+		shippingDiscountAmount: 0,
+		taxFreeShipping: true,
+		surchargePercent: order.surcharge_percent,
+		amountPaid: 0
+	});
+
+	const { data: insertedChild, error: childInsertError } = await params.writeClient
+		.from('orders')
+		.insert({
+			order_number: childOrderNumber,
+			parent_order_id: rootOrderId,
+			customer_id: order.customer_id,
+			shipping_address_id: order.shipping_address_id,
+			sales_channel: order.sales_channel,
+			order_type: 'Sales Order',
+			status: 'Backorder',
+			doc_template: order.doc_template,
+			billing_first_name: order.billing_first_name,
+			billing_last_name: order.billing_last_name,
+			billing_company: order.billing_company,
+			billing_street_address: order.billing_street_address,
+			billing_street_address_2: order.billing_street_address_2,
+			billing_country: order.billing_country,
+			billing_postal_code: order.billing_postal_code,
+			billing_suburb_city: order.billing_suburb_city,
+			billing_state: order.billing_state,
+			billing_phone: order.billing_phone,
+			billing_fax: order.billing_fax,
+			billing_email: order.billing_email,
+			purchase_order_number: order.purchase_order_number,
+			date_required: order.date_required,
+			shipping_first_name: order.shipping_first_name,
+			shipping_last_name: order.shipping_last_name,
+			shipping_company: order.shipping_company,
+			shipping_street_address: order.shipping_street_address,
+			shipping_street_address_2: order.shipping_street_address_2,
+			shipping_country: order.shipping_country,
+			shipping_postal_code: order.shipping_postal_code,
+			shipping_suburb_city: order.shipping_suburb_city,
+			shipping_state: order.shipping_state,
+			shipping_phone: order.shipping_phone,
+			shipping_fax: order.shipping_fax,
+			tax_reference: order.tax_reference,
+			customer_instructions: order.customer_instructions,
+			internal_notes: order.internal_notes,
+			tax_inclusive: order.tax_inclusive,
+			tax_rate: childTotals.taxRate,
+			shipping_weight: 0,
+			shipping_option: order.shipping_option,
+			shipping_discount_amount: 0,
+			shipping_discount_percent: 0,
+			shipping_cost: 0,
+			tax_free_shipping: true,
+			signature_required: order.signature_required,
+			product_subtotal: childTotals.productSubtotal,
+			shipping_subtotal: 0,
+			discount_subtotal: childTotals.discountSubtotal,
+			surcharge_percent: childTotals.surchargePercent,
+			surcharge_amount: childTotals.surchargeAmount,
+			tax_amount: childTotals.taxAmount,
+			grand_total: childTotals.grandTotal,
+			amount_paid: 0,
+			amount_owed: childTotals.grandTotal,
+			created_by: order.created_by
+		})
+		.select('id, order_number')
+		.single();
+
+	if (childInsertError || !insertedChild) {
+		warningMessages.push(
+			`Created Maropost order ${params.maropostOrderId}, but failed to create linked backorder record: ${childInsertError?.message ?? 'Unknown error'}`
+		);
+		return null;
+	}
+
+	const { error: childLinesError } = await params.writeClient
+		.from('order_lines')
+		.insert(
+			split.backorderLines.map((bLine) => ({
+				order_id: insertedChild.id,
+				sort_order: bLine.sort_order,
+				status: 'Backorder',
+				qty: bLine.qty,
+				bko: 0,
+				sku: bLine.sku,
+				name: bLine.name,
+				warehouse: bLine.warehouse,
+				buy_price: bLine.buy_price,
+				unit_price: bLine.unit_price,
+				discount_type: bLine.discount_type,
+				discount_percent: bLine.discount_percent,
+				discount_amount: bLine.discount_amount,
+				coupon_discount: bLine.coupon_discount,
+				line_total: bLine.line_total,
+				tax_free: bLine.tax_free,
+				line_note: bLine.line_note,
+				image_url: bLine.image_url
+			}))
+		);
+
+	if (childLinesError) {
+		warningMessages.push(
+			`Created linked backorder ${insertedChild.order_number}, but failed to copy backorder lines: ${childLinesError.message}`
+		);
+	}
+
+	return {
+		id: insertedChild.id,
+		orderNumber: insertedChild.order_number
+	};
+}
+
 export async function executeOrderMaropostPush(params: {
 	supabase: SupabaseClient<Database>;
 	writeClient: SupabaseClient<Database>;
@@ -413,36 +791,15 @@ export async function executeOrderMaropostPush(params: {
 		};
 	}
 
-	const ensureLinkedCustomerInMaropost = async (
-		forceCheck: boolean,
-		payloadForErrorLog?: NonNullable<Json>
-	): Promise<{ ok: true } | { ok: false; status: number; error: string }> => {
-		if (order.customer_id === null || !bundle.customerUsername) {
-			return { ok: true };
-		}
-		const customerSync = await ensureCustomerExistsInMaropost({
-			supabase: params.writeClient,
-			fetch: params.fetch,
-			customerId: order.customer_id,
-			plaintextPassword: params.newCustomerPassword ?? null,
-			forceCheck
-		});
-		if (!customerSync.ok) {
-			const errorMsg = `Failed to save customer "${bundle.customerUsername}" to Maropost before creating quote: ${customerSync.error}`;
-			await persistMaropostSyncError(params.writeClient, order.id, {
-				maropost_sync_error: errorMsg,
-				...(payloadForErrorLog ? { maropost_payload: payloadForErrorLog } : {})
-			});
-			return {
-				ok: false,
-				status: 502,
-				error: errorMsg
-			};
-		}
-		return { ok: true };
-	};
-
-	const preSync = await ensureLinkedCustomerInMaropost(false);
+	const preSync = await ensureLinkedCustomerInMaropostForOrder({
+		writeClient: params.writeClient,
+		fetch: params.fetch,
+		orderId: order.id,
+		customerId: order.customer_id,
+		customerUsername: bundle.customerUsername,
+		newCustomerPassword: params.newCustomerPassword,
+		forceCheck: false
+	});
 	if (!preSync.ok) {
 		return preSync;
 	}
@@ -485,105 +842,20 @@ export async function executeOrderMaropostPush(params: {
 		lines: split.fulfillLines
 	});
 
-	const serializedPayload = addOrderPayload as unknown as NonNullable<Json>;
-	let maropostResponse: Awaited<ReturnType<typeof addMaropostOrder>>;
-	let retriedMissingCustomer = false;
-
-	while (true) {
-		try {
-			maropostResponse = await addMaropostOrder(addOrderPayload, { fetch: params.fetch });
-			const createdCheck = maropostResponse.Order ?? [];
-			if (
-				createdCheck.length === 0 &&
-				!retriedMissingCustomer &&
-				order.customer_id !== null &&
-				bundle.customerUsername
-			) {
-				const combinedText = [
-					...(maropostResponse.Errors ?? []),
-					...(maropostResponse.Warnings ?? [])
-				]
-					.map((entry) => entry.Description || entry.Message || '')
-					.join(' ');
-				if (isMaropostCustomerNotFoundMessage(combinedText)) {
-					retriedMissingCustomer = true;
-					const retrySync = await ensureLinkedCustomerInMaropost(true, serializedPayload);
-					if (!retrySync.ok) return retrySync;
-					continue;
-				}
-			}
-			break;
-		} catch (err) {
-			if (
-				!retriedMissingCustomer &&
-				isMaropostCustomerNotFoundError(err) &&
-				order.customer_id !== null &&
-				bundle.customerUsername
-			) {
-				retriedMissingCustomer = true;
-				const retrySync = await ensureLinkedCustomerInMaropost(true, serializedPayload);
-				if (!retrySync.ok) return retrySync;
-				continue;
-			}
-			const errorMsg =
-				err instanceof MaropostApiError || err instanceof Error
-					? err.message
-					: 'Failed to create order in Maropost.';
-			const status =
-				err instanceof MaropostApiError && err.status && err.status >= 400 ? err.status : 502;
-			await persistMaropostSyncError(params.writeClient, order.id, {
-				maropost_sync_error: errorMsg,
-				maropost_payload: serializedPayload
-			});
-			return {
-				ok: false,
-				status,
-				error: errorMsg
-			};
-		}
+	const submitted = await submitAddOrderWithCustomerRetry({
+		writeClient: params.writeClient,
+		fetch: params.fetch,
+		orderId: order.id,
+		customerId: order.customer_id,
+		customerUsername: bundle.customerUsername,
+		newCustomerPassword: params.newCustomerPassword,
+		addOrderPayload
+	});
+	if (!submitted.ok) {
+		return submitted;
 	}
 
-	const warningMessages = (maropostResponse.Warnings ?? [])
-		.map((entry) => entry.Description || entry.Message || '')
-		.filter(Boolean);
-
-	const createdOrders = maropostResponse.Order ?? [];
-	if (createdOrders.length === 0) {
-		const combinedDetails = [
-			...(maropostResponse.Errors ?? []),
-			...(maropostResponse.Warnings ?? [])
-		];
-		const errorMsg =
-			combinedDetails.length > 0
-				? formatMaropostErrorMessage('AddOrder', combinedDetails)
-				: 'Maropost AddOrder did not return a created order ID.';
-		await persistMaropostSyncError(params.writeClient, order.id, {
-			maropost_sync_error: errorMsg,
-			maropost_payload: addOrderPayload as unknown as NonNullable<Json>,
-			maropost_response: maropostResponse as unknown as NonNullable<Json>
-		});
-
-		return {
-			ok: false,
-			status: 502,
-			error: errorMsg
-		};
-	}
-
-	const maropostOrderId = createdOrders[0]?.OrderID?.trim() || '';
-	if (!maropostOrderId) {
-		const errorMsg = 'Maropost AddOrder succeeded but did not return a generated OrderID.';
-		await persistMaropostSyncError(params.writeClient, order.id, {
-			maropost_sync_error: errorMsg,
-			maropost_payload: addOrderPayload as unknown as NonNullable<Json>,
-			maropost_response: maropostResponse as unknown as NonNullable<Json>
-		});
-		return {
-			ok: false,
-			status: 502,
-			error: errorMsg
-		};
-	}
+	const { maropostOrderId, maropostResponse, warningMessages } = submitted;
 	const syncedAt = new Date().toISOString();
 	const resolvedTargetStatus: OrderStatus = params.targetStatus ?? 'Quote';
 
@@ -624,176 +896,15 @@ export async function executeOrderMaropostPush(params: {
 		};
 	}
 
-	let childBackorder: { id: number; orderNumber: string } | null = null;
-
-	if (split.mode === 'partial' && split.backorderLines.length > 0) {
-		const fulfillIds = new Set(split.fulfillLines.map((line) => line.id));
-		const lineIdsToRemove = bundle.lines
-			.map((line) => line.id)
-			.filter((id) => !fulfillIds.has(id));
-
-		if (lineIdsToRemove.length > 0) {
-			const { error: deleteErr } = await params.writeClient
-				.from('order_lines')
-				.delete()
-				.eq('order_id', order.id)
-				.in('id', lineIdsToRemove);
-			if (deleteErr) {
-				warningMessages.push(`Failed to trim backordered lines from parent order: ${deleteErr.message}`);
-			}
-		}
-
-		for (const fLine of split.fulfillLines) {
-			const { error: lineUpdErr } = await params.writeClient
-				.from('order_lines')
-				.update({
-					sort_order: fLine.sort_order,
-					status: fLine.status,
-					qty: fLine.qty,
-					bko: 0,
-					discount_percent: fLine.discount_percent,
-					discount_amount: fLine.discount_amount,
-					coupon_discount: fLine.coupon_discount,
-					line_total: fLine.line_total
-				})
-				.eq('id', fLine.id)
-				.eq('order_id', order.id);
-			if (lineUpdErr) {
-				warningMessages.push(`Failed to update split quantity on line "${fLine.sku}": ${lineUpdErr.message}`);
-			}
-		}
-
-		const rootOrderId = order.parent_order_id ?? order.id;
-		const { data: siblings } = await params.writeClient
-			.from('orders')
-			.select('order_number')
-			.eq('parent_order_id', rootOrderId);
-
-		const childOrderNumber = buildNextBackorderNumber(
-			bundle.rootOrderNumber,
-			(siblings ?? []).map((row) => row.order_number)
-		);
-
-		const childTotals = calculateOrderTotals(split.backorderLines, {
-			taxInclusive: order.tax_inclusive,
-			taxRate: order.tax_rate,
-			shippingCost: 0,
-			shippingDiscountAmount: 0,
-			taxFreeShipping: true,
-			surchargePercent: order.surcharge_percent,
-			amountPaid: 0
-		});
-
-		const { data: insertedChild, error: childInsertError } = await params.writeClient
-			.from('orders')
-			.insert({
-				order_number: childOrderNumber,
-				parent_order_id: rootOrderId,
-				customer_id: order.customer_id,
-				shipping_address_id: order.shipping_address_id,
-				sales_channel: order.sales_channel,
-				order_type: 'Sales Order',
-				status: 'Backorder',
-				doc_template: order.doc_template,
-				billing_first_name: order.billing_first_name,
-				billing_last_name: order.billing_last_name,
-				billing_company: order.billing_company,
-				billing_street_address: order.billing_street_address,
-				billing_street_address_2: order.billing_street_address_2,
-				billing_country: order.billing_country,
-				billing_postal_code: order.billing_postal_code,
-				billing_suburb_city: order.billing_suburb_city,
-				billing_state: order.billing_state,
-				billing_phone: order.billing_phone,
-				billing_fax: order.billing_fax,
-				billing_email: order.billing_email,
-				purchase_order_number: order.purchase_order_number,
-				date_required: order.date_required,
-				shipping_first_name: order.shipping_first_name,
-				shipping_last_name: order.shipping_last_name,
-				shipping_company: order.shipping_company,
-				shipping_street_address: order.shipping_street_address,
-				shipping_street_address_2: order.shipping_street_address_2,
-				shipping_country: order.shipping_country,
-				shipping_postal_code: order.shipping_postal_code,
-				shipping_suburb_city: order.shipping_suburb_city,
-				shipping_state: order.shipping_state,
-				shipping_phone: order.shipping_phone,
-				shipping_fax: order.shipping_fax,
-				tax_reference: order.tax_reference,
-				customer_instructions: order.customer_instructions,
-				internal_notes: order.internal_notes,
-				tax_inclusive: order.tax_inclusive,
-				tax_rate: childTotals.taxRate,
-				shipping_weight: 0,
-				shipping_option: order.shipping_option,
-				shipping_discount_amount: 0,
-				shipping_discount_percent: 0,
-				shipping_cost: 0,
-				tax_free_shipping: true,
-				signature_required: order.signature_required,
-				product_subtotal: childTotals.productSubtotal,
-				shipping_subtotal: 0,
-				discount_subtotal: childTotals.discountSubtotal,
-				surcharge_percent: childTotals.surchargePercent,
-				surcharge_amount: childTotals.surchargeAmount,
-				tax_amount: childTotals.taxAmount,
-				grand_total: childTotals.grandTotal,
-				amount_paid: 0,
-				amount_owed: childTotals.grandTotal,
-				created_by: order.created_by
-			})
-			.select('id, order_number')
-			.single();
-
-		if (childInsertError || !insertedChild) {
-			warningMessages.push(
-				`Created Maropost order ${maropostOrderId}, but failed to create linked backorder record: ${childInsertError?.message ?? 'Unknown error'}`
-			);
-		} else {
-			const { error: childLinesError } = await params.writeClient
-				.from('order_lines')
-				.insert(
-					split.backorderLines.map((bLine) => ({
-						order_id: insertedChild.id,
-						sort_order: bLine.sort_order,
-						status: 'Backorder',
-						qty: bLine.qty,
-						bko: 0,
-						sku: bLine.sku,
-						name: bLine.name,
-						warehouse: bLine.warehouse,
-						buy_price: bLine.buy_price,
-						unit_price: bLine.unit_price,
-						discount_type: bLine.discount_type,
-						discount_percent: bLine.discount_percent,
-						discount_amount: bLine.discount_amount,
-						coupon_discount: bLine.coupon_discount,
-						line_total: bLine.line_total,
-						tax_free: bLine.tax_free,
-						line_note: bLine.line_note,
-						image_url: bLine.image_url
-					}))
-				);
-
-			if (childLinesError) {
-				warningMessages.push(
-					`Created linked backorder ${insertedChild.order_number}, but failed to copy backorder lines: ${childLinesError.message}`
-				);
-			}
-
-			childBackorder = {
-				id: insertedChild.id,
-				orderNumber: insertedChild.order_number
-			};
-		}
-	} else {
-		// Ensure full-fulfill lines carry clean status 'New' & bko 0
-		await params.writeClient
-			.from('order_lines')
-			.update({ status: 'New', bko: 0 })
-			.eq('order_id', order.id);
-	}
+	const childBackorder = await applyPartialSplitBackorder({
+		writeClient: params.writeClient,
+		order,
+		bundleLines: bundle.lines,
+		rootOrderNumber: bundle.rootOrderNumber,
+		split,
+		maropostOrderId,
+		warningMessages
+	});
 
 	return {
 		ok: true,
@@ -802,6 +913,521 @@ export async function executeOrderMaropostPush(params: {
 		orderNumber: order.order_number,
 		finalStatus: resolvedTargetStatus,
 		maropostOrderId,
+		fulfillLineCount: split.fulfillLines.length,
+		fulfillGrandTotal: roundTo(parentTotals.grandTotal, 2),
+		childBackorder,
+		warnings: warningMessages
+	};
+}
+
+export async function syncUpdatedQuoteToMaropost(params: {
+	supabase: SupabaseClient<Database>;
+	writeClient: SupabaseClient<Database>;
+	fetch: typeof fetch;
+	orderId: number;
+	targetStatus: OrderStatus;
+	newCustomerPassword?: string | null;
+}): Promise<SyncUpdatedQuoteResult> {
+	if (!getMaropostConfig().isConfigured) {
+		const errorMsg = 'Maropost API is not configured.';
+		await persistMaropostSyncError(params.writeClient, params.orderId, {
+			maropost_sync_error: errorMsg
+		});
+		return { ok: false, status: 503, error: errorMsg };
+	}
+
+	const loaded = await loadOrderBundle(params.supabase, params.orderId);
+	if (!loaded.ok) return loaded;
+
+	const { bundle } = loaded;
+	const { order } = bundle;
+	const existingMaropostId = order.maropost_order_id?.trim() || '';
+	if (!existingMaropostId) {
+		return {
+			ok: false,
+			status: 400,
+			error: `Order ${order.order_number} is not synced to Maropost yet.`
+		};
+	}
+
+	const isCancelling = params.targetStatus === 'Cancelled';
+	if (!isCancelling && bundle.lines.length === 0) {
+		const errorMsg = 'This order has no line items with a positive quantity.';
+		await persistMaropostSyncError(params.writeClient, order.id, {
+			maropost_sync_error: errorMsg
+		});
+		return { ok: false, status: 400, error: errorMsg };
+	}
+
+	if (!isCancelling) {
+		const uniqueSkus = [
+			...new Set(bundle.lines.map((line) => line.sku.trim()).filter(Boolean))
+		];
+		const activeCatalogProducts = await lookupActiveProductsBySkus(params.supabase, uniqueSkus);
+		const unresolvedSkus = findUnresolvedRequestedSkus(
+			bundle.lines,
+			activeCatalogProducts.map((product) => product.sku)
+		);
+		if (unresolvedSkus.length > 0) {
+			const errorMsg = `All "Will be requested" products must be created in Maropost or replaced with catalog products first. Unresolved SKU${unresolvedSkus.length === 1 ? '' : 's'}: ${unresolvedSkus.join(', ')}.`;
+			await persistMaropostSyncError(params.writeClient, order.id, {
+				maropost_sync_error: errorMsg
+			});
+			return {
+				ok: false,
+				status: 400,
+				error: errorMsg,
+				fieldErrors: { lines: errorMsg }
+			};
+		}
+	}
+
+	let remoteOrderRes: Awaited<ReturnType<typeof getMaropostOrders>>;
+	try {
+		remoteOrderRes = await getMaropostOrders(
+			{
+				OrderID: [existingMaropostId],
+				OutputSelector: [
+					'OrderID',
+					'OrderStatus',
+					'ShippingOption',
+					'ShippingTotal',
+					'TaxInclusive',
+					'GrandTotal',
+					'InternalOrderNotes',
+					'OrderLine',
+					'OrderLine.OrderLineID',
+					'OrderLine.SKU',
+					'OrderLine.ProductName',
+					'OrderLine.Quantity',
+					'OrderLine.UnitPrice',
+					'OrderLine.CostPrice',
+					'OrderLine.PercentDiscount',
+					'OrderLine.ProductDiscount',
+					'OrderLine.ItemNotes'
+				]
+			},
+			{ fetch: params.fetch }
+		);
+	} catch (err) {
+		const errorMsg =
+			err instanceof MaropostApiError || err instanceof Error
+				? err.message
+				: `Failed to fetch Maropost order ${existingMaropostId}.`;
+		const status =
+			err instanceof MaropostApiError && err.status && err.status >= 400 ? err.status : 502;
+		await persistMaropostSyncError(params.writeClient, order.id, {
+			maropost_sync_error: errorMsg
+		});
+		return { ok: false, status, error: errorMsg };
+	}
+
+	const remoteOrder = remoteOrderRes.Order[0];
+	if (!remoteOrder) {
+		const errorMsg = `Maropost order ${existingMaropostId} was not found in Maropost.`;
+		await persistMaropostSyncError(params.writeClient, order.id, {
+			maropost_sync_error: errorMsg
+		});
+		return { ok: false, status: 404, error: errorMsg };
+	}
+
+	const remoteStatus = (remoteOrder.OrderStatus ?? '').trim();
+	if (remoteStatus.toLowerCase() !== 'quote') {
+		const errorMsg = `Maropost order ${existingMaropostId} currently has status "${remoteStatus || 'Unknown'}" and can no longer be modified as a Quote.`;
+		await persistMaropostSyncError(params.writeClient, order.id, {
+			maropost_sync_error: errorMsg
+		});
+		return { ok: false, status: 409, error: errorMsg };
+	}
+
+	const normalizedRemoteLines = Array.isArray(remoteOrder.OrderLine)
+		? remoteOrder.OrderLine
+		: remoteOrder.OrderLine
+			? [remoteOrder.OrderLine]
+			: [];
+
+	const lastPayloadRecord =
+		order.maropost_payload &&
+		typeof order.maropost_payload === 'object' &&
+		!Array.isArray(order.maropost_payload)
+			? (order.maropost_payload as Record<string, unknown>)
+			: null;
+
+	const classification = classifyMaropostQuoteSyncStrategy({
+		localLines: bundle.lines,
+		localShippingOption: order.shipping_option,
+		localShippingCost: Number(order.shipping_cost ?? 0),
+		localTaxInclusive: Boolean(order.tax_inclusive),
+		localTaxFreeShipping: Boolean(order.tax_free_shipping),
+		targetLocalStatus: params.targetStatus,
+		remoteOrder: {
+			OrderStatus: remoteOrder.OrderStatus,
+			ShippingOption: remoteOrder.ShippingOption,
+			ShippingTotal: remoteOrder.ShippingTotal,
+			TaxInclusive: remoteOrder.TaxInclusive,
+			InternalOrderNotes: remoteOrder.InternalOrderNotes,
+			OrderLine: normalizedRemoteLines
+		},
+		lastAddOrderPayload: lastPayloadRecord
+	});
+
+	if (classification.strategy === 'update_in_place') {
+		const effectiveEmail = order.billing_email?.trim() || bundle.customerEmail || '';
+		if (!isCancelling && !effectiveEmail) {
+			const errorMsg = 'A billing email address is required before updating an order in Maropost.';
+			await persistMaropostSyncError(params.writeClient, order.id, {
+				maropost_sync_error: errorMsg
+			});
+			return {
+				ok: false,
+				status: 400,
+				error: errorMsg,
+				fieldErrors: { billing_email: errorMsg }
+			};
+		}
+
+		const updatePayload = isCancelling
+			? buildMaropostCancelOrderPayload({
+					maropostOrderId: existingMaropostId,
+					reasonNote: `Cancelled from Sales App (${order.order_number})`,
+					existingInternalNotes: remoteOrder.InternalOrderNotes
+				})
+			: buildMaropostUpdateOrderPayload({
+					maropostOrderId: existingMaropostId,
+					orderNumber: order.order_number,
+					rootOrderNumber: bundle.rootOrderNumber,
+					orderStatus: mapLocalStatusToMaropostOrderStatus(params.targetStatus) ?? 'Quote',
+					email: effectiveEmail,
+					billingFirstName: order.billing_first_name,
+					billingLastName: order.billing_last_name,
+					billingCompany: order.billing_company,
+					billingStreet1: order.billing_street_address,
+					billingStreet2: order.billing_street_address_2,
+					billingCity: order.billing_suburb_city,
+					billingState: order.billing_state,
+					billingPostCode: order.billing_postal_code,
+					billingCountry: order.billing_country,
+					billingPhone: order.billing_phone,
+					shippingFirstName: order.shipping_first_name,
+					shippingLastName: order.shipping_last_name,
+					shippingCompany: order.shipping_company,
+					shippingStreet1: order.shipping_street_address,
+					shippingStreet2: order.shipping_street_address_2,
+					shippingCity: order.shipping_suburb_city,
+					shippingState: order.shipping_state,
+					shippingPostCode: order.shipping_postal_code,
+					shippingCountry: order.shipping_country,
+					shippingPhone: order.shipping_phone,
+					purchaseOrderNumber: order.purchase_order_number,
+					dateRequired: order.date_required,
+					salesChannel: order.sales_channel,
+					customerInstructions: order.customer_instructions,
+					internalNotes: order.internal_notes,
+					matchedLineUpdates: classification.matchedLineUpdates
+				});
+
+		let updateRes: Awaited<ReturnType<typeof updateMaropostOrder>>;
+		try {
+			updateRes = await updateMaropostOrder(updatePayload, { fetch: params.fetch });
+		} catch (err) {
+			const errorMsg =
+				err instanceof MaropostApiError || err instanceof Error
+					? err.message
+					: `Failed to update Maropost order ${existingMaropostId}.`;
+			const status =
+				err instanceof MaropostApiError && err.status && err.status >= 400 ? err.status : 502;
+			await persistMaropostSyncError(params.writeClient, order.id, {
+				maropost_sync_error: errorMsg
+			});
+			return { ok: false, status, error: errorMsg };
+		}
+
+		if (updateRes.Order.length === 0) {
+			const details = [...(updateRes.Errors ?? []), ...(updateRes.Warnings ?? [])];
+			const errorMsg =
+				details.length > 0
+					? formatMaropostErrorMessage('UpdateOrder', details)
+					: `Maropost UpdateOrder failed for ${existingMaropostId}.`;
+			await persistMaropostSyncError(params.writeClient, order.id, {
+				maropost_sync_error: errorMsg,
+				maropost_response: updateRes as unknown as NonNullable<Json>
+			});
+			return { ok: false, status: 502, error: errorMsg };
+		}
+
+		const warnings = (updateRes.Warnings ?? [])
+			.map((entry) => entry.Description || entry.Message || '')
+			.filter(Boolean);
+
+		const { error: localUpdErr } = await params.writeClient
+			.from('orders')
+			.update({
+				status: params.targetStatus,
+				maropost_synced_at: new Date().toISOString(),
+				maropost_sync_error: null,
+				maropost_response: updateRes as unknown as NonNullable<Json>
+			})
+			.eq('id', order.id);
+
+		if (localUpdErr) {
+			return {
+				ok: false,
+				status: 500,
+				error: `Updated Quote ${existingMaropostId} in Maropost, but failed to update local status: ${localUpdErr.message}`
+			};
+		}
+
+		return {
+			ok: true,
+			action: 'updated_in_place',
+			orderId: order.id,
+			orderNumber: order.order_number,
+			finalStatus: params.targetStatus,
+			maropostOrderId: existingMaropostId,
+			previousMaropostOrderId: existingMaropostId,
+			fulfillLineCount: bundle.lines.length,
+			fulfillGrandTotal: roundTo(Number(order.grand_total ?? 0), 2),
+			childBackorder: null,
+			warnings
+		};
+	}
+
+	// Strategy === 'replace_quote': re-check live stock and split local backorders before replacing
+	const uniqueSkus = [...new Set(bundle.lines.map((line) => line.sku.trim()).filter(Boolean))];
+	let stockResult: Awaited<ReturnType<typeof fetchMaropostProductStock>>;
+	try {
+		stockResult = await fetchMaropostProductStock({ fetch: params.fetch, skus: uniqueSkus });
+	} catch (err) {
+		const message =
+			err instanceof MaropostApiError || err instanceof Error
+				? err.message
+				: 'Failed to check live stock in Maropost.';
+		const status =
+			err instanceof MaropostApiError && err.status && err.status >= 400 ? err.status : 502;
+		await persistMaropostSyncError(params.writeClient, order.id, {
+			maropost_sync_error: message
+		});
+		return { ok: false, status, error: message };
+	}
+
+	const split = computeOrderStockSplit(bundle.lines, stockResult.stockBySku);
+
+	if (split.fulfillLines.length === 0) {
+		try {
+			const cancelRes = await updateMaropostOrder(
+				buildMaropostCancelOrderPayload({
+					maropostOrderId: existingMaropostId,
+					reasonNote: 'Moved to local Backorder (0 stock available)',
+					existingInternalNotes: remoteOrder.InternalOrderNotes
+				}),
+				{ fetch: params.fetch }
+			);
+			const warnings = (cancelRes.Warnings ?? [])
+				.map((entry) => entry.Description || entry.Message || '')
+				.filter(Boolean);
+
+			const { error: moveBackErr } = await params.writeClient
+				.from('orders')
+				.update({
+					status: 'Backorder',
+					maropost_order_id: null,
+					maropost_synced_at: null,
+					maropost_sync_error: null,
+					maropost_response: cancelRes as unknown as NonNullable<Json>
+				})
+				.eq('id', order.id);
+
+			if (moveBackErr) {
+				return { ok: false, status: 500, error: moveBackErr.message };
+			}
+
+			return {
+				ok: true,
+				action: 'cancelled_to_backorder',
+				orderId: order.id,
+				orderNumber: order.order_number,
+				finalStatus: 'Backorder',
+				maropostOrderId: null,
+				previousMaropostOrderId: existingMaropostId,
+				fulfillLineCount: 0,
+				fulfillGrandTotal: 0,
+				childBackorder: null,
+				warnings
+			};
+		} catch (err) {
+			const errorMsg =
+				err instanceof MaropostApiError || err instanceof Error
+					? err.message
+					: `Failed to cancel Maropost order ${existingMaropostId} before moving to Backorder.`;
+			await persistMaropostSyncError(params.writeClient, order.id, {
+				maropost_sync_error: errorMsg
+			});
+			return { ok: false, status: 502, error: errorMsg };
+		}
+	}
+
+	const effectiveEmail = order.billing_email?.trim() || bundle.customerEmail || '';
+	if (!effectiveEmail) {
+		const errorMsg = 'A billing email address is required before creating an order in Maropost.';
+		await persistMaropostSyncError(params.writeClient, order.id, {
+			maropost_sync_error: errorMsg
+		});
+		return {
+			ok: false,
+			status: 400,
+			error: errorMsg,
+			fieldErrors: { billing_email: errorMsg }
+		};
+	}
+
+	const preSync = await ensureLinkedCustomerInMaropostForOrder({
+		writeClient: params.writeClient,
+		fetch: params.fetch,
+		orderId: order.id,
+		customerId: order.customer_id,
+		customerUsername: bundle.customerUsername,
+		newCustomerPassword: params.newCustomerPassword,
+		forceCheck: false
+	});
+	if (!preSync.ok) {
+		return preSync;
+	}
+
+	const mappedStatus = mapLocalStatusToMaropostOrderStatus(params.targetStatus) ?? 'Quote';
+	const addOrderPayload = buildMaropostAddOrderPayload({
+		orderNumber: order.order_number,
+		rootOrderNumber: bundle.rootOrderNumber,
+		customerUsername: bundle.customerUsername,
+		email: effectiveEmail,
+		billingFirstName: order.billing_first_name,
+		billingLastName: order.billing_last_name,
+		billingCompany: order.billing_company,
+		billingStreet1: order.billing_street_address,
+		billingStreet2: order.billing_street_address_2,
+		billingCity: order.billing_suburb_city,
+		billingState: order.billing_state,
+		billingPostCode: order.billing_postal_code,
+		billingCountry: order.billing_country,
+		billingPhone: order.billing_phone,
+		shippingFirstName: order.shipping_first_name,
+		shippingLastName: order.shipping_last_name,
+		shippingCompany: order.shipping_company,
+		shippingStreet1: order.shipping_street_address,
+		shippingStreet2: order.shipping_street_address_2,
+		shippingCity: order.shipping_suburb_city,
+		shippingState: order.shipping_state,
+		shippingPostCode: order.shipping_postal_code,
+		shippingCountry: order.shipping_country,
+		shippingPhone: order.shipping_phone,
+		purchaseOrderNumber: order.purchase_order_number,
+		dateRequired: order.date_required,
+		salesChannel: order.sales_channel,
+		docTemplate: order.doc_template,
+		customerInstructions: order.customer_instructions,
+		internalNotes: order.internal_notes,
+		supersedesMaropostOrderId: existingMaropostId,
+		shippingOption: order.shipping_option,
+		shippingCost: Number(order.shipping_cost ?? 0),
+		taxInclusive: order.tax_inclusive,
+		taxFreeShipping: order.tax_free_shipping,
+		orderStatus: mappedStatus,
+		lines: split.fulfillLines
+	});
+
+	const submitted = await submitAddOrderWithCustomerRetry({
+		writeClient: params.writeClient,
+		fetch: params.fetch,
+		orderId: order.id,
+		customerId: order.customer_id,
+		customerUsername: bundle.customerUsername,
+		newCustomerPassword: params.newCustomerPassword,
+		addOrderPayload
+	});
+	if (!submitted.ok) {
+		return submitted;
+	}
+
+	const { maropostOrderId: newMaropostOrderId, maropostResponse, warningMessages } = submitted;
+
+	try {
+		const cancelOldRes = await updateMaropostOrder(
+			buildMaropostCancelOrderPayload({
+				maropostOrderId: existingMaropostId,
+				reasonNote: `Superseded by Maropost Quote ${newMaropostOrderId}`,
+				existingInternalNotes: remoteOrder.InternalOrderNotes
+			}),
+			{ fetch: params.fetch }
+		);
+		if (cancelOldRes.Order.length === 0) {
+			const details = [...(cancelOldRes.Errors ?? []), ...(cancelOldRes.Warnings ?? [])];
+			warningMessages.push(
+				details.length > 0
+					? `Created replacement Quote ${newMaropostOrderId}, but could not automatically cancel previous Quote ${existingMaropostId}: ${formatMaropostErrorMessage('UpdateOrder', details)}`
+					: `Created replacement Quote ${newMaropostOrderId}, but previous Quote ${existingMaropostId} did not confirm cancellation.`
+			);
+		}
+	} catch (cancelErr) {
+		const cancelMsg = cancelErr instanceof Error ? cancelErr.message : 'Unknown error';
+		warningMessages.push(
+			`Created replacement Quote ${newMaropostOrderId}, but could not automatically cancel previous Quote ${existingMaropostId}: ${cancelMsg}`
+		);
+	}
+
+	const parentTotals = calculateOrderTotals(split.fulfillLines, {
+		taxInclusive: order.tax_inclusive,
+		taxRate: order.tax_rate,
+		shippingCost: order.shipping_cost,
+		shippingDiscountAmount: order.shipping_discount_amount,
+		taxFreeShipping: order.tax_free_shipping,
+		surchargePercent: order.surcharge_percent,
+		amountPaid: order.amount_paid
+	});
+
+	const { error: parentUpdateError } = await params.writeClient
+		.from('orders')
+		.update({
+			status: params.targetStatus,
+			maropost_order_id: newMaropostOrderId,
+			maropost_synced_at: new Date().toISOString(),
+			maropost_sync_error: null,
+			maropost_payload: addOrderPayload as unknown as NonNullable<Json>,
+			maropost_response: maropostResponse as unknown as NonNullable<Json>,
+			product_subtotal: parentTotals.productSubtotal,
+			shipping_subtotal: parentTotals.shippingSubtotal,
+			discount_subtotal: parentTotals.discountSubtotal,
+			surcharge_amount: parentTotals.surchargeAmount,
+			tax_amount: parentTotals.taxAmount,
+			grand_total: parentTotals.grandTotal,
+			amount_owed: parentTotals.amountOwed
+		})
+		.eq('id', order.id);
+
+	if (parentUpdateError) {
+		return {
+			ok: false,
+			status: 500,
+			error: `Replacement Quote ${newMaropostOrderId} was created in Maropost, but failed to update local order: ${parentUpdateError.message}`
+		};
+	}
+
+	const childBackorder = await applyPartialSplitBackorder({
+		writeClient: params.writeClient,
+		order,
+		bundleLines: bundle.lines,
+		rootOrderNumber: bundle.rootOrderNumber,
+		split,
+		maropostOrderId: newMaropostOrderId,
+		warningMessages
+	});
+
+	return {
+		ok: true,
+		action: split.mode === 'partial' ? 'replaced_and_split' : 'replaced_quote',
+		orderId: order.id,
+		orderNumber: order.order_number,
+		finalStatus: params.targetStatus,
+		maropostOrderId: newMaropostOrderId,
+		previousMaropostOrderId: existingMaropostId,
 		fulfillLineCount: split.fulfillLines.length,
 		fulfillGrandTotal: roundTo(parentTotals.grandTotal, 2),
 		childBackorder,

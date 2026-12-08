@@ -342,6 +342,102 @@ export interface MaropostAddOrderResponse extends MaropostBaseResponse {
 	Errors: MaropostMessageEntry[];
 }
 
+export interface MaropostGetOrderFilter {
+	OrderID?: string | string[];
+	OrderStatus?: string | string[];
+	Page?: number;
+	Limit?: number;
+	OutputSelector?: string[];
+	[key: string]: unknown;
+}
+
+export interface MaropostGetOrderLine {
+	OrderLineID?: string;
+	SKU?: string;
+	ProductName?: string;
+	Quantity?: string | number;
+	PickQuantity?: string | number;
+	BackorderQuantity?: string | number;
+	UnitPrice?: string | number;
+	CostPrice?: string | number;
+	PercentDiscount?: string | number;
+	ProductDiscount?: string | number;
+	TaxFree?: string | boolean;
+	ItemNotes?: string;
+	WarehouseID?: string | number;
+	WarehouseName?: string;
+	[key: string]: unknown;
+}
+
+export interface MaropostGetOrderRecord {
+	OrderID?: string;
+	OrderType?: string;
+	OrderStatus?: string;
+	Username?: string;
+	Email?: string;
+	ShippingOption?: string;
+	ShippingTotal?: string | number;
+	ShippingDiscount?: string | number;
+	TaxInclusive?: string | boolean;
+	GrandTotal?: string | number;
+	InternalOrderNotes?: string;
+	DeliveryInstruction?: string;
+	DateUpdated?: string;
+	OrderLine?: MaropostGetOrderLine | MaropostGetOrderLine[];
+	[key: string]: unknown;
+}
+
+export interface MaropostGetOrderResponse extends MaropostBaseResponse {
+	Order: MaropostGetOrderRecord[];
+}
+
+export interface MaropostUpdateOrderLineInput {
+	OrderLineID?: number;
+	OrderLineNumber?: number;
+	SKU?: string;
+	ItemDescription?: string;
+	ItemNotes?: string;
+}
+
+export interface MaropostUpdateOrderInput {
+	OrderID: string;
+	PurchaseOrderNumber?: string;
+	Email?: string;
+	BillFirstName?: string;
+	BillLastName?: string;
+	BillCompany?: string;
+	BillStreet1?: string;
+	BillStreet2?: string;
+	BillCity?: string;
+	BillState?: string;
+	BillPostCode?: string;
+	BillCountry?: string;
+	BillContactPhone?: string;
+	ShipFirstName?: string;
+	ShipLastName?: string;
+	ShipCompany?: string;
+	ShipStreet1?: string;
+	ShipStreet2?: string;
+	ShipCity?: string;
+	ShipState?: string;
+	ShipPostCode?: string;
+	ShipCountry?: string;
+	ShipContactPhone?: string;
+	DateRequired?: string;
+	SalesChannel?: string;
+	CustomerRef1?: string;
+	ShipInstructions?: string;
+	InternalOrderNotes?: string;
+	OrderStatus?: string;
+	OrderLine?: MaropostUpdateOrderLineInput[];
+}
+
+export interface MaropostUpdateOrderResponse extends MaropostBaseResponse {
+	Order: Array<{ OrderID?: string }>;
+	Warnings: MaropostMessageEntry[];
+	Errors: MaropostMessageEntry[];
+}
+
 export class MaropostApiError extends Error {
 	readonly action: string;
 	readonly status?: number;
@@ -688,6 +784,43 @@ export async function addMaropostOrder(
 			Order?: Array<{ OrderID?: string }> | { OrderID?: string };
 		}
 	>('AddOrder', { Order: toArray(order) }, options);
+
+	return {
+		...response,
+		Order: toArray(response.Order),
+		Warnings: extractMaropostWarnings(response.Messages),
+		Errors: extractMaropostErrors(response.Messages)
+	};
+}
+
+export async function getMaropostOrders(
+	filter: MaropostGetOrderFilter,
+	options: MaropostRequestOptions = {}
+): Promise<MaropostGetOrderResponse> {
+	const response = await maropostRequest<
+		MaropostBaseResponse & {
+			Order?: MaropostGetOrderRecord | MaropostGetOrderRecord[];
+		}
+	>('GetOrder', { Filter: filter }, options);
+
+	return {
+		...response,
+		Order: toArray(response.Order).map((record) => ({
+			...record,
+			OrderLine: toArray(record.OrderLine)
+		}))
+	};
+}
+
+export async function updateMaropostOrder(
+	order: MaropostUpdateOrderInput | MaropostUpdateOrderInput[],
+	options: MaropostRequestOptions = {}
+): Promise<MaropostUpdateOrderResponse> {
+	const response = await maropostRequest<
+		MaropostBaseResponse & {
+			Order?: Array<{ OrderID?: string }> | { OrderID?: string };
+		}
+	>('UpdateOrder', { Order: toArray(order) }, options);
 
 	return {
 		...response,

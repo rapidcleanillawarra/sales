@@ -3,13 +3,19 @@ import { describe, it } from 'node:test';
 import { createEmptyOrderLine } from '../src/lib/orders/constants.ts';
 import {
 	buildMaropostAddOrderPayload,
+	buildMaropostCancelOrderPayload,
+	buildMaropostUpdateOrderPayload,
 	buildNextBackorderNumber,
 	canSubmitOrderToMaropost,
+	classifyMaropostQuoteSyncStrategy,
 	computeDraftBackorderItems,
 	computeOrderStockSplit,
 	isMaropostCustomerNotFoundMessage,
+	mapLocalStatusToMaropostOrderStatus,
+	parseMaropostOrderLineNumericId,
 	recomputeMaropostSplitPreview,
 	shouldCreateMaropostOrderOnSave,
+	shouldSyncExistingMaropostQuoteOnSave,
 	type MaropostOrderSplitPreview,
 	type SplitSourceOrderLine
 } from '../src/lib/orders/maropost-order.ts';
@@ -516,5 +522,262 @@ describe('computeDraftBackorderItems', () => {
 		assert.equal(summary.taxAmount, 20.4);
 		assert.equal(summary.taxRate, 10);
 		assert.equal(summary.grandTotal, 224.4);
+	});
+});
+
+describe('synced Maropost Quote classification and UpdateOrder builders', () => {
+	it('triggers quote re-sync only when already synced and either existing or effective status is Quote', () => {
+		assert.equal(
+			shouldSyncExistingMaropostQuoteOnSave({
+				existingStatus: 'Quote',
+				effectiveStatus: 'Quote',
+				existingMaropostOrderId: '26-0015643'
+			}),
+			true
+		);
+		assert.equal(
+			shouldSyncExistingMaropostQuoteOnSave({
+				existingStatus: 'Quote',
+				effectiveStatus: 'Cancelled',
+				existingMaropostOrderId: '26-0015643'
+			}),
+			true
+		);
+		assert.equal(
+			shouldSyncExistingMaropostQuoteOnSave({
+				existingStatus: 'Quote',
+				effectiveStatus: 'Quote',
+				existingMaropostOrderId: ''
+			}),
+			false
+		);
+		assert.equal(
+			shouldSyncExistingMaropostQuoteOnSave({
+				existingStatus: 'Approved',
+				effectiveStatus: 'Dispatched',
+				existingMaropostOrderId: '26-0015643'
+			}),
+			false
+		);
+	});
+
+	it('parses Maropost composite and integer OrderLineIDs safely', () => {
+		assert.equal(parseMaropostOrderLineNumericId('26-0015643-0'), 0);
+		assert.equal(parseMaropostOrderLineNumericId('26-0015643-12'), 12);
+		assert.equal(parseMaropostOrderLineNumericId(4), 4);
+		assert.equal(parseMaropostOrderLineNumericId(''), null);
+		assert.equal(mapLocalStatusToMaropostOrderStatus('Approved'), 'New');
+		assert.equal(mapLocalStatusToMaropostOrderStatus('For Review'), null);
+	});
+
+	it('classifies metadata/note/description edits as update_in_place and line/price/shipping edits as replace_quote', () => {
+		const remoteOrder = {
+			OrderStatus: 'Quote',
+			ShippingOption: 'North',
+			ShippingTotal: '12.00',
+			TaxInclusive: 'False',
+			OrderLine: [
+				{
+					OrderLineID: '26-0015643-3',
+					SKU: '140340',
+					ProductName: 'Old Product Name',
+					Quantity: '1',
+					UnitPrice: '25.85000000',
+					CostPrice: '12.41000000',
+					PercentDiscount: '0.00',
+					ProductDiscount: '0.00',
+					ItemNotes: 'Old note'
+				},
+				{
+					OrderLineID: '26-0015643-1',
+					SKU: '140030',
+					ProductName: 'Trojan - 5L',
+					Quantity: '2',
+					UnitPrice: '24.23000000',
+					CostPrice: '11.63000000',
+					PercentDiscount: '0.00',
+					ProductDiscount: '0.00',
+					ItemNotes: '\n'
+				}
+			]
+		};
+
+		const baseLines: SplitSourceOrderLine[] = [
+			makeLine({
+				id: 1,
+				sku: '140030',
+				name: 'Trojan - 5L',
+				qty: 2,
+				unit_price: 24.23,
+				buy_price: 11.63,
+				discount_type: 'percent',
+				discount_percent: 0,
+				discount_amount: 0,
+				line_note: ''
+			}),
+			makeLine({
+				id: 2,
+				sku: '140340',
+				name: 'Renamed Product',
+				qty: 1,
+				unit_price: 25.85,
+				buy_price: 12.41,
+				discount_type: 'percent',
+				discount_percent: 0,
+				discount_amount: 0,
+				line_note: ''
+			})
+		];
+
+		// Renaming description and clearing an existing ItemNotes should update in place (using "\n" to clear)
+		const metaClassification = classifyMaropostQuoteSyncStrategy({
+			localLines: baseLines,
+			localShippingOption: 'North',
+			localShippingCost: 12,
+			localTaxInclusive: false,
+			localTaxFreeShipping: false,
+			targetLocalStatus: 'Quote',
+			remoteOrder
+		});
+		assert.equal(metaClassification.strategy, 'update_in_place');
+		assert.equal(metaClassification.matchedLineUpdates.length, 1);
+		assert.deepEqual(metaClassification.matchedLineUpdates[0], {
+			orderLineId: 3,
+			sku: '140340',
+			itemDescription: 'Renamed Product',
+			itemNotes: '\n'
+		});
+
+		// Changing quantity triggers replace_quote
+		const qtyChanged = classifyMaropostQuoteSyncStrategy({
+			localLines: [{ ...baseLines[0], qty: 3 }, baseLines[1]],
+			localShippingOption: 'North',
+			localShippingCost: 12,
+			localTaxInclusive: false,
+			localTaxFreeShipping: false,
+			targetLocalStatus: 'Quote',
+			remoteOrder
+		});
+		assert.equal(qtyChanged.strategy, 'replace_quote');
+
+		// Changing shipping cost triggers replace_quote
+		const shippingChanged = classifyMaropostQuoteSyncStrategy({
+			localLines: baseLines,
+			localShippingOption: 'North',
+			localShippingCost: 25,
+			localTaxInclusive: false,
+			localTaxFreeShipping: false,
+			targetLocalStatus: 'Quote',
+			remoteOrder
+		});
+		assert.equal(shippingChanged.strategy, 'replace_quote');
+
+		// Cancelling always updates in place
+		const cancelClassification = classifyMaropostQuoteSyncStrategy({
+			localLines: [{ ...baseLines[0], qty: 99 }],
+			localShippingOption: 'Other',
+			localShippingCost: 99,
+			localTaxInclusive: true,
+			localTaxFreeShipping: true,
+			targetLocalStatus: 'Cancelled',
+			remoteOrder
+		});
+		assert.equal(cancelClassification.strategy, 'update_in_place');
+	});
+
+	it('builds compliant UpdateOrder, CancelOrder, and superseding AddOrder payloads', () => {
+		const updatePayload = buildMaropostUpdateOrderPayload({
+			maropostOrderId: '26-0015643',
+			orderNumber: 'SO-00006',
+			orderStatus: 'Quote',
+			email: 'buyer@example.com',
+			billingFirstName: 'Alex',
+			billingLastName: 'Smith',
+			billingCompany: 'Acme Pty Ltd',
+			billingStreet1: '10 Main St',
+			billingStreet2: null,
+			billingCity: 'Sydney',
+			billingState: 'NSW',
+			billingPostCode: '2000',
+			billingCountry: 'Australia',
+			billingPhone: '0290001111',
+			shippingFirstName: 'Alex',
+			shippingLastName: 'Smith',
+			shippingCompany: 'Acme Pty Ltd',
+			shippingStreet1: '10 Main St',
+			shippingStreet2: null,
+			shippingCity: 'Sydney',
+			shippingState: 'NSW',
+			shippingPostCode: '2000',
+			shippingCountry: 'Australia',
+			shippingPhone: '0290001111',
+			purchaseOrderNumber: 'PO-55',
+			dateRequired: null,
+			salesChannel: 'Control Panel',
+			customerInstructions: 'Call on arrival',
+			internalNotes: 'Sales App Order: SO-00006',
+			matchedLineUpdates: [
+				{ orderLineId: 1, sku: '140030', itemNotes: 'Fragile' }
+			]
+		});
+
+		assert.equal(updatePayload.OrderID, '26-0015643');
+		assert.equal(updatePayload.OrderStatus, 'Quote');
+		assert.equal(updatePayload.BillCountry, 'AU');
+		assert.equal(updatePayload.OrderLine?.[0]?.OrderLineID, 1);
+		assert.equal(updatePayload.OrderLine?.[0]?.ItemNotes, 'Fragile');
+		assert.equal((updatePayload.OrderLine?.[0] as Record<string, unknown>).Quantity, undefined);
+		assert.equal((updatePayload.OrderLine?.[0] as Record<string, unknown>).UnitPrice, undefined);
+		assert.equal(updatePayload.InternalOrderNotes, 'Sales App Order: SO-00006');
+
+		const cancelPayload = buildMaropostCancelOrderPayload({
+			maropostOrderId: '26-0015643',
+			reasonNote: 'Superseded by Maropost Quote 26-0015644',
+			existingInternalNotes: 'Sales App Order: SO-00006'
+		});
+		assert.equal(cancelPayload.OrderID, '26-0015643');
+		assert.equal(cancelPayload.OrderStatus, 'Cancelled');
+		assert.match(String(cancelPayload.InternalOrderNotes), /Superseded by Maropost Quote 26-0015644/);
+
+		const addPayload = buildMaropostAddOrderPayload({
+			orderNumber: 'SO-00006',
+			email: 'buyer@example.com',
+			billingFirstName: 'Alex',
+			billingLastName: 'Smith',
+			billingCompany: 'Acme Pty Ltd',
+			billingStreet1: '10 Main St',
+			billingStreet2: null,
+			billingCity: 'Sydney',
+			billingState: 'NSW',
+			billingPostCode: '2000',
+			billingCountry: 'Australia',
+			billingPhone: null,
+			shippingFirstName: 'Alex',
+			shippingLastName: 'Smith',
+			shippingCompany: 'Acme Pty Ltd',
+			shippingStreet1: '10 Main St',
+			shippingStreet2: null,
+			shippingCity: 'Sydney',
+			shippingState: 'NSW',
+			shippingPostCode: '2000',
+			shippingCountry: 'Australia',
+			shippingPhone: null,
+			purchaseOrderNumber: null,
+			dateRequired: null,
+			salesChannel: 'Control Panel',
+			docTemplate: null,
+			customerInstructions: null,
+			internalNotes: 'Sales App Order: SO-00006',
+			supersedesMaropostOrderId: '26-0015643',
+			shippingOption: 'North',
+			shippingCost: 12,
+			taxInclusive: false,
+			taxFreeShipping: false,
+			lines: [makeLine({ sku: '140030', qty: 3, unit_price: 24.23 })]
+		});
+		assert.match(
+			String((addPayload as Record<string, unknown>).InternalOrderNotes),
+			/Supersedes Maropost Quote: 26-0015643/
+		);
 	});
 });

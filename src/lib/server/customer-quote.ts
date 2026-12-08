@@ -10,11 +10,13 @@ import {
 	type CustomerQuoteAddress,
 	type CustomerQuoteBackorderGroup,
 	type CustomerQuoteLineItem,
-	type CustomerQuotePreviewData
+	type CustomerQuotePreviewData,
+	type OrderQuoteSendLogEntry
 } from '#lib/orders/customer-quote-email.ts';
 import { parseRecipientEmails } from '#lib/orders/for-review-email.ts';
 import { getStoredEmailSettings } from './email.ts';
 import { loadOrderCreatorSummary } from './order-notifications.ts';
+import { lookupActiveProductsBySkus } from './products.ts';
 
 type OrderRow = Database['public']['Tables']['orders']['Row'];
 
@@ -25,6 +27,7 @@ export interface QuoteSourceLineRow {
 	unit_price: number | string;
 	discount_percent?: number | string | null;
 	line_total: number | string;
+	image_url?: string | null;
 }
 
 export interface QuoteSourceBackorder {
@@ -37,6 +40,7 @@ export interface QuoteSourceBackorder {
 		unitPrice: number;
 		discountPercent: number;
 		lineTotal: number;
+		imageUrl?: string | null;
 	}>;
 }
 
@@ -68,14 +72,30 @@ function buildQuoteAddress(
 	};
 }
 
-function mapQuoteLine(row: QuoteSourceLineRow): CustomerQuoteLineItem {
+function resolveLineImageUrl(
+	explicitUrl: string | null | undefined,
+	sku: string,
+	catalogImageBySku?: ReadonlyMap<string, string | null>
+): string | null {
+	const direct = explicitUrl?.trim();
+	if (direct) return direct;
+	const normalizedSku = sku.trim().toLowerCase();
+	if (!normalizedSku || !catalogImageBySku) return null;
+	return catalogImageBySku.get(normalizedSku)?.trim() || null;
+}
+
+function mapQuoteLine(
+	row: QuoteSourceLineRow,
+	catalogImageBySku?: ReadonlyMap<string, string | null>
+): CustomerQuoteLineItem {
 	return {
 		sku: row.sku ?? '',
 		title: row.name ?? '',
 		qty: Number(row.qty ?? 0),
 		unitPrice: Number(row.unit_price ?? 0),
 		discountPercent: Number(row.discount_percent ?? 0),
-		lineTotal: Number(row.line_total ?? 0)
+		lineTotal: Number(row.line_total ?? 0),
+		imageUrl: resolveLineImageUrl(row.image_url, row.sku ?? '', catalogImageBySku)
 	};
 }
 
@@ -83,6 +103,7 @@ export function buildCustomerQuotePreviewData(params: {
 	order: OrderRow;
 	lines: QuoteSourceLineRow[];
 	childBackorders: QuoteSourceBackorder[];
+	catalogImageBySku?: ReadonlyMap<string, string | null>;
 	customerSecondaryEmailsRaw?: string | null;
 	defaultSenderEmail: string;
 	currentUserName?: string | null;
@@ -92,6 +113,7 @@ export function buildCustomerQuotePreviewData(params: {
 		order,
 		lines,
 		childBackorders,
+		catalogImageBySku,
 		customerSecondaryEmailsRaw,
 		defaultSenderEmail,
 		currentUserName,
@@ -125,7 +147,8 @@ export function buildCustomerQuotePreviewData(params: {
 				qty: Number(line.qty ?? 0),
 				unitPrice: Number(line.unitPrice ?? 0),
 				discountPercent: Number(line.discountPercent ?? 0),
-				lineTotal: Number(line.lineTotal ?? 0)
+				lineTotal: Number(line.lineTotal ?? 0),
+				imageUrl: resolveLineImageUrl(line.imageUrl, line.sku, catalogImageBySku)
 			}))
 		}));
 
@@ -181,7 +204,7 @@ export function buildCustomerQuotePreviewData(params: {
 		surchargeAmount: Number(order.surcharge_amount ?? 0),
 		taxAmount: Number(order.tax_amount ?? 0),
 		grandTotal: Number(order.grand_total ?? 0),
-		lines: lines.map(mapQuoteLine),
+		lines: lines.map((line) => mapQuoteLine(line, catalogImageBySku)),
 		backorders
 	};
 }
@@ -195,7 +218,7 @@ export async function loadAuthoritativeCustomerQuotePreview(
 		supabase.from('orders').select('*').eq('id', orderId).maybeSingle(),
 		supabase
 			.from('order_lines')
-			.select('sku, name, qty, unit_price, discount_percent, line_total')
+			.select('sku, name, qty, unit_price, discount_percent, line_total, image_url')
 			.eq('order_id', orderId)
 			.order('sort_order', { ascending: true })
 			.order('id', { ascending: true }),
@@ -242,7 +265,7 @@ export async function loadAuthoritativeCustomerQuotePreview(
 	if (childBackorderRows.length > 0) {
 		const { data: childLinesRows, error: childLinesError } = await supabase
 			.from('order_lines')
-			.select('order_id, sku, name, qty, unit_price, discount_percent, line_total')
+			.select('order_id, sku, name, qty, unit_price, discount_percent, line_total, image_url')
 			.in(
 				'order_id',
 				childBackorderRows.map((row) => row.id)
@@ -262,7 +285,8 @@ export async function loadAuthoritativeCustomerQuotePreview(
 				qty: Number(row.qty ?? 0),
 				unitPrice: Number(row.unit_price ?? 0),
 				discountPercent: Number(row.discount_percent ?? 0),
-				lineTotal: Number(row.line_total ?? 0)
+				lineTotal: Number(row.line_total ?? 0),
+				imageUrl: row.image_url ?? null
 			});
 			childLinesByOrderId.set(row.order_id, bucket);
 		}
@@ -274,13 +298,70 @@ export async function loadAuthoritativeCustomerQuotePreview(
 		lines: childLinesByOrderId.get(row.id) ?? []
 	}));
 
+	const mainLines = linesRes.data ?? [];
+	const missingImageSkus = [
+		...new Set(
+			[
+				...mainLines
+					.filter((line) => !line.image_url?.trim())
+					.map((line) => line.sku?.trim() ?? ''),
+				...childBackorders.flatMap((group) =>
+					group.lines
+						.filter((line) => !line.imageUrl?.trim())
+						.map((line) => line.sku.trim())
+				)
+			].filter(Boolean)
+		)
+	];
+
+	const catalogImageBySku = new Map<string, string | null>();
+	if (missingImageSkus.length > 0) {
+		const matchedProducts = await lookupActiveProductsBySkus(supabase, missingImageSkus);
+		for (const product of matchedProducts) {
+			catalogImageBySku.set(product.sku.trim().toLowerCase(), product.image_url ?? null);
+		}
+	}
+
 	return buildCustomerQuotePreviewData({
 		order,
-		lines: linesRes.data ?? [],
+		lines: mainLines,
 		childBackorders,
+		catalogImageBySku,
 		customerSecondaryEmailsRaw: customerRes.data?.secondary_emails ?? null,
 		defaultSenderEmail: emailSettings.senderEmail,
 		currentUserName: userSummary?.name ?? null,
 		currentUserEmail: userSummary?.email ?? currentUser.email ?? null
 	});
+}
+
+export async function loadOrderQuoteSendLogs(
+	supabase: SupabaseClient<Database>,
+	orderId: number
+): Promise<OrderQuoteSendLogEntry[]> {
+	const { data, error } = await supabase
+		.from('order_quote_logs')
+		.select(
+			'id, order_id, sent_by, sent_by_name, sent_by_email, from_email, to_recipients, cc_recipients, subject, included_backorders, sent_at'
+		)
+		.eq('order_id', orderId)
+		.order('sent_at', { ascending: false })
+		.order('id', { ascending: false });
+
+	if (error || !data) {
+		return [];
+	}
+
+	return data.map((row) => ({
+		id: row.id,
+		orderId: row.order_id,
+		sentBy: row.sent_by,
+		sentByName: row.sent_by_name,
+		sentByEmail: row.sent_by_email,
+		fromEmail: row.from_email,
+		toRecipients: Array.isArray(row.to_recipients) ? row.to_recipients : [],
+		ccRecipients: Array.isArray(row.cc_recipients) ? row.cc_recipients : [],
+		subject: row.subject,
+		includedBackorders: Boolean(row.included_backorders),
+		sentAt: row.sent_at
+	}));
 }

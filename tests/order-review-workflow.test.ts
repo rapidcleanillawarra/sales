@@ -935,5 +935,113 @@ describe('Customer quote email builder & sender resolution', () => {
 		assert.doesNotMatch(withoutBackorders.html, /BO-00010/);
 		assert.doesNotMatch(withoutBackorders.text, /Items on Backorder/);
 		assert.doesNotMatch(withoutBackorders.html, />Discount</);
+		assert.doesNotMatch(withoutBackorders.html, /<img\b/i);
+	});
+
+	it('renders safe product thumbnails on quote and backorder lines and filters unsafe URLs', () => {
+		const emailWithImages = buildCustomerQuoteEmail({
+			orderId: 22,
+			orderNumber: 'SO-00022',
+			orderType: 'Quote',
+			status: 'Quote Ready',
+			createdAt: '2026-12-08T10:00:00.000Z',
+			customerDisplayName: 'Clean Co',
+			taxInclusive: true,
+			taxRate: 10,
+			productSubtotal: 150,
+			discountSubtotal: 0,
+			shippingCost: 0,
+			surchargeAmount: 0,
+			taxAmount: 13.64,
+			grandTotal: 150,
+			lines: [
+				{
+					sku: 'CLEAN-01',
+					title: 'Floor Cleaner',
+					qty: 1,
+					unitPrice: 100,
+					discountPercent: 0,
+					lineTotal: 100,
+					imageUrl: 'https://cdn.example.com/img.png?w=200&h=200'
+				},
+				{
+					sku: 'CLEAN-02',
+					title: 'Spray Bottle',
+					qty: 1,
+					unitPrice: 50,
+					discountPercent: 0,
+					lineTotal: 50,
+					imageUrl: 'javascript:alert(1)'
+				}
+			],
+			includeBackorders: true,
+			backorders: [
+				{
+					orderNumber: 'BO-00023',
+					status: 'Backorder',
+					lines: [
+						{
+							sku: 'MOP-99',
+							title: 'Mop Head',
+							qty: 2,
+							unitPrice: 20,
+							discountPercent: 0,
+							lineTotal: 40,
+							imageUrl: 'https://cdn.example.com/mop.jpg?size=small&fmt=webp'
+						},
+						{
+							sku: 'MOP-100',
+							title: 'Mop Handle',
+							qty: 1,
+							unitPrice: 15,
+							discountPercent: 0,
+							lineTotal: 15,
+							imageUrl: null
+						}
+					]
+				}
+			]
+		});
+
+		assert.match(
+			emailWithImages.html,
+			/<img src="https:\/\/cdn\.example\.com\/img\.png\?w=200&amp;h=200" alt="Floor Cleaner" width="48" height="48"/
+		);
+		assert.match(
+			emailWithImages.html,
+			/<img src="https:\/\/cdn\.example\.com\/mop\.jpg\?size=small&amp;fmt=webp" alt="Mop Head" width="36" height="36"/
+		);
+		assert.doesNotMatch(emailWithImages.html, /javascript:/i);
+
+		const emailWithOnlyUnsafeUrl = buildCustomerQuoteEmail({
+			orderId: 23,
+			orderNumber: 'SO-00023',
+			orderType: 'Quote',
+			status: 'Quote Ready',
+			createdAt: '2026-12-08T10:00:00.000Z',
+			customerDisplayName: 'Clean Co',
+			taxInclusive: true,
+			taxRate: 10,
+			productSubtotal: 50,
+			discountSubtotal: 0,
+			shippingCost: 0,
+			surchargeAmount: 0,
+			taxAmount: 4.55,
+			grandTotal: 50,
+			lines: [
+				{
+					sku: 'CLEAN-02',
+					title: 'Spray Bottle',
+					qty: 1,
+					unitPrice: 50,
+					discountPercent: 0,
+					lineTotal: 50,
+					imageUrl: 'data:text/html,<script>alert(1)</script>'
+				}
+			],
+			includeBackorders: false,
+			backorders: []
+		});
+		assert.doesNotMatch(emailWithOnlyUnsafeUrl.html, /<img\b/i);
 	});
 });

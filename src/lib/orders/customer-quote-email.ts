@@ -2,6 +2,20 @@ import type { OrderType } from './constants.ts';
 
 export const DEFAULT_TENANT_EMAIL_DOMAINS = ['rapidcleanillawarra.com.au'] as const;
 
+export interface OrderQuoteSendLogEntry {
+	id: number;
+	orderId: number;
+	sentBy: string | null;
+	sentByName: string | null;
+	sentByEmail: string;
+	fromEmail: string;
+	toRecipients: string[];
+	ccRecipients: string[];
+	subject: string;
+	includedBackorders: boolean;
+	sentAt: string;
+}
+
 export interface CustomerQuoteLineItem {
 	sku: string;
 	title: string;
@@ -9,6 +23,7 @@ export interface CustomerQuoteLineItem {
 	unitPrice: number;
 	discountPercent: number;
 	lineTotal: number;
+	imageUrl?: string | null;
 }
 
 export interface CustomerQuoteBackorderGroup {
@@ -212,6 +227,63 @@ function formatAddressLines(address: CustomerQuoteAddress | null | undefined): s
 	return lines;
 }
 
+function sanitizeEmailImageUrl(url: string | null | undefined): string | null {
+	if (typeof url !== 'string') return null;
+	const trimmed = url.trim();
+	if (!trimmed || trimmed.length > 1000) return null;
+	return /^https?:\/\//i.test(trimmed) ? trimmed : null;
+}
+
+function renderQuoteItemCellContent(params: {
+	line: CustomerQuoteLineItem;
+	showThumbnailColumn: boolean;
+	thumbnailSize: number;
+	imgBorderColor: string;
+	placeholderBorderColor: string;
+	placeholderBgColor: string;
+	inlineSku?: boolean;
+}): string {
+	const {
+		line,
+		showThumbnailColumn,
+		thumbnailSize,
+		imgBorderColor,
+		placeholderBorderColor,
+		placeholderBgColor,
+		inlineSku = false
+	} = params;
+	const titleText = line.title || line.sku || 'Item';
+	const skuHtml = line.sku
+		? inlineSku
+			? ` <span style="font-family:monospace;font-size:11px;color:#64748b;">(${escapeHtml(line.sku)})</span>`
+			: `<div style="margin-top:2px;font-family:monospace;font-size:11px;color:#64748b;">SKU: ${escapeHtml(line.sku)}</div>`
+		: '';
+	const textBlock = inlineSku
+		? `<strong>${escapeHtml(titleText)}</strong>${skuHtml}`
+		: `<div style="font-size:13px;font-weight:600;color:#0f172a;">${escapeHtml(titleText)}</div>${skuHtml}`;
+
+	if (!showThumbnailColumn) {
+		return textBlock;
+	}
+
+	const safeImageUrl = sanitizeEmailImageUrl(line.imageUrl);
+	const radius = thumbnailSize >= 44 ? 6 : 4;
+	const thumbHtml = safeImageUrl
+		? `<img src="${escapeHtml(safeImageUrl)}" alt="${escapeHtml(titleText)}" width="${thumbnailSize}" height="${thumbnailSize}" style="display:block;width:${thumbnailSize}px;height:${thumbnailSize}px;object-fit:contain;background-color:#ffffff;border:1px solid ${imgBorderColor};border-radius:${radius}px;" />`
+		: `<div style="width:${thumbnailSize}px;height:${thumbnailSize}px;background-color:${placeholderBgColor};border:1px dashed ${placeholderBorderColor};border-radius:${radius}px;"></div>`;
+
+	return `<table role="presentation" cellpadding="0" cellspacing="0" style="border-collapse:collapse;">
+		<tr>
+			<td style="width:${thumbnailSize + 10}px;padding-right:10px;vertical-align:${inlineSku ? 'middle' : 'top'};">
+				${thumbHtml}
+			</td>
+			<td style="vertical-align:${inlineSku ? 'middle' : 'top'};">
+				${textBlock}
+			</td>
+		</tr>
+	</table>`;
+}
+
 export function buildCustomerQuoteEmail(ctx: CustomerQuoteEmailContext): {
 	subject: string;
 	html: string;
@@ -228,6 +300,7 @@ export function buildCustomerQuoteEmail(ctx: CustomerQuoteEmailContext): {
 	const issuedDate = formatDisplayDate(ctx.createdAt);
 	const requiredDate = formatDisplayDate(ctx.dateRequired);
 	const hasDiscounts = ctx.lines.some((line) => Number(line.discountPercent) > 0);
+	const hasLineImages = ctx.lines.some((line) => Boolean(sanitizeEmailImageUrl(line.imageUrl)));
 	const billingAddressLines = formatAddressLines(ctx.billingAddress);
 	const shippingAddressLines = formatAddressLines(ctx.shippingAddress);
 	const backorderGroups = ctx.includeBackorders
@@ -248,12 +321,14 @@ export function buildCustomerQuoteEmail(ctx: CustomerQuoteEmailContext): {
 
 						return `<tr>
 							<td style="padding:10px 12px;border-bottom:1px solid #e2e8f0;vertical-align:top;">
-								<div style="font-size:13px;font-weight:600;color:#0f172a;">${escapeHtml(line.title || line.sku || 'Item')}</div>
-								${
-									line.sku
-										? `<div style="margin-top:2px;font-family:monospace;font-size:11px;color:#64748b;">SKU: ${escapeHtml(line.sku)}</div>`
-										: ''
-								}
+								${renderQuoteItemCellContent({
+									line,
+									showThumbnailColumn: hasLineImages,
+									thumbnailSize: 48,
+									imgBorderColor: '#e2e8f0',
+									placeholderBorderColor: '#cbd5e1',
+									placeholderBgColor: '#f8fafc'
+								})}
 							</td>
 							<td style="padding:10px 10px;border-bottom:1px solid #e2e8f0;text-align:right;font-size:13px;color:#0f172a;white-space:nowrap;">${escapeHtml(formatQty(line.qty))}</td>
 							<td style="padding:10px 10px;border-bottom:1px solid #e2e8f0;text-align:right;font-size:13px;color:#0f172a;white-space:nowrap;">${escapeHtml(formatCurrency(line.unitPrice))}</td>
@@ -358,8 +433,11 @@ export function buildCustomerQuoteEmail(ctx: CustomerQuoteEmailContext): {
 						The following items are currently on backorder pending stock availability and are listed separately for your reference:
 					</p>
 					${backorderGroups
-						.map(
-							(group) => `<div style="margin-top:10px;background:#ffffff;border:1px solid #fcd34d;border-radius:6px;overflow:hidden;">
+						.map((group) => {
+							const groupHasImages = group.lines.some((line) =>
+								Boolean(sanitizeEmailImageUrl(line.imageUrl))
+							);
+							return `<div style="margin-top:10px;background:#ffffff;border:1px solid #fcd34d;border-radius:6px;overflow:hidden;">
 								<div style="padding:7px 12px;background:#fef3c7;font-size:12px;font-weight:600;color:#92400e;">
 									${escapeHtml(group.orderNumber)} — ${escapeHtml(group.status)}
 								</div>
@@ -367,23 +445,26 @@ export function buildCustomerQuoteEmail(ctx: CustomerQuoteEmailContext): {
 									${group.lines
 										.map(
 											(line) => `<tr>
-												<td style="padding:7px 12px;border-top:1px solid #fef3c7;font-size:12px;color:#0f172a;">
-													<strong>${escapeHtml(line.title || line.sku)}</strong>
-													${
-														line.sku
-															? ` <span style="font-family:monospace;font-size:11px;color:#64748b;">(${escapeHtml(line.sku)})</span>`
-															: ''
-													}
+												<td style="padding:7px 12px;border-top:1px solid #fef3c7;font-size:12px;color:#0f172a;vertical-align:middle;">
+													${renderQuoteItemCellContent({
+														line,
+														showThumbnailColumn: groupHasImages,
+														thumbnailSize: 36,
+														imgBorderColor: '#fcd34d',
+														placeholderBorderColor: '#fcd34d',
+														placeholderBgColor: '#fffbeb',
+														inlineSku: true
+													})}
 												</td>
-												<td style="padding:7px 12px;border-top:1px solid #fef3c7;text-align:right;font-size:12px;font-weight:600;color:#0f172a;white-space:nowrap;">
+												<td style="padding:7px 12px;border-top:1px solid #fef3c7;text-align:right;font-size:12px;font-weight:600;color:#0f172a;white-space:nowrap;vertical-align:middle;">
 													Qty: ${escapeHtml(formatQty(line.qty))}
 												</td>
 											</tr>`
 										)
 										.join('')}
 								</table>
-							</div>`
-						)
+							</div>`;
+						})
 						.join('')}
 				</div>`
 			: '';

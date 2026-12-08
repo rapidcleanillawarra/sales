@@ -34,6 +34,7 @@
 	let emailSyncNonce = $state(0);
 	let sendQuoteDrawerOpen = $state(false);
 	let sendQuoteSending = $state(false);
+	let quoteLogExpanded = $state(false);
 
 	let maropostModalOpen = $state(false);
 	let maropostPreviewLoading = $state(false);
@@ -359,6 +360,19 @@
 				return 'bg-indigo-50 text-indigo-700 ring-indigo-600/20';
 		}
 	}
+	function formatQuoteLogTimestamp(iso: string): string {
+		const date = new Date(iso);
+		if (Number.isNaN(date.getTime())) return iso;
+		return date.toLocaleString('en-AU', {
+			day: '2-digit',
+			month: 'short',
+			year: 'numeric',
+			hour: '2-digit',
+			minute: '2-digit',
+			timeZone: 'Australia/Sydney'
+		});
+	}
+
 	async function handleQuoteSent(result: {
 		sentAt: string;
 		sentTo: string;
@@ -418,14 +432,6 @@
 				{#if data.maropostOrderId}
 					<span class="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-medium text-emerald-700 ring-1 ring-emerald-600/20 ring-inset">
 						Maropost Synced
-					</span>
-				{/if}
-				{#if data.quoteSentAt}
-					<span
-						class="inline-flex items-center gap-1 rounded-full bg-teal-50 px-2.5 py-0.5 text-xs font-medium text-teal-800 ring-1 ring-teal-600/20 ring-inset"
-						title={data.quoteSentTo ? `Last sent to ${data.quoteSentTo}` : 'Quote sent to customer'}
-					>
-						Quote Sent
 					</span>
 				{/if}
 				{#if showLocalOrderRef}
@@ -826,6 +832,68 @@
 		</div>
 	{/if}
 
+	{#if data.quoteSendLogs.length > 0}
+		{@const latestQuoteLog = data.quoteSendLogs[0]}
+		<div class="rounded-xl border border-slate-200 bg-white px-4 py-3 shadow-xs">
+			<div class="flex flex-wrap items-center justify-between gap-2">
+				<div class="flex flex-wrap items-center gap-2 text-xs text-slate-600">
+					<span class="inline-flex items-center gap-1.5 font-semibold text-slate-900">
+						<svg class="h-4 w-4 text-slate-500" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+							<path stroke-linecap="round" stroke-linejoin="round" d="M12 6v6h4.5m4.5 0a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z" />
+						</svg>
+						Quote Sent Log ({data.quoteSendLogs.length})
+					</span>
+					<span class="text-slate-400">·</span>
+					<span>
+						Sent <span class="font-medium text-slate-800">{formatQuoteLogTimestamp(latestQuoteLog.sentAt)}</span>
+						by <span class="font-medium text-slate-800">{latestQuoteLog.sentByName || latestQuoteLog.sentByEmail || latestQuoteLog.fromEmail}</span>
+						to <span class="font-medium text-slate-800">{latestQuoteLog.toRecipients.join(', ')}</span>
+					</span>
+				</div>
+				<button
+					type="button"
+					onclick={() => (quoteLogExpanded = !quoteLogExpanded)}
+					class="text-xs font-medium text-indigo-700 hover:text-indigo-900 hover:underline"
+				>
+					{quoteLogExpanded
+						? 'Hide log'
+						: data.quoteSendLogs.length > 1
+							? `Show all (${data.quoteSendLogs.length})`
+							: 'Show details'}
+				</button>
+			</div>
+
+			{#if quoteLogExpanded}
+				<div class="mt-3 divide-y divide-slate-100 border-t border-slate-100 pt-2">
+					{#each data.quoteSendLogs as entry (entry.id)}
+						<div class="py-2 text-xs text-slate-600 first:pt-1 last:pb-0">
+							<div class="flex flex-wrap items-center justify-between gap-2">
+								<div class="font-medium text-slate-900">
+									{formatQuoteLogTimestamp(entry.sentAt)} — {entry.sentByName || entry.sentByEmail || entry.fromEmail}
+								</div>
+								<div class="flex flex-wrap items-center gap-1.5">
+									{#if entry.includedBackorders}
+										<span class="inline-flex items-center rounded-full bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-800 ring-1 ring-amber-600/20 ring-inset">
+											Includes backorders
+										</span>
+									{/if}
+									<span class="font-mono text-[11px] text-slate-500">From: {entry.fromEmail}</span>
+								</div>
+							</div>
+							<div class="mt-0.5 flex flex-wrap gap-x-4 gap-y-0.5 text-[11px] text-slate-500">
+								<span><strong class="font-medium text-slate-700">To:</strong> {entry.toRecipients.join(', ')}</span>
+								{#if entry.ccRecipients.length > 0}
+									<span><strong class="font-medium text-slate-700">CC:</strong> {entry.ccRecipients.join(', ')}</span>
+								{/if}
+								<span><strong class="font-medium text-slate-700">Subject:</strong> {entry.subject}</span>
+							</div>
+						</div>
+					{/each}
+				</div>
+			{/if}
+		</div>
+	{/if}
+
 	<OrderForm
 		mode="edit"
 		orderId={data.orderId}
@@ -862,8 +930,7 @@
 	bind:open={sendQuoteDrawerOpen}
 	bind:sending={sendQuoteSending}
 	previewData={data.quotePreviewData}
-	lastSentAt={data.quoteSentAt}
-	lastSentTo={data.quoteSentTo}
+	sendLogs={data.quoteSendLogs}
 	onSent={handleQuoteSent}
 />
 

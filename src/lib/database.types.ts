@@ -495,6 +495,59 @@ export type Database = {
           },
         ]
       }
+      order_quote_logs: {
+        Row: {
+          cc_recipients: string[]
+          created_at: string
+          from_email: string
+          id: number
+          included_backorders: boolean
+          order_id: number
+          sent_at: string
+          sent_by: string | null
+          sent_by_email: string
+          sent_by_name: string | null
+          subject: string
+          to_recipients: string[]
+        }
+        Insert: {
+          cc_recipients?: string[]
+          created_at?: string
+          from_email: string
+          id?: never
+          included_backorders?: boolean
+          order_id: number
+          sent_at?: string
+          sent_by?: string | null
+          sent_by_email?: string
+          sent_by_name?: string | null
+          subject?: string
+          to_recipients?: string[]
+        }
+        Update: {
+          cc_recipients?: string[]
+          created_at?: string
+          from_email?: string
+          id?: never
+          included_backorders?: boolean
+          order_id?: number
+          sent_at?: string
+          sent_by?: string | null
+          sent_by_email?: string
+          sent_by_name?: string | null
+          subject?: string
+          to_recipients?: string[]
+        }
+        Relationships: [
+          {
+            foreignKeyName: "order_quote_logs_order_id_fkey"
+            columns: ["order_id"]
+            isOneToOne: false
+            referencedRelation: "orders"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       orders: {
         Row: {
           amount_owed: number

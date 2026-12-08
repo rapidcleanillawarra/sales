@@ -28,7 +28,10 @@ import {
 import { parseAndValidateOrderForm } from '#lib/orders/validation.ts';
 import { requireAdmin, requireRole } from '#lib/server/auth.ts';
 import { checkInlineCustomerUsernameConflict } from '#lib/server/customer-maropost.ts';
-import { buildCustomerQuotePreviewData } from '#lib/server/customer-quote.ts';
+import {
+	buildCustomerQuotePreviewData,
+	loadOrderQuoteSendLogs
+} from '#lib/server/customer-quote.ts';
 import { getStoredEmailSettings } from '#lib/server/email.ts';
 import {
 	executeOrderMaropostPush,
@@ -111,7 +114,8 @@ export const load: PageServerLoad = async ({ locals, params, url }) => {
 		relatedBackordersRes,
 		orderEmails,
 		storedEmailSettings,
-		currentUserSummary
+		currentUserSummary,
+		quoteSendLogs
 	] = await Promise.all([
 		order.customer_id
 			? loadCustomerWithAddresses(supabase, order.customer_id)
@@ -137,7 +141,8 @@ export const load: PageServerLoad = async ({ locals, params, url }) => {
 			.order('id', { ascending: true }),
 		loadOrderEmails(supabase, order.id),
 		getStoredEmailSettings(supabase),
-		loadOrderCreatorSummary(supabase, user.id)
+		loadOrderCreatorSummary(supabase, user.id),
+		loadOrderQuoteSendLogs(supabase, order.id)
 	]);
 
 	const parentOrder = parentOrderRes.data
@@ -391,10 +396,15 @@ export const load: PageServerLoad = async ({ locals, params, url }) => {
 		? storedEmailSettings.forReviewRecipients
 		: ([] as string[]);
 
+	const catalogImageBySku = new Map(
+		Array.from(matchedCatalogBySku.entries(), ([sku, product]) => [sku, product.image_url ?? null])
+	);
+
 	const quotePreviewData = buildCustomerQuotePreviewData({
 		order,
 		lines: dbLines,
 		childBackorders,
+		catalogImageBySku,
 		customerSecondaryEmailsRaw: initialCustomer?.secondary_emails ?? null,
 		defaultSenderEmail: storedEmailSettings.senderEmail,
 		currentUserName: currentUserSummary?.name ?? null,
@@ -421,8 +431,7 @@ export const load: PageServerLoad = async ({ locals, params, url }) => {
 		orderEmails,
 		emailsLastSyncedAt: order.emails_last_synced_at ?? null,
 		quotePreviewData,
-		quoteSentAt: order.quote_sent_at ?? null,
-		quoteSentTo: order.quote_sent_to ?? null,
+		quoteSendLogs,
 		created,
 		reviewNotified,
 		reviewNotifyRecipients,

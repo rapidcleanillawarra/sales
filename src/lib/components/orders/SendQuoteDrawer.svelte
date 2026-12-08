@@ -3,7 +3,8 @@
 	import {
 		buildCustomerQuoteEmail,
 		toCustomerQuoteEmailContext,
-		type CustomerQuotePreviewData
+		type CustomerQuotePreviewData,
+		type OrderQuoteSendLogEntry
 	} from '#lib/orders/customer-quote-email.ts';
 	import { parseRecipientEmails } from '#lib/orders/for-review-email.ts';
 
@@ -18,8 +19,7 @@
 		open?: boolean;
 		sending?: boolean;
 		previewData: CustomerQuotePreviewData;
-		lastSentAt?: string | null;
-		lastSentTo?: string | null;
+		sendLogs?: OrderQuoteSendLogEntry[];
 		onSent?: (result: QuoteSentResult) => void | Promise<void>;
 	}
 
@@ -27,8 +27,7 @@
 		open = $bindable(false),
 		sending = $bindable(false),
 		previewData,
-		lastSentAt = null,
-		lastSentTo = null,
+		sendLogs = [],
 		onSent
 	}: Props = $props();
 
@@ -244,14 +243,18 @@
 					</div>
 				{/if}
 
-				{#if lastSentAt}
-					<div class="rounded-lg border border-teal-200 bg-teal-50/80 px-4 py-2.5 text-xs text-teal-900">
-						<span class="font-semibold">Previously sent</span>
-						on {formatTimestamp(lastSentAt)}
-						{#if lastSentTo}
-							to <span class="font-medium">{lastSentTo}</span>
-						{/if}
-						. Confirming below will send an updated quote email.
+				{#if sendLogs.length > 0}
+					{@const latestLog = sendLogs[0]}
+					<div class="rounded-lg border border-slate-200 bg-white px-4 py-2.5 text-xs text-slate-700">
+						<span class="font-semibold text-slate-900">
+							{sendLogs.length === 1 ? 'Quote sent log:' : `Sent ${sendLogs.length} times — latest:`}
+						</span>
+						{formatTimestamp(latestLog.sentAt)} by{' '}
+						<span class="font-medium text-slate-900">
+							{latestLog.sentByName || latestLog.sentByEmail || latestLog.fromEmail}
+						</span>
+						to <span class="font-medium text-slate-900">{latestLog.toRecipients.join(', ')}</span>.
+						Confirming below will send another copy and record a new log entry.
 					</div>
 				{/if}
 
@@ -425,7 +428,7 @@
 			<!-- Sticky Footer -->
 			<div class="flex shrink-0 flex-wrap items-center justify-between gap-3 border-t border-slate-200 bg-white px-5 py-3.5">
 				<p class="text-xs text-slate-500">
-					Order status stays <span class="font-medium text-slate-700">{previewData.status}</span> after sending.
+					Sending a quote is optional. Order status stays <span class="font-medium text-slate-700">{previewData.status}</span>.
 				</p>
 				<div class="flex items-center gap-2.5">
 					<button

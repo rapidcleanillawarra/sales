@@ -122,22 +122,39 @@ export const POST: RequestHandler = async ({ locals, request, url }) => {
 	const recordedTo = [...toParsed.recipients, ...ccRecipients].join(', ');
 	const writer = getSupabaseAdminClient() ?? supabase;
 
-	const { error: updateError } = await writer
-		.from('orders')
-		.update({
-			quote_sent_at: sentAt,
-			quote_sent_to: recordedTo,
-			quote_sent_by: user.id
-		})
-		.eq('id', orderId);
+	const [{ error: logError }, { error: updateError }] = await Promise.all([
+		writer.from('order_quote_logs').insert({
+			order_id: orderId,
+			sent_by: user.id,
+			sent_by_name: preview.sender.senderName,
+			sent_by_email: user.email ?? preview.sender.fromEmail,
+			from_email: preview.sender.fromEmail,
+			to_recipients: toParsed.recipients,
+			cc_recipients: ccRecipients,
+			subject: rendered.subject,
+			included_backorders: includeBackorders && preview.backorders.length > 0,
+			sent_at: sentAt
+		}),
+		writer
+			.from('orders')
+			.update({
+				quote_sent_at: sentAt,
+				quote_sent_to: recordedTo,
+				quote_sent_by: user.id
+			})
+			.eq('id', orderId)
+	]);
+
+	const warnings = [
+		logError ? `failed to append quote log entry (${logError.message})` : null,
+		updateError ? `failed to update quote timestamp (${updateError.message})` : null
+	].filter((item): item is string => Boolean(item));
 
 	return json({
 		ok: true,
 		sentAt,
 		sentTo: recordedTo,
 		fromEmail: preview.sender.fromEmail,
-		warning: updateError
-			? `Email sent, but failed to record quote tracking timestamp: ${updateError.message}`
-			: null
+		warning: warnings.length > 0 ? `Email sent, but ${warnings.join('; ')}.` : null
 	});
 };

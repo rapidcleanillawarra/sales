@@ -21,6 +21,13 @@ import {
 	parseRecipientEmails,
 	shouldNotifyOrderForReview
 } from '../src/lib/orders/for-review-email.ts';
+import {
+	groupOrderEmailsIntoThreads,
+	matchesOrderNumberToken,
+	normalizeInternetMessageId,
+	splitQuotedEmailBody,
+	type OrderEmailMessage
+} from '../src/lib/orders/order-emails.ts';
 
 function buildOrderFormData(lines: unknown[], overrides: Record<string, string> = {}): FormData {
 	const fd = new FormData();
@@ -312,7 +319,7 @@ describe('Quote Ready workflow transitions and guards', () => {
 			orderUrl: 'https://sales.example.com/admin/orders/42'
 		});
 
-		assert.equal(syncedEmail.subject, 'Quote Ready: 25-001234 — Acme & <Co> "Pty"');
+		assert.equal(syncedEmail.subject, 'Quote Ready: 25-001234 [ORD-10042] — Acme & <Co> "Pty"');
 		assert.match(syncedEmail.html, /Hi Alex &lt;Sales&gt;,/);
 		assert.match(syncedEmail.html, /25-001234 is Quote Ready/);
 		assert.match(syncedEmail.html, /Local Reference/);
@@ -508,7 +515,7 @@ describe('For Review email notifications', () => {
 			orderUrl: 'https://sales.example.com/admin/orders/91'
 		});
 
-		assert.equal(email.subject, 'For Review: 25-009100 — Illawarra Cleaners');
+		assert.equal(email.subject, 'For Review: 25-009100 [ORD-10091] — Illawarra Cleaners');
 		assert.match(email.html, /Status Changed To For Review/);
 		assert.match(email.html, /moved from <strong>Quote Ready<\/strong> to <strong>For Review<\/strong>/);
 		assert.match(email.html, /Local Reference/);
@@ -519,5 +526,142 @@ describe('For Review email notifications', () => {
 		assert.doesNotMatch(email.html, /preliminary/);
 		assert.match(email.text, /Status: For Review \(was Quote Ready\)/);
 		assert.match(email.text, /Local Reference: ORD-10091/);
+	});
+});
+
+describe('Order email conversation helpers', () => {
+	it('matches exact order_number tokens without matching backorders or longer numbers', () => {
+		assert.equal(matchesOrderNumberToken('For Review: SO-00042 — Acme', 'SO-00042'), true);
+		assert.equal(
+			matchesOrderNumberToken('Quote Ready: 25-001234 [SO-00042] — Acme', 'SO-00042'),
+			true
+		);
+		assert.equal(matchesOrderNumberToken('Please check so-00042.', 'SO-00042'), true);
+		assert.equal(matchesOrderNumberToken('Backorder SO-00042-BO1 update', 'SO-00042'), false);
+		assert.equal(matchesOrderNumberToken('Order SO-000420 inquiry', 'SO-00042'), false);
+		assert.equal(matchesOrderNumberToken('Backorder SO-00042-BO1 update', 'SO-00042-BO1'), true);
+		assert.equal(matchesOrderNumberToken(null, 'SO-00042'), false);
+	});
+
+	it('normalizes internetMessageId and falls back cleanly', () => {
+		assert.equal(
+			normalizeInternetMessageId(' <ABC123@RapidClean.local> ', 'graph-1'),
+			'<abc123@rapidclean.local>'
+		);
+		assert.equal(normalizeInternetMessageId('   ', 'Graph-MSG-1'), 'graph:graph-msg-1');
+	});
+
+	it('splits Outlook, Gmail, and > quoted reply chains while keeping standalone text intact', () => {
+		const outlookReply = [
+			'Hi team, stock arrives Thursday.',
+			'',
+			'Thanks,',
+			'Marketing',
+			'',
+			'From: Orders <orders@rapidcleanillawarra.com.au>',
+			'Sent: Tuesday, 8 December 2026 6:30 PM',
+			'To: Marketing',
+			'Subject: For Review: SO-00042',
+			'',
+			'Original body here'
+		].join('\n');
+
+		assert.deepEqual(splitQuotedEmailBody(outlookReply), {
+			latestText: 'Hi team, stock arrives Thursday.\n\nThanks,\nMarketing',
+			quotedText: [
+				'From: Orders <orders@rapidcleanillawarra.com.au>',
+				'Sent: Tuesday, 8 December 2026 6:30 PM',
+				'To: Marketing',
+				'Subject: For Review: SO-00042',
+				'',
+				'Original body here'
+			].join('\n')
+		});
+
+		const gmailReply = [
+			'Approved to proceed.',
+			'',
+			'On Tue, 8 Dec 2026 at 18:45, Sam <sam@rapidcleanillawarra.com.au> wrote:',
+			'> Please review SO-00042'
+		].join('\n');
+
+		assert.deepEqual(splitQuotedEmailBody(gmailReply), {
+			latestText: 'Approved to proceed.',
+			quotedText:
+				'On Tue, 8 Dec 2026 at 18:45, Sam <sam@rapidcleanillawarra.com.au> wrote:\n> Please review SO-00042'
+		});
+
+		const plain = 'Fresh standalone email\nWith two lines';
+		assert.deepEqual(splitQuotedEmailBody(plain), {
+			latestText: plain,
+			quotedText: null
+		});
+	});
+
+	it('groups messages into multiple threads sorted by latest activity with chronological replies', () => {
+		const makeMsg = (overrides: Partial<OrderEmailMessage>): OrderEmailMessage => ({
+			id: 1,
+			orderId: 42,
+			internetMessageId: '<m1@local>',
+			graphMessageId: 'g1',
+			graphConversationId: 'conv-1',
+			sourceMailbox: 'orders@rapidcleanillawarra.com.au',
+			subject: 'For Review: SO-00042',
+			fromName: 'Orders',
+			fromEmail: 'orders@rapidcleanillawarra.com.au',
+			toRecipients: [{ address: 'marketing@rapidcleanillawarra.com.au', name: 'Marketing' }],
+			ccRecipients: [],
+			bodyPreview: 'Preview',
+			bodyText: 'Body',
+			hasAttachments: false,
+			sentAt: '2026-12-08T08:00:00.000Z',
+			syncedAt: '2026-12-08T09:00:00.000Z',
+			...overrides
+		});
+
+		const threads = groupOrderEmailsIntoThreads([
+			makeMsg({
+				id: 2,
+				internetMessageId: '<m2@local>',
+				graphConversationId: 'conv-1',
+				subject: 'Re: For Review: SO-00042',
+				fromName: 'Marketing',
+				fromEmail: 'marketing@rapidcleanillawarra.com.au',
+				sentAt: '2026-12-08T08:15:00.000Z'
+			}),
+			makeMsg({
+				id: 1,
+				internetMessageId: '<m1@local>',
+				graphConversationId: 'conv-1',
+				subject: 'For Review: SO-00042',
+				sentAt: '2026-12-08T08:00:00.000Z'
+			}),
+			makeMsg({
+				id: 3,
+				internetMessageId: '<m3@local>',
+				graphConversationId: 'conv-2',
+				subject: 'Supplier ETA for SO-00042',
+				fromName: null,
+				fromEmail: 'supplier@example.com',
+				hasAttachments: true,
+				sentAt: '2026-12-08T09:30:00.000Z'
+			})
+		]);
+
+		assert.equal(threads.length, 2);
+		assert.equal(threads[0].conversationId, 'conv-2');
+		assert.equal(threads[0].subject, 'Supplier ETA for SO-00042');
+		assert.equal(threads[0].hasAttachments, true);
+
+		assert.equal(threads[1].conversationId, 'conv-1');
+		assert.equal(threads[1].subject, 'For Review: SO-00042');
+		assert.equal(threads[1].messageCount, 2);
+		assert.deepEqual(
+			threads[1].messages.map((m) => m.id),
+			[1, 2]
+		);
+		assert.ok(
+			threads[1].participants.includes('Marketing <marketing@rapidcleanillawarra.com.au>')
+		);
 	});
 });

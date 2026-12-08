@@ -2,6 +2,7 @@
 	import { enhance } from '$app/forms';
 	import { invalidateAll } from '$app/navigation';
 	import { isSuperAdmin } from '#lib/auth/rbac.ts';
+	import OrderEmailConversationsSection from '#lib/components/orders/OrderEmailConversationsSection.svelte';
 	import OrderForm from '#lib/components/orders/OrderForm.svelte';
 	import {
 		formatCurrency,
@@ -399,6 +400,12 @@
 						Ref: {data.orderNumber}
 					</span>
 				{/if}
+				<a
+					href="#email-conversations"
+					class="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-medium text-slate-700 ring-1 ring-slate-300/70 ring-inset transition-colors hover:bg-slate-200/70"
+				>
+					Emails ({data.orderEmails.length})
+				</a>
 			</div>
 			<p class="mt-1 text-sm text-slate-600">{data.displayName}</p>
 		</div>
@@ -738,6 +745,13 @@
 		{fieldErrors}
 		formError={formError && formError !== displayedMaropostError ? formError : null}
 		cancelHref="/admin/orders"
+	/>
+
+	<OrderEmailConversationsSection
+		orderId={data.orderId}
+		orderNumber={data.orderNumber}
+		initialMessages={data.orderEmails}
+		initialLastSyncedAt={data.emailsLastSyncedAt}
 	/>
 </div>
 

@@ -161,7 +161,9 @@ export function buildQuoteReadyEmail(ctx: QuoteReadyEmailContext): {
 	const formattedTotal = formatAudTotal(ctx.grandTotal);
 	const taxLabel = ctx.taxInclusive ? 'incl. GST' : 'excl. GST';
 	const itemsLabel = `${ctx.lineCount} item${ctx.lineCount === 1 ? '' : 's'}`;
-	const subject = `Quote Ready: ${primaryOrderNumber} — ${customerDisplayName}`;
+	const subject = showLocalRef
+		? `Quote Ready: ${primaryOrderNumber} [${localOrderNumber}] — ${customerDisplayName}`
+		: `Quote Ready: ${primaryOrderNumber} — ${customerDisplayName}`;
 
 	const html = [
 		'<!DOCTYPE html>',

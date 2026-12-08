@@ -333,6 +333,75 @@ export type Database = {
           },
         ]
       }
+      order_emails: {
+        Row: {
+          body_preview: string
+          body_text: string
+          cc_recipients: Json
+          created_at: string
+          from_email: string
+          from_name: string | null
+          graph_conversation_id: string
+          graph_message_id: string | null
+          has_attachments: boolean
+          id: number
+          internet_message_id: string
+          order_id: number
+          sent_at: string
+          source_mailbox: string
+          subject: string
+          synced_at: string
+          to_recipients: Json
+        }
+        ComputedFields: never
+        Insert: {
+          body_preview?: string
+          body_text?: string
+          cc_recipients?: Json
+          created_at?: string
+          from_email?: string
+          from_name?: string | null
+          graph_conversation_id?: string
+          graph_message_id?: string | null
+          has_attachments?: boolean
+          id?: never
+          internet_message_id: string
+          order_id: number
+          sent_at: string
+          source_mailbox?: string
+          subject?: string
+          synced_at?: string
+          to_recipients?: Json
+        }
+        Update: {
+          body_preview?: string
+          body_text?: string
+          cc_recipients?: Json
+          created_at?: string
+          from_email?: string
+          from_name?: string | null
+          graph_conversation_id?: string
+          graph_message_id?: string | null
+          has_attachments?: boolean
+          id?: never
+          internet_message_id?: string
+          order_id?: number
+          sent_at?: string
+          source_mailbox?: string
+          subject?: string
+          synced_at?: string
+          to_recipients?: Json
+        }
+        Relationships: [
+          {
+            foreignKeyName: "order_emails_order_id_fkey"
+            columns: ["order_id"]
+            isOneToOne: false
+            referencedRelation: "orders"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       order_lines: {
         Row: {
           bko: number
@@ -440,6 +509,7 @@ export type Database = {
           date_required: string | null
           discount_subtotal: number
           doc_template: string
+          emails_last_synced_at: string | null
           grand_total: number
           id: number
           internal_notes: string | null
@@ -506,6 +576,7 @@ export type Database = {
           date_required?: string | null
           discount_subtotal?: number
           doc_template?: string
+          emails_last_synced_at?: string | null
           grand_total?: number
           id?: never
           internal_notes?: string | null
@@ -571,6 +642,7 @@ export type Database = {
           date_required?: string | null
           discount_subtotal?: number
           doc_template?: string
+          emails_last_synced_at?: string | null
           grand_total?: number
           id?: never
           internal_notes?: string | null

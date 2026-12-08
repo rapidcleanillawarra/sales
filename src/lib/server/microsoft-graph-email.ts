@@ -67,6 +67,26 @@ export interface SendEmailResult {
 	sentAt: string;
 }
 
+export interface GraphMailRecipient {
+	address: string;
+	name: string | null;
+}
+
+export interface GraphMailMessage {
+	id: string;
+	conversationId: string;
+	internetMessageId: string;
+	subject: string;
+	from: GraphMailRecipient | null;
+	toRecipients: GraphMailRecipient[];
+	ccRecipients: GraphMailRecipient[];
+	bodyPreview: string;
+	bodyText: string;
+	hasAttachments: boolean;
+	isDraft: boolean;
+	sentAt: string;
+}
+
 export type EmailSendErrorStage = 'config' | 'validation' | 'auth' | 'send';
 
 export class EmailSendError extends Error {
@@ -611,4 +631,227 @@ export async function sendGraphEmail(
 		requestId,
 		sentAt: new Date().toISOString()
 	};
+}
+
+const GRAPH_MAIL_SELECT = [
+	'id',
+	'conversationId',
+	'internetMessageId',
+	'subject',
+	'from',
+	'toRecipients',
+	'ccRecipients',
+	'bodyPreview',
+	'body',
+	'hasAttachments',
+	'isDraft',
+	'receivedDateTime',
+	'sentDateTime'
+].join(',');
+
+function parseGraphMailRecipient(raw: unknown): GraphMailRecipient | null {
+	if (!raw || typeof raw !== 'object') return null;
+	const emailAddress = (raw as Record<string, unknown>).emailAddress;
+	if (!emailAddress || typeof emailAddress !== 'object') return null;
+	const address =
+		typeof (emailAddress as Record<string, unknown>).address === 'string'
+			? ((emailAddress as Record<string, unknown>).address as string).trim()
+			: '';
+	if (!address) return null;
+	const nameRaw = (emailAddress as Record<string, unknown>).name;
+	const name = typeof nameRaw === 'string' && nameRaw.trim() ? nameRaw.trim() : null;
+	return { address, name };
+}
+
+function parseGraphMailRecipients(raw: unknown): GraphMailRecipient[] {
+	if (!Array.isArray(raw)) return [];
+	const parsed: GraphMailRecipient[] = [];
+	for (const entry of raw) {
+		const recipient = parseGraphMailRecipient(entry);
+		if (recipient) parsed.push(recipient);
+	}
+	return parsed;
+}
+
+function parseGraphMessage(raw: unknown): GraphMailMessage | null {
+	if (!raw || typeof raw !== 'object') return null;
+	const record = raw as Record<string, unknown>;
+	const id = typeof record.id === 'string' ? record.id.trim() : '';
+	if (!id) return null;
+
+	const conversationId =
+		typeof record.conversationId === 'string' ? record.conversationId.trim() : '';
+	const internetMessageId =
+		typeof record.internetMessageId === 'string' ? record.internetMessageId.trim() : '';
+	const subject = typeof record.subject === 'string' ? record.subject : '';
+	const bodyPreview = typeof record.bodyPreview === 'string' ? record.bodyPreview : '';
+	const bodyRecord =
+		record.body && typeof record.body === 'object'
+			? (record.body as Record<string, unknown>)
+			: null;
+	const bodyText =
+		bodyRecord && typeof bodyRecord.content === 'string' ? bodyRecord.content : bodyPreview;
+
+	const sentDateTime =
+		typeof record.sentDateTime === 'string' && record.sentDateTime.trim()
+			? record.sentDateTime.trim()
+			: '';
+	const receivedDateTime =
+		typeof record.receivedDateTime === 'string' && record.receivedDateTime.trim()
+			? record.receivedDateTime.trim()
+			: '';
+	const sentAt = sentDateTime || receivedDateTime || new Date().toISOString();
+
+	return {
+		id,
+		conversationId,
+		internetMessageId,
+		subject,
+		from: parseGraphMailRecipient(record.from),
+		toRecipients: parseGraphMailRecipients(record.toRecipients),
+		ccRecipients: parseGraphMailRecipients(record.ccRecipients),
+		bodyPreview,
+		bodyText,
+		hasAttachments: Boolean(record.hasAttachments),
+		isDraft: Boolean(record.isDraft),
+		sentAt
+	};
+}
+
+async function graphGetJson(
+	requestUrl: string,
+	config: EmailConfig,
+	options: Omit<SendEmailOptions, 'config'> = {}
+): Promise<Record<string, unknown> | null> {
+	const fetchFn = options.fetch ?? fetch;
+	const cacheKey = getTokenCacheKey(config);
+
+	const executeGet = async (accessToken: string): Promise<Response> => {
+		try {
+			return await fetchFn(requestUrl, {
+				method: 'GET',
+				headers: {
+					Authorization: `Bearer ${accessToken}`,
+					Accept: 'application/json',
+					Prefer: 'outlook.body-content-type="text"'
+				},
+				signal: buildTimeoutSignal(options)
+			});
+		} catch (err) {
+			if (isTimeoutOrAbortError(err)) {
+				const timeoutSeconds = (options.timeoutMs ?? DEFAULT_TIMEOUT_MS) / 1000;
+				throw new EmailSendError(
+					`Microsoft Graph mail read request timed out after ${timeoutSeconds}s.`,
+					{ stage: 'send', status: 504 }
+				);
+			}
+			throw new EmailSendError(
+				`Microsoft Graph mail read request failed: ${err instanceof Error ? err.message : 'Unknown error'}`,
+				{ stage: 'send', status: 502 }
+			);
+		}
+	};
+
+	let accessToken = await acquireGraphAccessToken(config, options);
+	let response = await executeGet(accessToken);
+
+	if (response.status === 401) {
+		tokenCache.delete(cacheKey);
+		accessToken = await acquireGraphAccessToken(config, {
+			...options,
+			forceRefresh: true
+		});
+		response = await executeGet(accessToken);
+	}
+
+	const data = await parseJsonSafely(response);
+
+	if (!response.ok) {
+		const graphError =
+			data?.error && typeof data.error === 'object'
+				? (data.error as Record<string, unknown>)
+				: null;
+		const graphErrorCode = typeof graphError?.code === 'string' ? graphError.code : undefined;
+		const graphErrorMessage =
+			typeof graphError?.message === 'string' ? graphError.message : undefined;
+		const retryAfterSeconds = parseRetryAfterSeconds(response.headers);
+
+		const messageText = graphErrorMessage
+			? `Microsoft Graph mail read failed (${response.status}${graphErrorCode ? ` ${graphErrorCode}` : ''}): ${graphErrorMessage}`
+			: `Microsoft Graph mail read failed with HTTP ${response.status}.`;
+
+		throw new EmailSendError(messageText, {
+			stage: 'send',
+			status: response.status,
+			graphErrorCode,
+			retryAfterSeconds
+		});
+	}
+
+	return data;
+}
+
+export async function searchGraphMailboxMessages(
+	mailbox: string,
+	query: string,
+	config: EmailConfig,
+	options: Omit<SendEmailOptions, 'config'> & { top?: number } = {}
+): Promise<GraphMailMessage[]> {
+	const normalizedMailbox = validateEmailAddress(mailbox, 'mailbox');
+	const sanitizedQuery = query.replace(/["\r\n]/g, ' ').trim();
+	if (!sanitizedQuery) {
+		return [];
+	}
+
+	const top = Math.min(Math.max(Math.trunc(options.top ?? 50), 1), 100);
+	const url = new URL(
+		`https://graph.microsoft.com/v1.0/users/${encodeURIComponent(normalizedMailbox)}/messages`
+	);
+	url.searchParams.set('$search', `"${sanitizedQuery}"`);
+	url.searchParams.set('$select', GRAPH_MAIL_SELECT);
+	url.searchParams.set('$top', String(top));
+
+	const data = await graphGetJson(url.toString(), config, options);
+	const rawList = Array.isArray(data?.value) ? data.value : [];
+	const messages: GraphMailMessage[] = [];
+	for (const entry of rawList) {
+		const parsed = parseGraphMessage(entry);
+		if (parsed && !parsed.isDraft) {
+			messages.push(parsed);
+		}
+	}
+	return messages;
+}
+
+export async function listGraphConversationMessages(
+	mailbox: string,
+	conversationId: string,
+	config: EmailConfig,
+	options: Omit<SendEmailOptions, 'config'> & { top?: number } = {}
+): Promise<GraphMailMessage[]> {
+	const normalizedMailbox = validateEmailAddress(mailbox, 'mailbox');
+	const trimmedConversationId = conversationId.trim();
+	if (!trimmedConversationId) {
+		return [];
+	}
+
+	const top = Math.min(Math.max(Math.trunc(options.top ?? 100), 1), 100);
+	const escapedConversationId = trimmedConversationId.replace(/'/g, "''");
+	const url = new URL(
+		`https://graph.microsoft.com/v1.0/users/${encodeURIComponent(normalizedMailbox)}/messages`
+	);
+	url.searchParams.set('$filter', `conversationId eq '${escapedConversationId}'`);
+	url.searchParams.set('$select', GRAPH_MAIL_SELECT);
+	url.searchParams.set('$top', String(top));
+
+	const data = await graphGetJson(url.toString(), config, options);
+	const rawList = Array.isArray(data?.value) ? data.value : [];
+	const messages: GraphMailMessage[] = [];
+	for (const entry of rawList) {
+		const parsed = parseGraphMessage(entry);
+		if (parsed && !parsed.isDraft) {
+			messages.push(parsed);
+		}
+	}
+	return messages;
 }

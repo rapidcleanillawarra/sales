@@ -187,7 +187,9 @@ export function buildOrderForReviewEmail(ctx: ForReviewEmailContext): {
 
 	const eyebrow =
 		ctx.trigger === 'created' ? 'New Order For Review' : 'Status Changed To For Review';
-	const subject = `For Review: ${primaryOrderNumber} — ${customerDisplayName}`;
+	const subject = showLocalRef
+		? `For Review: ${primaryOrderNumber} [${localOrderNumber}] — ${customerDisplayName}`
+		: `For Review: ${primaryOrderNumber} — ${customerDisplayName}`;
 
 	const introHtml =
 		ctx.trigger === 'created'

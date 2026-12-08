@@ -38,6 +38,7 @@ import {
 	notifyOrderCreatorQuoteReady,
 	notifyOrderForReview
 } from '#lib/server/order-notifications.ts';
+import { loadOrderEmails } from '#lib/server/order-email-sync.ts';
 import {
 	cleanupUploadedOrderLineImages,
 	extractAndValidateLineImageUploads,
@@ -101,31 +102,38 @@ export const load: PageServerLoad = async ({ locals, params, url }) => {
 
 	const rootOrderId = order.parent_order_id ?? order.id;
 
-	const [initialCustomer, matchedCatalogProducts, creatorSummary, parentOrderRes, relatedBackordersRes] =
-		await Promise.all([
-			order.customer_id
-				? loadCustomerWithAddresses(supabase, order.customer_id)
-				: Promise.resolve(null),
-			lineSkus.length > 0 ? lookupActiveProductsBySkus(supabase, lineSkus) : Promise.resolve([]),
-			isSuperAdmin(role)
-				? loadOrderCreatorSummary(supabase, order.created_by)
-				: Promise.resolve(null),
-			order.parent_order_id
-				? supabase
-						.from('orders')
-						.select('id, order_number, status, maropost_order_id, grand_total, created_at')
-						.eq('id', order.parent_order_id)
-						.maybeSingle()
-				: Promise.resolve({ data: null, error: null }),
-			supabase
-				.from('orders')
-				.select(
-					'id, order_number, status, maropost_order_id, tax_inclusive, tax_rate, tax_amount, product_subtotal, discount_subtotal, grand_total, created_at'
-				)
-				.eq('parent_order_id', rootOrderId)
-				.neq('id', order.id)
-				.order('id', { ascending: true })
-		]);
+	const [
+		initialCustomer,
+		matchedCatalogProducts,
+		creatorSummary,
+		parentOrderRes,
+		relatedBackordersRes,
+		orderEmails
+	] = await Promise.all([
+		order.customer_id
+			? loadCustomerWithAddresses(supabase, order.customer_id)
+			: Promise.resolve(null),
+		lineSkus.length > 0 ? lookupActiveProductsBySkus(supabase, lineSkus) : Promise.resolve([]),
+		isSuperAdmin(role)
+			? loadOrderCreatorSummary(supabase, order.created_by)
+			: Promise.resolve(null),
+		order.parent_order_id
+			? supabase
+					.from('orders')
+					.select('id, order_number, status, maropost_order_id, grand_total, created_at')
+					.eq('id', order.parent_order_id)
+					.maybeSingle()
+			: Promise.resolve({ data: null, error: null }),
+		supabase
+			.from('orders')
+			.select(
+				'id, order_number, status, maropost_order_id, tax_inclusive, tax_rate, tax_amount, product_subtotal, discount_subtotal, grand_total, created_at'
+			)
+			.eq('parent_order_id', rootOrderId)
+			.neq('id', order.id)
+			.order('id', { ascending: true }),
+		loadOrderEmails(supabase, order.id)
+	]);
 
 	const parentOrder = parentOrderRes.data
 		? {
@@ -397,6 +405,8 @@ export const load: PageServerLoad = async ({ locals, params, url }) => {
 		creatorSummary,
 		initialValues,
 		shippingOptions,
+		orderEmails,
+		emailsLastSyncedAt: order.emails_last_synced_at ?? null,
 		created,
 		reviewNotified,
 		reviewNotifyRecipients,

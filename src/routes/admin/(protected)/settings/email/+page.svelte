@@ -220,7 +220,10 @@
 				</h2>
 				<p class="mt-0.5 text-xs text-slate-500">
 					App-only OAuth 2.0 credentials used to call Microsoft Graph
-					<code class="rounded bg-slate-100 px-1 py-0.5">Mail.Send</code>.
+					<code class="rounded bg-slate-100 px-1 py-0.5">Mail.Send</code> (outgoing notifications)
+					and <code class="rounded bg-slate-100 px-1 py-0.5">Mail.Read</code> (syncing order email
+					conversations from <code class="rounded bg-slate-100 px-1 py-0.5">orders@</code>,{' '}
+					<code class="rounded bg-slate-100 px-1 py-0.5">marketing@</code>, and sales mailboxes).
 				</p>
 			</div>
 

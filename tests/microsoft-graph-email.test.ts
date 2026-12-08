@@ -4,6 +4,8 @@ import {
 	acquireGraphAccessToken,
 	clearGraphTokenCache,
 	EmailSendError,
+	listGraphConversationMessages,
+	searchGraphMailboxMessages,
 	sendGraphEmail,
 	type EmailConfig
 } from '../src/lib/server/microsoft-graph-email.ts';
@@ -530,6 +532,136 @@ describe('microsoft-graph-email', () => {
 				err.graphErrorCode === 'ErrorExceededMessageLimit' &&
 				err.retryAfterSeconds === 120 &&
 				err.message.includes('Rate limit exceeded')
+		);
+	});
+
+	it('searches mailbox messages with Prefer text header, excludes drafts, and avoids $filter/$orderby with $search', async () => {
+		const { fetch, requests } = createMockFetch((req) => {
+			if (req.url.includes('/oauth2/v2.0/token')) {
+				return tokenResponse('read-token-1', 3600);
+			}
+			return new Response(
+				JSON.stringify({
+					value: [
+						{
+							id: 'msg-1',
+							conversationId: 'conv-1',
+							internetMessageId: '<id1@example.com>',
+							subject: 'For Review: SO-00042',
+							from: { emailAddress: { address: 'orders@example.com', name: 'Orders' } },
+							toRecipients: [{ emailAddress: { address: 'rep@example.com', name: 'Rep' } }],
+							ccRecipients: [],
+							bodyPreview: 'Preview 1',
+							body: { contentType: 'text', content: 'Body 1' },
+							hasAttachments: true,
+							isDraft: false,
+							sentDateTime: '2026-12-08T08:00:00Z'
+						},
+						{
+							id: 'draft-1',
+							conversationId: 'conv-1',
+							internetMessageId: '<draft@example.com>',
+							subject: 'Draft SO-00042',
+							isDraft: true
+						}
+					]
+				}),
+				{ status: 200, headers: { 'Content-Type': 'application/json' } }
+			);
+		});
+
+		const messages = await searchGraphMailboxMessages('orders@example.com', 'SO-00042', makeConfig(), {
+			fetch,
+			top: 25
+		});
+
+		assert.equal(messages.length, 1);
+		assert.equal(messages[0].id, 'msg-1');
+		assert.equal(messages[0].bodyText, 'Body 1');
+		assert.equal(messages[0].hasAttachments, true);
+		assert.equal(messages[0].from?.address, 'orders@example.com');
+
+		const graphReq = requests[1];
+		assert.equal(graphReq.method, 'GET');
+		assert.equal(graphReq.headers.prefer, 'outlook.body-content-type="text"');
+		const parsedUrl = new URL(graphReq.url);
+		assert.equal(parsedUrl.searchParams.get('$search'), '"SO-00042"');
+		assert.equal(parsedUrl.searchParams.get('$top'), '25');
+		assert.equal(parsedUrl.searchParams.has('$filter'), false);
+		assert.equal(parsedUrl.searchParams.has('$orderby'), false);
+	});
+
+	it('lists conversation messages escaping quotes, retries once on 401, and surfaces 403 errors', async () => {
+		let mailCalls = 0;
+		const { fetch, requests } = createMockFetch((req) => {
+			if (req.url.includes('/oauth2/v2.0/token')) {
+				return tokenResponse(`tok-${requests.length}`, 3600);
+			}
+			mailCalls++;
+			if (mailCalls === 1) {
+				return new Response(JSON.stringify({ error: { code: 'InvalidAuthenticationToken' } }), {
+					status: 401,
+					headers: { 'Content-Type': 'application/json' }
+				});
+			}
+			return new Response(
+				JSON.stringify({
+					value: [
+						{
+							id: 'msg-2',
+							conversationId: "conv'1",
+							internetMessageId: '<id2@example.com>',
+							subject: 'Re: For Review: SO-00042',
+							from: { emailAddress: { address: 'rep@example.com' } },
+							toRecipients: [{ emailAddress: { address: 'orders@example.com' } }],
+							ccRecipients: [],
+							bodyPreview: 'Reply preview',
+							body: { contentType: 'text', content: 'Reply body' },
+							hasAttachments: false,
+							isDraft: false,
+							receivedDateTime: '2026-12-08T09:00:00Z'
+						}
+					]
+				}),
+				{ status: 200, headers: { 'Content-Type': 'application/json' } }
+			);
+		});
+
+		const messages = await listGraphConversationMessages(
+			'sales@example.com',
+			"conv'1",
+			makeConfig(),
+			{ fetch }
+		);
+
+		assert.equal(messages.length, 1);
+		assert.equal(messages[0].id, 'msg-2');
+		assert.equal(messages[0].sentAt, '2026-12-08T09:00:00Z');
+		const listUrl = new URL(requests[requests.length - 1].url);
+		assert.equal(listUrl.searchParams.get('$filter'), "conversationId eq 'conv''1'");
+		assert.equal(listUrl.searchParams.has('$orderby'), false);
+
+		const deniedFetch = createMockFetch((req) => {
+			if (req.url.includes('/oauth2/v2.0/token')) {
+				return tokenResponse('tok-ok', 3600);
+			}
+			return new Response(
+				JSON.stringify({
+					error: { code: 'ErrorAccessDenied', message: 'Access is denied.' }
+				}),
+				{ status: 403, headers: { 'Content-Type': 'application/json' } }
+			);
+		});
+
+		await assert.rejects(
+			() =>
+				listGraphConversationMessages('sales@example.com', 'conv-1', makeConfig(), {
+					fetch: deniedFetch.fetch
+				}),
+			(err: unknown) =>
+				err instanceof EmailSendError &&
+				err.status === 403 &&
+				err.graphErrorCode === 'ErrorAccessDenied'
 		);
 	});
 });

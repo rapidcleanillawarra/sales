@@ -243,6 +243,21 @@ describe('Quote Ready workflow transitions and guards', () => {
 			resolveUnderReviewSubmission({
 				role: 'superadmin',
 				existingStatus: 'Under Review',
+				submittedStatus: 'Quote',
+				submitIntent: 'default'
+			}),
+			{
+				effectiveStatus: 'Quote',
+				mode: 'quote_ready',
+				shouldNotifyQuoteReady: true,
+				requiresResolvedRequestedLines: true
+			}
+		);
+
+		assert.deepEqual(
+			resolveUnderReviewSubmission({
+				role: 'superadmin',
+				existingStatus: 'Under Review',
 				submittedStatus: 'Approved',
 				submitIntent: 'default'
 			}),
@@ -321,7 +336,7 @@ describe('Quote Ready workflow transitions and guards', () => {
 			orderUrl: 'https://sales.example.com/admin/orders/42'
 		});
 
-		assert.equal(syncedEmail.subject, 'Quote Ready: 25-001234 [ORD-10042] — Acme & <Co> "Pty"');
+		assert.equal(syncedEmail.subject, 'Quote Ready: ORD-10042 — Acme & <Co> "Pty"');
 		assert.match(syncedEmail.html, /Hi Alex &lt;Sales&gt;,/);
 		assert.match(syncedEmail.html, /25-001234 is Quote Ready/);
 		assert.match(syncedEmail.html, /Local Reference/);
@@ -517,7 +532,7 @@ describe('For Review email notifications', () => {
 			orderUrl: 'https://sales.example.com/admin/orders/91'
 		});
 
-		assert.equal(email.subject, 'For Review: 25-009100 [ORD-10091] — Illawarra Cleaners');
+		assert.equal(email.subject, 'For Review: ORD-10091 — Illawarra Cleaners');
 		assert.match(email.html, /Status Changed To For Review/);
 		assert.match(email.html, /moved from <strong>Quote Ready<\/strong> to <strong>For Review<\/strong>/);
 		assert.match(email.html, /Local Reference/);

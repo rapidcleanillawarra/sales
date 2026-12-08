@@ -699,17 +699,46 @@ export const actions: Actions = {
 				warnings: maropostPush.warnings
 			};
 
-			if (maropostPush.action === 'held_backorder') {
-				return {
-					success: true,
-					reviewAction: submissionPlan.mode === 'quote_ready' ? ('quote_ready' as const) : undefined,
-					maropostResult
-				};
-			}
-
 			let quoteReadyNotification:
 				| Awaited<ReturnType<typeof notifyOrderCreatorQuoteReady>>
 				| undefined;
+
+			if (maropostPush.action === 'held_backorder') {
+				if (submissionPlan.shouldNotifyQuoteReady) {
+					const totals = calculateOrderTotals(validated.data.lines, {
+						taxInclusive: validated.data.tax_inclusive,
+						taxRate: validated.data.tax_rate,
+						shippingCost: resolvedShipping.shippingCost,
+						shippingDiscountAmount: 0,
+						taxFreeShipping: resolvedShipping.taxFreeShipping,
+						surchargePercent: validated.data.surcharge_percent,
+						amountPaid: 0
+					});
+					const customerDisplayName = buildOrderCustomerDisplayName(validated.data);
+					quoteReadyNotification = await notifyOrderCreatorQuoteReady({
+						supabase,
+						orderId,
+						orderNumber: existingOrder.order_number,
+						maropostOrderId: null,
+						orderType: validated.data.order_type,
+						customerDisplayName,
+						createdByUserId: existingOrder.created_by,
+						reviewerUserId: user.id,
+						reviewerEmail: user.email ?? null,
+						lineCount: validated.data.lines.length,
+						grandTotal: totals.grandTotal,
+						taxInclusive: validated.data.tax_inclusive,
+						origin: url.origin
+					});
+				}
+
+				return {
+					success: true,
+					reviewAction: submissionPlan.mode === 'quote_ready' ? ('quote_ready' as const) : undefined,
+					...(quoteReadyNotification ? { quoteReadyNotification } : {}),
+					maropostResult
+				};
+			}
 
 			if (submissionPlan.shouldNotifyQuoteReady) {
 				const customerDisplayName = buildOrderCustomerDisplayName(validated.data);
@@ -764,6 +793,9 @@ export const actions: Actions = {
 			let forReviewNotification:
 				| Awaited<ReturnType<typeof notifyOrderForReview>>
 				| undefined;
+			let quoteReadyNotification:
+				| Awaited<ReturnType<typeof notifyOrderCreatorQuoteReady>>
+				| undefined;
 
 			if (
 				shouldNotifyOrderForReview({
@@ -797,10 +829,48 @@ export const actions: Actions = {
 				});
 			}
 
+			if (submissionPlan.shouldNotifyQuoteReady) {
+				const fallbackTotals = calculateOrderTotals(validated.data.lines, {
+					taxInclusive: validated.data.tax_inclusive,
+					taxRate: validated.data.tax_rate,
+					shippingCost: resolvedShipping.shippingCost,
+					shippingDiscountAmount: 0,
+					taxFreeShipping: resolvedShipping.taxFreeShipping,
+					surchargePercent: validated.data.surcharge_percent,
+					amountPaid: 0
+				});
+				const grandTotal =
+					maropostSync.fulfillGrandTotal > 0
+						? maropostSync.fulfillGrandTotal
+						: fallbackTotals.grandTotal;
+				const lineCount =
+					maropostSync.fulfillLineCount > 0
+						? maropostSync.fulfillLineCount
+						: validated.data.lines.length;
+				const customerDisplayName = buildOrderCustomerDisplayName(validated.data);
+
+				quoteReadyNotification = await notifyOrderCreatorQuoteReady({
+					supabase,
+					orderId,
+					orderNumber: existingOrder.order_number,
+					maropostOrderId: maropostSync.maropostOrderId,
+					orderType: validated.data.order_type,
+					customerDisplayName,
+					createdByUserId: existingOrder.created_by,
+					reviewerUserId: user.id,
+					reviewerEmail: user.email ?? null,
+					lineCount,
+					grandTotal,
+					taxInclusive: validated.data.tax_inclusive,
+					origin: url.origin
+				});
+			}
+
 			return {
 				success: true,
 				reviewAction: submissionPlan.mode === 'quote_ready' ? ('quote_ready' as const) : undefined,
 				...(forReviewNotification ? { forReviewNotification } : {}),
+				...(quoteReadyNotification ? { quoteReadyNotification } : {}),
 				maropostResult: {
 					action: maropostSync.action,
 					maropostOrderId: maropostSync.maropostOrderId,
@@ -826,6 +896,7 @@ export const actions: Actions = {
 				supabase,
 				orderId,
 				orderNumber: existingOrder.order_number,
+				maropostOrderId: existingOrder.maropost_order_id,
 				orderType: validated.data.order_type,
 				customerDisplayName,
 				createdByUserId: existingOrder.created_by,

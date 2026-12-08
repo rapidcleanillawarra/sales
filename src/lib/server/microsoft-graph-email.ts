@@ -833,6 +833,39 @@ export async function searchGraphMailboxMessages(
 	return messages;
 }
 
+export async function filterGraphMailboxMessagesBySubject(
+	mailbox: string,
+	subjectQuery: string,
+	config: EmailConfig,
+	options: Omit<SendEmailOptions, 'config'> & { top?: number } = {}
+): Promise<GraphMailMessage[]> {
+	const normalizedMailbox = validateEmailAddress(mailbox, 'mailbox');
+	const sanitizedQuery = subjectQuery.replace(/[\r\n]/g, ' ').trim();
+	if (!sanitizedQuery) {
+		return [];
+	}
+
+	const top = Math.min(Math.max(Math.trunc(options.top ?? 50), 1), 100);
+	const escapedQuery = sanitizedQuery.replace(/'/g, "''");
+	const url = new URL(
+		`https://graph.microsoft.com/v1.0/users/${encodeURIComponent(normalizedMailbox)}/messages`
+	);
+	url.searchParams.set('$filter', `contains(subject,'${escapedQuery}')`);
+	url.searchParams.set('$select', GRAPH_MAIL_SELECT);
+	url.searchParams.set('$top', String(top));
+
+	const data = await graphGetJson(url.toString(), config, options);
+	const rawList = Array.isArray(data?.value) ? data.value : [];
+	const messages: GraphMailMessage[] = [];
+	for (const entry of rawList) {
+		const parsed = parseGraphMessage(entry);
+		if (parsed && !parsed.isDraft) {
+			messages.push(parsed);
+		}
+	}
+	return messages;
+}
+
 export async function listGraphConversationMessages(
 	mailbox: string,
 	conversationId: string,

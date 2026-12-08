@@ -71,10 +71,11 @@ export function resolveUnderReviewSubmission(params: {
 	if (
 		params.submitIntent === 'quote_ready' ||
 		params.submittedStatus === 'Under Review' ||
-		params.submittedStatus === 'Quote Ready'
+		params.submittedStatus === 'Quote Ready' ||
+		params.submittedStatus === 'Quote'
 	) {
 		return {
-			effectiveStatus: 'Quote Ready',
+			effectiveStatus: params.submittedStatus === 'Quote' ? 'Quote' : 'Quote Ready',
 			mode: 'quote_ready',
 			shouldNotifyQuoteReady: true,
 			requiresResolvedRequestedLines: true
@@ -161,9 +162,8 @@ export function buildQuoteReadyEmail(ctx: QuoteReadyEmailContext): {
 	const formattedTotal = formatAudTotal(ctx.grandTotal);
 	const taxLabel = ctx.taxInclusive ? 'incl. GST' : 'excl. GST';
 	const itemsLabel = `${ctx.lineCount} item${ctx.lineCount === 1 ? '' : 's'}`;
-	const subject = showLocalRef
-		? `Quote Ready: ${primaryOrderNumber} [${localOrderNumber}] — ${customerDisplayName}`
-		: `Quote Ready: ${primaryOrderNumber} — ${customerDisplayName}`;
+	const subjectOrderNumber = localOrderNumber || primaryOrderNumber;
+	const subject = `Quote Ready: ${subjectOrderNumber} — ${customerDisplayName}`;
 
 	const html = [
 		'<!DOCTYPE html>',

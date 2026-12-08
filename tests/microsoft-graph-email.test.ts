@@ -4,6 +4,7 @@ import {
 	acquireGraphAccessToken,
 	clearGraphTokenCache,
 	EmailSendError,
+	filterGraphMailboxMessagesBySubject,
 	listGraphConversationMessages,
 	searchGraphMailboxMessages,
 	sendGraphEmail,
@@ -669,5 +670,62 @@ describe('microsoft-graph-email', () => {
 				err.status === 403 &&
 				err.graphErrorCode === 'ErrorAccessDenied'
 		);
+	});
+
+	it('filters mailbox messages by subject without $orderby, escapes quotes, and skips drafts', async () => {
+		const { fetch, requests } = createMockFetch((req) => {
+			if (req.url.includes('/oauth2/v2.0/token')) {
+				return tokenResponse('filter-tok', 3600);
+			}
+			return new Response(
+				JSON.stringify({
+					value: [
+						{
+							id: 'msg-10',
+							conversationId: 'conv-10',
+							conversationIndex: 'AQH///8=',
+							internetMessageId: '<id10@example.com>',
+							subject: 'Quote Ready: SO-00009 — Acme',
+							from: { emailAddress: { address: 'manager@example.com', name: 'Manager' } },
+							toRecipients: [{ emailAddress: { address: 'rep@example.com' } }],
+							ccRecipients: [],
+							bodyPreview: 'Quote ready preview',
+							body: { contentType: 'text', content: 'Quote ready body' },
+							hasAttachments: false,
+							isDraft: false,
+							webLink: 'https://outlook.office365.com/owa/?ItemID=msg-10',
+							sentDateTime: '2026-12-08T13:03:22Z'
+						},
+						{
+							id: 'draft-10',
+							conversationId: 'conv-10',
+							internetMessageId: '<draft10@example.com>',
+							subject: 'Quote Ready: SO-00009 — Acme',
+							isDraft: true
+						}
+					]
+				}),
+				{ status: 200, headers: { 'Content-Type': 'application/json' } }
+			);
+		});
+
+		const messages = await filterGraphMailboxMessagesBySubject(
+			'manager@example.com',
+			"SO-'00009",
+			makeConfig(),
+			{ fetch, top: 30 }
+		);
+
+		assert.equal(messages.length, 1);
+		assert.equal(messages[0].id, 'msg-10');
+		assert.equal(messages[0].webLink, 'https://outlook.office365.com/owa/?ItemID=msg-10');
+		assert.equal(messages[0].conversationIndex, 'AQH///8=');
+
+		const req = requests[1];
+		assert.equal(req.headers.prefer, 'outlook.body-content-type="text"');
+		const url = new URL(req.url);
+		assert.equal(url.searchParams.get('$filter'), "contains(subject,'SO-''00009')");
+		assert.equal(url.searchParams.get('$top'), '30');
+		assert.equal(url.searchParams.has('$orderby'), false);
 	});
 });

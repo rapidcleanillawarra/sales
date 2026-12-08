@@ -12,6 +12,7 @@ import {
 import { loadAccountManagers } from '#lib/server/customers.ts';
 import {
 	EmailSendError,
+	filterGraphMailboxMessagesBySubject,
 	getEntraEmailCredentials,
 	getStoredEmailSettings,
 	isValidEmailAddress,
@@ -130,8 +131,8 @@ export async function resolveMonitoredMailboxes(
 		if (domain) allowedDomains.add(domain);
 	}
 
-	const salesCandidates = accountManagers
-		.filter((manager) => manager.role === 'sales')
+	const staffCandidates = accountManagers
+		.filter((manager) => manager.role === 'sales' || manager.role === 'superadmin')
 		.map((manager) => manager.email)
 		.filter((email) => {
 			if (allowedDomains.size === 0) return true;
@@ -139,7 +140,7 @@ export async function resolveMonitoredMailboxes(
 			return Boolean(domain && allowedDomains.has(domain));
 		});
 
-	const candidates: string[] = [...coreCandidates, ...salesCandidates];
+	const candidates: string[] = [...coreCandidates, ...staffCandidates];
 
 	const resolved: string[] = [];
 	const seen = new Set<string>();
@@ -284,14 +285,32 @@ export async function syncOrderEmailConversations(params: {
 
 	const mailboxResults = await Promise.allSettled(
 		monitoredMailboxes.map(async (mailbox) => {
-			const searchResults = await searchGraphMailboxMessages(
-				mailbox,
-				trimmedOrderNumber,
-				graphConfig,
-				{ top: 50 }
-			);
+			const [searchRes, subjectFilterRes] = await Promise.allSettled([
+				searchGraphMailboxMessages(mailbox, trimmedOrderNumber, graphConfig, { top: 50 }),
+				filterGraphMailboxMessagesBySubject(mailbox, trimmedOrderNumber, graphConfig, {
+					top: 50
+				})
+			]);
 
-			const matchedSearch = searchResults.filter((msg) =>
+			if (searchRes.status === 'rejected' && subjectFilterRes.status === 'rejected') {
+				throw searchRes.reason;
+			}
+
+			const discoveryById = new Map<string, GraphMailMessage>();
+			if (subjectFilterRes.status === 'fulfilled') {
+				for (const msg of subjectFilterRes.value) {
+					discoveryById.set(msg.id, msg);
+				}
+			}
+			if (searchRes.status === 'fulfilled') {
+				for (const msg of searchRes.value) {
+					if (!discoveryById.has(msg.id)) {
+						discoveryById.set(msg.id, msg);
+					}
+				}
+			}
+
+			const matchedSearch = [...discoveryById.values()].filter((msg) =>
 				matchesOrderNumberToken(`${msg.subject}\n${msg.bodyText}`, trimmedOrderNumber)
 			);
 

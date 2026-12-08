@@ -923,45 +923,68 @@
 					| undefined;
 
 				const mp = successData?.maropostResult;
+				const notif = successData?.quoteReadyNotification;
+				const notifSentSuffix = notif?.sent
+					? notif.recipientEmail
+						? ` Notification email sent to ${notif.recipientEmail}.`
+						: ' Notification email sent to the order creator.'
+					: '';
+				const notifWarnSuffix =
+					notif && !notif.sent
+						? ` ${notif.warning || 'Creator notification email could not be sent.'}`
+						: '';
+
 				if (mp?.action === 'held_backorder') {
-					toast.info('Moved to Backorder', {
-						message:
-							'All items are currently out of stock in Maropost, so the order was held locally as Backorder.'
-					});
+					const baseMsg =
+						'All items are currently out of stock in Maropost, so the order was held locally as Backorder.';
+					if (notif && !notif.sent) {
+						toast.warning('Moved to Backorder', { message: `${baseMsg}${notifWarnSuffix}` });
+					} else {
+						toast.info('Moved to Backorder', { message: `${baseMsg}${notifSentSuffix}` });
+					}
 				} else if (mp?.action === 'cancelled_to_backorder') {
-					toast.info('Moved to Backorder', {
-						message: `Cancelled Maropost Quote ${mp.previousMaropostOrderId} and held locally as Backorder.`
-					});
+					const baseMsg = `Cancelled Maropost Quote ${mp.previousMaropostOrderId} and held locally as Backorder.`;
+					if (notif && !notif.sent) {
+						toast.warning('Moved to Backorder', { message: `${baseMsg}${notifWarnSuffix}` });
+					} else {
+						toast.info('Moved to Backorder', { message: `${baseMsg}${notifSentSuffix}` });
+					}
 				} else if (mp?.action === 'updated_in_place') {
 					const hasWarnings = mp.warnings && mp.warnings.length > 0;
-					if (hasWarnings) {
+					if (hasWarnings || (notif && !notif.sent)) {
 						toast.warning('Quote updated in Maropost with warnings', {
-							message: `Maropost Quote ${mp.maropostOrderId} updated. ${mp.warnings.join('; ')}`
+							message: `Maropost Quote ${mp.maropostOrderId} updated.${notifSentSuffix}${notifWarnSuffix}${hasWarnings ? ` ${mp.warnings.join('; ')}` : ''}`
 						});
 					} else {
 						toast.success('Quote updated in Maropost', {
-							message: `Maropost Quote ${mp.maropostOrderId} updated in place.`
+							message: `Maropost Quote ${mp.maropostOrderId} updated in place.${notifSentSuffix}`
 						});
 					}
 				} else if (mp?.action === 'replaced_quote') {
 					const msg = `Created Quote ${mp.maropostOrderId} and cancelled previous Quote ${mp.previousMaropostOrderId}.`;
-					if (mp.warnings && mp.warnings.length > 0) {
+					const hasWarnings = mp.warnings && mp.warnings.length > 0;
+					if (hasWarnings || (notif && !notif.sent)) {
 						toast.warning('Quote replaced in Maropost with warnings', {
-							message: `${msg} ${mp.warnings.join('; ')}`
+							message: `${msg}${notifSentSuffix}${notifWarnSuffix}${hasWarnings ? ` ${mp.warnings.join('; ')}` : ''}`
 						});
 					} else {
-						toast.success('Quote replaced in Maropost', { message: msg });
+						toast.success('Quote replaced in Maropost', {
+							message: `${msg}${notifSentSuffix}`
+						});
 					}
 				} else if (mp?.action === 'replaced_and_split') {
 					const splitMsg = mp.childBackorder
 						? `Created Quote ${mp.maropostOrderId}, cancelled ${mp.previousMaropostOrderId}, and linked backorder ${mp.childBackorder.orderNumber}.`
 						: `Created Quote ${mp.maropostOrderId} and cancelled ${mp.previousMaropostOrderId}.`;
-					if (mp.warnings && mp.warnings.length > 0) {
+					const hasWarnings = mp.warnings && mp.warnings.length > 0;
+					if (hasWarnings || (notif && !notif.sent)) {
 						toast.warning('Quote replaced & split with warnings', {
-							message: `${splitMsg} ${mp.warnings.join('; ')}`
+							message: `${splitMsg}${notifSentSuffix}${notifWarnSuffix}${hasWarnings ? ` ${mp.warnings.join('; ')}` : ''}`
 						});
 					} else {
-						toast.success('Quote replaced & split into Backorder', { message: splitMsg });
+						toast.success('Quote replaced & split into Backorder', {
+							message: `${splitMsg}${notifSentSuffix}`
+						});
 					}
 				} else if (successData?.reviewAction === 'quote_ready') {
 					const notif = successData.quoteReadyNotification;

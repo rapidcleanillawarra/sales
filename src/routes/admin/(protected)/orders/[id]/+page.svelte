@@ -563,20 +563,38 @@
 			Review started. This order is now <strong>Under Review</strong> and locked for sales users.
 		</div>
 	{:else if updateSucceeded && formMaropostResult?.action === 'cancelled_to_backorder'}
-		<div class="rounded-lg border border-orange-200 bg-orange-50 p-4 text-sm text-orange-900" role="status">
-			Cancelled Maropost Quote{' '}
-			<strong class="font-mono">{formMaropostResult.previousMaropostOrderId}</strong> and moved this order to{' '}
-			<strong>Backorder</strong> locally (0 stock available).
-			{#if formMaropostResult.warnings.length > 0}
-				<p class="mt-1 text-xs text-amber-800">
-					Maropost warnings: {formMaropostResult.warnings.join('; ')}
-				</p>
+		<div class="space-y-2">
+			<div class="rounded-lg border border-orange-200 bg-orange-50 p-4 text-sm text-orange-900" role="status">
+				Cancelled Maropost Quote{' '}
+				<strong class="font-mono">{formMaropostResult.previousMaropostOrderId}</strong> and moved this order to{' '}
+				<strong>Backorder</strong> locally (0 stock available).
+				{#if quoteReadyNotification?.sent && quoteReadyNotification.recipientEmail}
+					Notification email sent to <strong>{quoteReadyNotification.recipientEmail}</strong>.
+				{:else if quoteReadyNotification?.sent}
+					Notification email sent to the order creator.
+				{/if}
+				{#if formMaropostResult.warnings.length > 0}
+					<p class="mt-1 text-xs text-amber-800">
+						Maropost warnings: {formMaropostResult.warnings.join('; ')}
+					</p>
+				{/if}
+			</div>
+			{#if quoteReadyNotification && !quoteReadyNotification.sent}
+				<div class="rounded-lg border border-amber-200 bg-amber-50 p-3.5 text-sm text-amber-900" role="alert">
+					Order updated, but the Quote Ready notification email could not be sent:
+					{quoteReadyNotification.warning || 'Unknown email error.'}
+				</div>
 			{/if}
 		</div>
 	{:else if updateSucceeded && formMaropostResult?.action === 'updated_in_place'}
 		<div class="space-y-2">
 			<div class="rounded-lg border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-800" role="status">
 				Updated Quote <strong class="font-mono">{formMaropostResult.maropostOrderId}</strong> in Maropost.
+				{#if quoteReadyNotification?.sent && quoteReadyNotification.recipientEmail}
+					Notification email sent to <strong>{quoteReadyNotification.recipientEmail}</strong>.
+				{:else if quoteReadyNotification?.sent}
+					Notification email sent to the order creator.
+				{/if}
 				{#if forReviewNotification?.sent}
 					Notification email sent to{' '}
 					<strong>{forReviewNotification.recipients?.join(', ') || 'the review team'}</strong>.
@@ -587,6 +605,12 @@
 					</p>
 				{/if}
 			</div>
+			{#if quoteReadyNotification && !quoteReadyNotification.sent}
+				<div class="rounded-lg border border-amber-200 bg-amber-50 p-3.5 text-sm text-amber-900" role="alert">
+					Quote saved in Maropost, but the Quote Ready notification email could not be sent:
+					{quoteReadyNotification.warning || 'Unknown email error.'}
+				</div>
+			{/if}
 			{#if forReviewNotification && !forReviewNotification.sent}
 				<div class="rounded-lg border border-amber-200 bg-amber-50 p-3.5 text-sm text-amber-900" role="alert">
 					Order updated, but the For Review notification email could not be sent:
@@ -609,6 +633,11 @@
 						{formMaropostResult.childBackorder.orderNumber}
 					</a>.
 				{/if}
+				{#if quoteReadyNotification?.sent && quoteReadyNotification.recipientEmail}
+					Notification email sent to <strong>{quoteReadyNotification.recipientEmail}</strong>.
+				{:else if quoteReadyNotification?.sent}
+					Notification email sent to the order creator.
+				{/if}
 				{#if forReviewNotification?.sent}
 					Notification email sent to{' '}
 					<strong>{forReviewNotification.recipients?.join(', ') || 'the review team'}</strong>.
@@ -619,6 +648,12 @@
 					</p>
 				{/if}
 			</div>
+			{#if quoteReadyNotification && !quoteReadyNotification.sent}
+				<div class="rounded-lg border border-amber-200 bg-amber-50 p-3.5 text-sm text-amber-900" role="alert">
+					Quote saved in Maropost, but the Quote Ready notification email could not be sent:
+					{quoteReadyNotification.warning || 'Unknown email error.'}
+				</div>
+			{/if}
 			{#if forReviewNotification && !forReviewNotification.sent}
 				<div class="rounded-lg border border-amber-200 bg-amber-50 p-3.5 text-sm text-amber-900" role="alert">
 					Order updated, but the For Review notification email could not be sent:
@@ -627,9 +662,22 @@
 			{/if}
 		</div>
 	{:else if updateSucceeded && formMaropostResult?.action === 'held_backorder'}
-		<div class="rounded-lg border border-orange-200 bg-orange-50 p-4 text-sm text-orange-900" role="status">
-			None of the items on this order currently have available stock in Maropost, so it was moved to{' '}
-			<strong>Backorder</strong> locally instead of being sent to Maropost.
+		<div class="space-y-2">
+			<div class="rounded-lg border border-orange-200 bg-orange-50 p-4 text-sm text-orange-900" role="status">
+				None of the items on this order currently have available stock in Maropost, so it was moved to{' '}
+				<strong>Backorder</strong> locally instead of being sent to Maropost.
+				{#if quoteReadyNotification?.sent && quoteReadyNotification.recipientEmail}
+					Notification email sent to <strong>{quoteReadyNotification.recipientEmail}</strong>.
+				{:else if quoteReadyNotification?.sent}
+					Notification email sent to the order creator.
+				{/if}
+			</div>
+			{#if quoteReadyNotification && !quoteReadyNotification.sent}
+				<div class="rounded-lg border border-amber-200 bg-amber-50 p-3.5 text-sm text-amber-900" role="alert">
+					Order moved to Backorder, but the notification email could not be sent:
+					{quoteReadyNotification.warning || 'Unknown email error.'}
+				</div>
+			{/if}
 		</div>
 	{:else if updateSucceeded && reviewAction === 'quote_ready'}
 		<div class="space-y-2">

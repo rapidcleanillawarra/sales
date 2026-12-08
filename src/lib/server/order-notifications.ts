@@ -9,6 +9,7 @@ import { buildQuoteReadyEmail } from '#lib/orders/quote-ready-email.ts';
 import {
 	getEmailConfig,
 	getStoredEmailSettings,
+	isEntraEmailConfigured,
 	isValidEmailAddress,
 	sendEmail
 } from '#lib/server/email.ts';
@@ -92,8 +93,16 @@ export async function notifyOrderCreatorQuoteReady(params: {
 	}
 
 	try {
-		const emailConfig = await getEmailConfig(params.supabase);
-		if (!emailConfig.isConfigured) {
+		const [emailConfig, reviewerSummary] = await Promise.all([
+			getEmailConfig(params.supabase),
+			loadOrderCreatorSummary(params.supabase, params.reviewerUserId)
+		]);
+		const reviewerName = reviewerSummary?.name ?? null;
+		const reviewerEmail = reviewerSummary?.email ?? (params.reviewerEmail?.trim() || null);
+		const fromMailbox =
+			reviewerEmail && isValidEmailAddress(reviewerEmail) ? reviewerEmail : undefined;
+
+		if (!isEntraEmailConfigured() || (!fromMailbox && !emailConfig.senderEmail)) {
 			return {
 				attempted: false,
 				sent: false,
@@ -102,11 +111,6 @@ export async function notifyOrderCreatorQuoteReady(params: {
 				warning: 'Email notifications are not configured (check Settings → Email).'
 			};
 		}
-
-		const reviewerSummary = await loadOrderCreatorSummary(
-			params.supabase,
-			params.reviewerUserId
-		);
 
 		const orderUrl = new URL(`/admin/orders/${params.orderId}`, params.origin).toString();
 		const emailContent = buildQuoteReadyEmail({
@@ -117,8 +121,8 @@ export async function notifyOrderCreatorQuoteReady(params: {
 			customerDisplayName: params.customerDisplayName,
 			recipientName: creator.name,
 			recipientEmail: creator.email,
-			reviewerName: reviewerSummary?.name ?? null,
-			reviewerEmail: reviewerSummary?.email ?? params.reviewerEmail,
+			reviewerName,
+			reviewerEmail,
 			lineCount: params.lineCount,
 			grandTotal: params.grandTotal,
 			taxInclusive: params.taxInclusive,
@@ -127,6 +131,7 @@ export async function notifyOrderCreatorQuoteReady(params: {
 
 		await sendEmail(
 			{
+				...(fromMailbox ? { from: fromMailbox, replyTo: null } : {}),
 				to: creator.name ? { address: creator.email, name: creator.name } : creator.email,
 				subject: emailContent.subject,
 				html: emailContent.html,

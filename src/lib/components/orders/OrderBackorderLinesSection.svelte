@@ -547,53 +547,47 @@
 	</div>
 {/snippet}
 
-<section class="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
-	<div
-		class="relative overflow-hidden px-6 py-4"
-		style="background: linear-gradient(135deg, #9a3412 0%, #c2410c 55%, #ea580c 100%);"
-	>
-		<svg
-			class="pointer-events-none absolute right-0 top-0 h-full w-48 opacity-15"
-			viewBox="0 0 200 100"
-			preserveAspectRatio="none"
+{#if hasAnyContent}
+	<section class="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
+		<div
+			class="relative overflow-hidden px-6 py-4"
+			style="background: linear-gradient(135deg, #9a3412 0%, #c2410c 55%, #ea580c 100%);"
 		>
-			<polygon points="80,0 200,0 200,100 130,100" fill="white" />
-			<polygon points="120,0 200,0 200,65" fill="white" />
-		</svg>
-		<div class="relative flex flex-wrap items-center justify-between gap-2">
-			<div class="flex items-center gap-3">
-				<div class="flex h-9 w-9 items-center justify-center rounded-xl bg-white/15 text-white backdrop-blur-xs">
-					<svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-						<path
-							stroke-linecap="round"
-							stroke-linejoin="round"
-							d="M20 7l-8-4-8 4m16 0l-8 4m8-4v10l-8 4m0-10L4 7m8 4v10M4 7v10l8 4"
-						/>
-					</svg>
-				</div>
-				<div>
-					<div class="flex items-center gap-2">
-						<h2 class="text-base font-bold text-white">Backorder Order Items</h2>
-						{#if hasAnyContent}
+			<svg
+				class="pointer-events-none absolute right-0 top-0 h-full w-48 opacity-15"
+				viewBox="0 0 200 100"
+				preserveAspectRatio="none"
+			>
+				<polygon points="80,0 200,0 200,100 130,100" fill="white" />
+				<polygon points="120,0 200,0 200,65" fill="white" />
+			</svg>
+			<div class="relative flex flex-wrap items-center justify-between gap-2">
+				<div class="flex items-center gap-3">
+					<div class="flex h-9 w-9 items-center justify-center rounded-xl bg-white/15 text-white backdrop-blur-xs">
+						<svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+							<path
+								stroke-linecap="round"
+								stroke-linejoin="round"
+								d="M20 7l-8-4-8 4m16 0l-8 4m8-4v10l-8 4m0-10L4 7m8 4v10M4 7v10l8 4"
+							/>
+						</svg>
+					</div>
+					<div>
+						<div class="flex items-center gap-2">
+							<h2 class="text-base font-bold text-white">Backorder Order Items</h2>
 							<span class="inline-flex items-center rounded-full bg-white/20 px-2.5 py-0.5 text-xs font-semibold text-white">
 								{totalBadgeQty} {totalBadgeQty === 1 ? 'unit' : 'units'}
 							</span>
-						{/if}
+						</div>
+						<p class="text-xs text-orange-100/90">
+							Items with insufficient Maropost stock are tracked locally as Backorder ($0.00 shipping) and are not sent as backorders to Maropost.
+						</p>
 					</div>
-					<p class="text-xs text-orange-100/90">
-						Items with insufficient Maropost stock are tracked locally as Backorder ($0.00 shipping) and are not sent as backorders to Maropost.
-					</p>
 				</div>
 			</div>
 		</div>
-	</div>
 
-	<div class="space-y-6 p-4 sm:p-6">
-		{#if !hasAnyContent}
-			<div class="rounded-xl border border-dashed border-slate-200 bg-slate-50/70 px-4 py-6 text-center text-sm text-slate-500">
-				No backorder items detected for this order. Any order line whose quantity exceeds Maropost available stock (when not marked as ignored) will appear here.
-			</div>
-		{:else}
+		<div class="space-y-6 p-4 sm:p-6">
 			{#if pendingDisplayRows.length > 0}
 				<div>
 					<div class="mb-3 flex flex-wrap items-center justify-between gap-2">
@@ -684,6 +678,6 @@
 					{/each}
 				</div>
 			{/if}
-		{/if}
-	</div>
-</section>
+		</div>
+	</section>
+{/if}

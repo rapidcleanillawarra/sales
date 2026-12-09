@@ -2,6 +2,7 @@ import { fail } from '@sveltejs/kit';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { Database } from '#lib/database.types.ts';
 import { isOrderLockedForRole, normalizeShippingOption } from '#lib/orders/constants.ts';
+import { normalizeOrderCreatorFilter } from '#lib/orders/list-filters-storage.ts';
 import { requireAdmin } from '#lib/server/auth.ts';
 import { loadAccountManagers, sanitizeSearchQuery } from '#lib/server/customers.ts';
 import { loadAllShippingOptionNames } from '#lib/server/shipping.ts';
@@ -9,7 +10,6 @@ import { getSupabaseAdminClient } from '#lib/server/supabase-admin.ts';
 import type { Actions, PageServerLoad } from './$types';
 
 const PAGE_SIZE = 25;
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export interface OrderCreatorOption {
 	id: string;
@@ -158,7 +158,7 @@ async function attachOrderCreators(
 }
 
 export const load: PageServerLoad = async ({ locals, url }) => {
-	const { user, role } = await requireAdmin(locals, url);
+	const { user } = await requireAdmin(locals, url);
 	const supabase = locals.supabase!;
 
 	const q = url.searchParams.get('q')?.trim() ?? '';
@@ -166,9 +166,8 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 	const shipping = url.searchParams.get('shipping')?.trim() ?? '';
 	const deleted = url.searchParams.get('deleted') === '1';
 
-	const defaultCreator = role === 'sales' ? user.id : 'all';
 	const rawCreator = url.searchParams.get('creator')?.trim() ?? '';
-	const creator = rawCreator === 'all' || UUID_RE.test(rawCreator) ? rawCreator : defaultCreator;
+	const creator = normalizeOrderCreatorFilter(rawCreator);
 	const creatorUserIdFilter = creator === 'all' ? null : creator;
 
 	const rawPage = Number.parseInt(url.searchParams.get('page') ?? '1', 10);

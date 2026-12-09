@@ -77,6 +77,97 @@ export type Database = {
           },
         ]
       }
+      customer_sync_logs: {
+        Row: {
+          created_at: string
+          id: number
+          level: string
+          maropost_customer_id: string | null
+          message: string
+          page: number | null
+          sync_run_id: string
+          username: string | null
+        }
+        ComputedFields: never
+        Insert: {
+          created_at?: string
+          id?: never
+          level: string
+          maropost_customer_id?: string | null
+          message: string
+          page?: number | null
+          sync_run_id: string
+          username?: string | null
+        }
+        Update: {
+          created_at?: string
+          id?: never
+          level?: string
+          maropost_customer_id?: string | null
+          message?: string
+          page?: number | null
+          sync_run_id?: string
+          username?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "customer_sync_logs_sync_run_id_fkey"
+            columns: ["sync_run_id"]
+            isOneToOne: false
+            referencedRelation: "customer_sync_runs"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      customer_sync_runs: {
+        Row: {
+          customers_deactivated: number
+          customers_failed: number
+          customers_fetched: number
+          customers_imported: number
+          customers_skipped: number
+          customers_updated: number
+          error_message: string | null
+          finished_at: string | null
+          id: string
+          pages_fetched: number
+          started_at: string
+          started_by: string | null
+          status: string
+        }
+        ComputedFields: never
+        Insert: {
+          customers_deactivated?: number
+          customers_failed?: number
+          customers_fetched?: number
+          customers_imported?: number
+          customers_skipped?: number
+          customers_updated?: number
+          error_message?: string | null
+          finished_at?: string | null
+          id?: string
+          pages_fetched?: number
+          started_at?: string
+          started_by?: string | null
+          status?: string
+        }
+        Update: {
+          customers_deactivated?: number
+          customers_failed?: number
+          customers_fetched?: number
+          customers_imported?: number
+          customers_skipped?: number
+          customers_updated?: number
+          error_message?: string | null
+          finished_at?: string | null
+          id?: string
+          pages_fetched?: number
+          started_at?: string
+          started_by?: string | null
+          status?: string
+        }
+        Relationships: []
+      }
       customers: {
         Row: {
           abn_acn: string | null
@@ -102,6 +193,7 @@ export type Database = {
           internal_note: string | null
           is_active: boolean
           last_name: string | null
+          last_sync_id: string | null
           maropost_customer_id: string | null
           maropost_last_synced_at: string | null
           maropost_linked: boolean
@@ -139,6 +231,7 @@ export type Database = {
           internal_note?: string | null
           is_active?: boolean
           last_name?: string | null
+          last_sync_id?: string | null
           maropost_customer_id?: string | null
           maropost_last_synced_at?: string | null
           maropost_linked?: boolean
@@ -175,6 +268,7 @@ export type Database = {
           internal_note?: string | null
           is_active?: boolean
           last_name?: string | null
+          last_sync_id?: string | null
           maropost_customer_id?: string | null
           maropost_last_synced_at?: string | null
           maropost_linked?: boolean
@@ -200,6 +294,13 @@ export type Database = {
             columns: ["default_shipping_address_id"]
             isOneToOne: false
             referencedRelation: "customer_shipping_addresses"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "customers_last_sync_id_fkey"
+            columns: ["last_sync_id"]
+            isOneToOne: false
+            referencedRelation: "customer_sync_runs"
             referencedColumns: ["id"]
           },
         ]
@@ -250,8 +351,8 @@ export type Database = {
           list_price: number
           markup_multiplier: number
           maropost_inventory_id: string | null
-          maropost_payload: NonNullable<Json>
-          maropost_response: NonNullable<Json>
+          maropost_payload: Json
+          maropost_response: Json
           model: string
           order_id: number | null
           order_line_id: number | null
@@ -274,8 +375,8 @@ export type Database = {
           list_price?: number
           markup_multiplier?: number
           maropost_inventory_id?: string | null
-          maropost_payload?: NonNullable<Json>
-          maropost_response?: NonNullable<Json>
+          maropost_payload?: Json
+          maropost_response?: Json
           model: string
           order_id?: number | null
           order_line_id?: number | null
@@ -297,8 +398,8 @@ export type Database = {
           list_price?: number
           markup_multiplier?: number
           maropost_inventory_id?: string | null
-          maropost_payload?: NonNullable<Json>
-          maropost_response?: NonNullable<Json>
+          maropost_payload?: Json
+          maropost_response?: Json
           model?: string
           order_id?: number | null
           order_line_id?: number | null
@@ -518,6 +619,7 @@ export type Database = {
           sent_to_emails: string[]
           token_hash: string
         }
+        ComputedFields: never
         Insert: {
           approval_note?: string | null
           approved_at?: string | null
@@ -594,6 +696,7 @@ export type Database = {
           subject: string
           to_recipients: string[]
         }
+        ComputedFields: never
         Insert: {
           cc_recipients?: string[]
           created_at?: string
@@ -1136,6 +1239,10 @@ export type Database = {
         Args: { p_option_id: number }
         Returns: undefined
       }
+      sync_maropost_customers_batch: {
+        Args: { p_records: Json; p_sync_id: string; p_user_id: string }
+        Returns: Json
+      }
     }
     Enums: {
       app_role: "superadmin" | "sales" | "customer"
@@ -1270,3 +1377,4 @@ export const Constants = {
     },
   },
 } as const
+

@@ -6,6 +6,12 @@ import {
 	type CustomerFieldAvailability
 } from '#lib/customers/availability.ts';
 import {
+	cleanMaropostOptionalText as cleanOptionalText,
+	mapMaropostCustomerRecord,
+	parseMaropostCustomerBool,
+	unwrapMaropostAddress as unwrapAddress
+} from '#lib/customers/batch-sync.ts';
+import {
 	CUSTOMER_FIELD_LIMITS,
 	MAROPOST_EMAIL_MAX_LENGTH,
 	MAROPOST_USERNAME_MAX_LENGTH,
@@ -80,31 +86,7 @@ export type MaropostImportResult =
 	| { ok: true; customerId: number; mode: 'imported' | 'refreshed'; username: string }
 	| { ok: false; status: number; error: string };
 
-export function parseMaropostBool(value: unknown, fallback = true): boolean {
-	if (typeof value === 'boolean') return value;
-	if (typeof value === 'number') return value === 1;
-	if (typeof value === 'string') {
-		const normalized = value.trim().toLowerCase();
-		if (normalized === 'true' || normalized === '1' || normalized === 'yes') return true;
-		if (normalized === 'false' || normalized === '0' || normalized === 'no') return false;
-	}
-	return fallback;
-}
-
-function unwrapAddress<T>(addr: T | T[] | undefined): T | null {
-	if (!addr) return null;
-	if (Array.isArray(addr)) {
-		return addr[0] ?? null;
-	}
-	return addr;
-}
-
-function cleanOptionalText(value: unknown, maxLength?: number): string | null {
-	if (typeof value !== 'string') return null;
-	const trimmed = value.trim();
-	if (!trimmed) return null;
-	return maxLength ? trimmed.slice(0, maxLength) : trimmed;
-}
+export const parseMaropostBool = parseMaropostCustomerBool;
 
 function splitContactName(contactName: string): { firstName: string; lastName: string } {
 	const trimmed = contactName.trim();
@@ -587,26 +569,6 @@ export async function lookupMaropostCustomers(params: {
 		.filter((item): item is MaropostLookupCustomerItem => item !== null);
 }
 
-function hasShippingContent(shipping: MaropostShippingAddress | null): boolean {
-	if (!shipping) return false;
-	return Boolean(
-		cleanOptionalText(shipping.ShipTitle) ||
-			cleanOptionalText(shipping.ShipFirstName) ||
-			cleanOptionalText(shipping.ShipLastName) ||
-			cleanOptionalText(shipping.ShipCompany) ||
-			cleanOptionalText(shipping.ShipStreetLine1) ||
-			cleanOptionalText(shipping.ShipCity) ||
-			cleanOptionalText(shipping.ShipPostCode)
-	);
-}
-
-function parseMaropostDiscount(value: unknown): number {
-	const num = typeof value === 'number' ? value : Number(String(value ?? '').trim());
-	if (!Number.isFinite(num) || num < 0) return 0;
-	if (num > 100) return 100;
-	return Math.round(num * 100) / 100;
-}
-
 function pickBestEmailFallbackRecord(
 	records: MaropostCustomerRecord[],
 	targetEmail: string,
@@ -712,75 +674,22 @@ export async function importOrRefreshMaropostCustomer(params: {
 		return { ok: false, status: 404, error: 'Customer not found in Maropost.' };
 	}
 
-	const mpUsername = cleanOptionalText(record.Username);
-	if (!mpUsername) {
+	const mapped = mapMaropostCustomerRecord(record);
+	if (!mapped.ok) {
 		return {
 			ok: false,
 			status: 422,
-			error: 'Maropost returned a customer without a username.'
-		};
-	}
-	if (mpUsername.length > CUSTOMER_FIELD_LIMITS.username) {
-		return {
-			ok: false,
-			status: 422,
-			error: `Maropost username exceeds ${CUSTOMER_FIELD_LIMITS.username} characters.`
+			error: mapped.skip.reason
 		};
 	}
 
-	const mpEmail = cleanOptionalText(record.EmailAddress, CUSTOMER_FIELD_LIMITS.email);
-	if (!mpEmail) {
-		return {
-			ok: false,
-			status: 422,
-			error: 'Cannot import customer: Maropost record does not have an email address.'
-		};
-	}
-
-	const billing = unwrapAddress(record.BillingAddress);
-	const shipping = unwrapAddress(record.ShippingAddress);
-	const maropostId =
-		record.ID !== undefined && record.ID !== null ? String(record.ID).trim() || null : null;
+	const { shipping: mappedShipping, ...mappedBaseFields } = mapped.data;
+	const mpUsername = mappedBaseFields.username;
+	const maropostId = mappedBaseFields.maropost_customer_id;
 	const nowIso = new Date().toISOString();
 
 	const mappedCustomerFields = {
-		username: mpUsername,
-		company: cleanOptionalText(billing?.BillCompany, CUSTOMER_FIELD_LIMITS.company),
-		first_name: cleanOptionalText(billing?.BillFirstName, CUSTOMER_FIELD_LIMITS.first_name),
-		last_name: cleanOptionalText(billing?.BillLastName, CUSTOMER_FIELD_LIMITS.last_name),
-		email: mpEmail,
-		secondary_emails: cleanOptionalText(
-			record.SecondaryEmailAddress,
-			CUSTOMER_FIELD_LIMITS.secondary_emails
-		),
-		phone: cleanOptionalText(billing?.BillPhone, CUSTOMER_FIELD_LIMITS.phone),
-		fax: cleanOptionalText(billing?.BillFax, CUSTOMER_FIELD_LIMITS.fax),
-		abn_acn: cleanOptionalText(record.ABN, CUSTOMER_FIELD_LIMITS.abn_acn),
-		user_group: cleanOptionalText(record.UserGroup) ?? 'List Price',
-		internal_note: cleanOptionalText(record.InternalNotes),
-		billing_street_address: cleanOptionalText(
-			billing?.BillStreetLine1,
-			CUSTOMER_FIELD_LIMITS.billing_street_address
-		),
-		billing_street_address_2: cleanOptionalText(
-			billing?.BillStreetLine2,
-			CUSTOMER_FIELD_LIMITS.billing_street_address_2
-		),
-		billing_country: iso2ToCountryName(billing?.BillCountry),
-		billing_postal_code: cleanOptionalText(
-			billing?.BillPostCode,
-			CUSTOMER_FIELD_LIMITS.billing_postal_code
-		),
-		billing_suburb_city: cleanOptionalText(
-			billing?.BillCity,
-			CUSTOMER_FIELD_LIMITS.billing_suburb_city
-		),
-		billing_state: cleanOptionalText(billing?.BillState, CUSTOMER_FIELD_LIMITS.billing_state),
-		default_document_template: cleanOptionalText(record.DefaultDocumentTemplate) ?? 'Default',
-		default_invoice_terms: cleanOptionalText(record.DefaultInvoiceTerms) ?? 'Due On Invoice',
-		default_discount_percentage: parseMaropostDiscount(record.DefaultDiscounts),
-		is_active: parseMaropostBool(record.Active, true),
-		maropost_customer_id: maropostId,
+		...mappedBaseFields,
 		maropost_linked: true,
 		maropost_sync_status: 'synced' as const,
 		maropost_last_synced_at: nowIso,
@@ -880,44 +789,8 @@ export async function importOrRefreshMaropostCustomer(params: {
 		resultMode = 'imported';
 	}
 
-	if (hasShippingContent(shipping) && shipping) {
-		const contactName =
-			[cleanOptionalText(shipping.ShipFirstName), cleanOptionalText(shipping.ShipLastName)]
-				.filter(Boolean)
-				.join(' ')
-				.trim()
-				.slice(0, CUSTOMER_FIELD_LIMITS.shipping_contact_name) ||
-			cleanOptionalText(shipping.ShipCompany, CUSTOMER_FIELD_LIMITS.shipping_contact_name) ||
-			mappedCustomerFields.company ||
-			mpUsername;
-
-		const shippingRowPayload = {
-			title:
-				cleanOptionalText(shipping.ShipTitle, CUSTOMER_FIELD_LIMITS.shipping_title) ??
-				'Primary Shipping',
-			contact_name: contactName,
-			street_address: cleanOptionalText(
-				shipping.ShipStreetLine1,
-				CUSTOMER_FIELD_LIMITS.shipping_street_address
-			),
-			street_address_2: cleanOptionalText(
-				shipping.ShipStreetLine2,
-				CUSTOMER_FIELD_LIMITS.shipping_street_address_2
-			),
-			suburb_city: cleanOptionalText(
-				shipping.ShipCity,
-				CUSTOMER_FIELD_LIMITS.shipping_suburb_city
-			),
-			state: cleanOptionalText(shipping.ShipState, CUSTOMER_FIELD_LIMITS.shipping_state),
-			postal_code: cleanOptionalText(
-				shipping.ShipPostCode,
-				CUSTOMER_FIELD_LIMITS.shipping_postal_code
-			),
-			country: iso2ToCountryName(shipping.ShipCountry),
-			phone: cleanOptionalText(shipping.ShipPhone, CUSTOMER_FIELD_LIMITS.shipping_phone),
-			fax: cleanOptionalText(shipping.ShipFax, CUSTOMER_FIELD_LIMITS.shipping_fax),
-			status: 'active' as const
-		};
+	if (mappedShipping) {
+		const shippingRowPayload = mappedShipping;
 
 		if (existingCustomer?.default_shipping_address_id) {
 			await supabase

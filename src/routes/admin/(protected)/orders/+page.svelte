@@ -1,5 +1,7 @@
 <script lang="ts">
 	import { enhance } from '$app/forms';
+	import { afterNavigate, goto } from '$app/navigation';
+	import { navigating, page } from '$app/state';
 	import {
 		ORDER_STATUS_OPTIONS,
 		buildOrderCustomerDisplayName,
@@ -13,6 +15,17 @@
 		loadOrderDraft,
 		type SavedOrderDraft
 	} from '#lib/orders/draft-storage.ts';
+	import {
+		buildOrderListFiltersStorageKey,
+		buildOrderListHref,
+		clearOrderListFilters,
+		hasActiveOrderListFilters,
+		hasExplicitOrderListFilterParams,
+		loadOrderListFilters,
+		normalizeOrderListFilters,
+		saveOrderListFilters,
+		type OrderListFilters
+	} from '#lib/orders/list-filters-storage.ts';
 	import { clearLocalLineImagesForScope } from '#lib/orders/local-image-storage.ts';
 	import { toast } from '#lib/toast.svelte.ts';
 	import type { PageProps } from './$types';
@@ -102,40 +115,116 @@
 		});
 	}
 
+	let filterQ = $state('');
+	let filterStatus = $state('');
+	let filterCreator = $state('all');
+	let filterShipping = $state('');
+	let restoringSavedFilters = $state(false);
+
 	const totalPages = $derived(Math.max(1, Math.ceil(data.totalCount / data.pageSize)));
-	const defaultCreatorFilter = $derived(
-		data.role === 'sales' ? (data.user?.id ?? 'all') : 'all'
+	const filterStorageKey = $derived(buildOrderListFiltersStorageKey(data.user?.id));
+	const hasActiveFilters = $derived(hasActiveOrderListFilters(data.filters));
+	const isMyOrdersFilterActive = $derived(
+		Boolean(data.user?.id && data.filters.creator === data.user.id)
 	);
-	const hasActiveFilters = $derived(
-		Boolean(
-			data.filters.q ||
-				data.filters.status ||
-				data.filters.shipping ||
-				data.filters.creator !== defaultCreatorFilter
-		)
+	const isFiltering = $derived(
+		restoringSavedFilters || navigating.to?.url.pathname === '/admin/orders'
 	);
 
-	function buildStatusTabHref(quickStatus: string): string {
-		const params = new URLSearchParams();
-		if (quickStatus) params.set('status', quickStatus);
-		if (data.filters.creator && data.filters.creator !== defaultCreatorFilter) {
-			params.set('creator', data.filters.creator);
+	$effect(() => {
+		filterQ = data.filters.q;
+		filterStatus = data.filters.status;
+		filterCreator = data.filters.creator;
+		filterShipping = data.filters.shipping;
+	});
+
+	afterNavigate(({ type, to }) => {
+		if (type === 'popstate') return;
+
+		const searchParams = to?.url.searchParams ?? page.url.searchParams;
+		if (hasExplicitOrderListFilterParams(searchParams)) {
+			restoringSavedFilters = false;
+			return;
 		}
-		const qs = params.toString();
-		return qs ? `/admin/orders?${qs}` : '/admin/orders';
+
+		const saved = loadOrderListFilters(filterStorageKey, {
+			validShippingOptions: data.shippingOptions,
+			validCreatorIds: data.creatorOptions.map((opt) => opt.id)
+		});
+		if (!saved) {
+			restoringSavedFilters = false;
+			return;
+		}
+
+		const targetHref = buildOrderListHref(saved, {
+			deleted: searchParams.get('deleted') === '1'
+		});
+		const currentHref = `${page.url.pathname}${page.url.search}`;
+		if (targetHref === currentHref) {
+			restoringSavedFilters = false;
+			return;
+		}
+
+		restoringSavedFilters = true;
+		void goto(targetHref, { replace: true, reset: false }).finally(() => {
+			restoringSavedFilters = false;
+		});
+	});
+
+	function buildStatusTabFilters(quickStatus: string): OrderListFilters {
+		return normalizeOrderListFilters({
+			q: '',
+			status: quickStatus,
+			shipping: '',
+			creator: data.filters.creator
+		});
+	}
+
+	function buildStatusTabHref(quickStatus: string): string {
+		return buildOrderListHref(buildStatusTabFilters(quickStatus));
+	}
+
+	function handleStatusTabClick(event: MouseEvent, quickStatus: string) {
+		if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) {
+			return;
+		}
+		saveOrderListFilters(filterStorageKey, buildStatusTabFilters(quickStatus));
+	}
+
+	function toggleMyOrdersFilter() {
+		if (!data.user?.id) return;
+		const nextCreator = isMyOrdersFilterActive ? 'all' : data.user.id;
+		const nextFilters = normalizeOrderListFilters({
+			...data.filters,
+			creator: nextCreator
+		});
+		saveOrderListFilters(filterStorageKey, nextFilters);
+		void goto(buildOrderListHref(nextFilters));
+	}
+
+	function handleFilterSubmit(event: SubmitEvent) {
+		event.preventDefault();
+		const nextFilters = normalizeOrderListFilters({
+			q: filterQ,
+			status: filterStatus,
+			shipping: filterShipping,
+			creator: filterCreator
+		});
+		saveOrderListFilters(filterStorageKey, nextFilters);
+		void goto(buildOrderListHref(nextFilters));
+	}
+
+	function handleClearFilters() {
+		clearOrderListFilters(filterStorageKey);
+		filterQ = '';
+		filterStatus = '';
+		filterCreator = 'all';
+		filterShipping = '';
+		void goto('/admin/orders');
 	}
 
 	function buildPageHref(targetPage: number): string {
-		const params = new URLSearchParams();
-		if (data.filters.q) params.set('q', data.filters.q);
-		if (data.filters.status) params.set('status', data.filters.status);
-		if (data.filters.shipping) params.set('shipping', data.filters.shipping);
-		if (data.filters.creator && data.filters.creator !== defaultCreatorFilter) {
-			params.set('creator', data.filters.creator);
-		}
-		if (targetPage > 1) params.set('page', String(targetPage));
-		const qs = params.toString();
-		return qs ? `/admin/orders?${qs}` : '/admin/orders';
+		return buildOrderListHref(data.filters, { page: targetPage });
 	}
 
 	function formatDate(iso: string): string {
@@ -320,6 +409,7 @@
 				{@const isSelected = data.filters.status === quickStatus}
 				<a
 					href={buildStatusTabHref(quickStatus)}
+					onclick={(event) => handleStatusTabClick(event, quickStatus)}
 					class="inline-flex items-center rounded-full px-3 py-1 text-xs font-semibold transition-colors {isSelected
 						? quickStatus === 'Backorder'
 							? 'bg-orange-600 text-white'
@@ -331,34 +421,53 @@
 			{/each}
 		</div>
 
-		{#if parentIdsWithBackorders.length > 0}
-			<button
-				type="button"
-				onclick={toggleAllBackorders}
-				aria-expanded={!allBackordersHidden}
-				class="inline-flex items-center gap-1.5 rounded-full border border-orange-200 bg-orange-50/80 px-3 py-1 text-xs font-semibold text-orange-800 transition-colors hover:bg-orange-100"
-			>
-				<svg
-					class="h-3.5 w-3.5 transition-transform duration-150 {allBackordersHidden ? '-rotate-90' : ''}"
-					viewBox="0 0 20 20"
-					fill="currentColor"
-					aria-hidden="true"
+		<div class="flex flex-wrap items-center gap-2">
+			{#if data.user?.id}
+				<button
+					type="button"
+					onclick={toggleMyOrdersFilter}
+					aria-pressed={isMyOrdersFilterActive}
+					class="inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold transition-colors {isMyOrdersFilterActive
+						? 'bg-indigo-600 text-white hover:bg-indigo-700'
+						: 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-50'}"
 				>
-					<path
-						fill-rule="evenodd"
-						d="M5.23 7.21a.75.75 0 0 1 1.06.02L10 11.168l3.71-3.938a.75.75 0 1 1 1.08 1.04l-4.25 4.5a.75.75 0 0 1-1.08 0l-4.25-4.5a.75.75 0 0 1 .02-1.06Z"
-						clip-rule="evenodd"
-					/>
-				</svg>
-				<span>{allBackordersHidden ? 'Show Backorders' : 'Hide Backorders'}</span>
-			</button>
-		{/if}
+					<svg class="h-3.5 w-3.5" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+						<path d="M10 8a3 3 0 1 0 0-6 3 3 0 0 0 0 6ZM3.465 14.493a1.23 1.23 0 0 0 .41 1.412A9.957 9.957 0 0 0 10 18c2.31 0 4.438-.784 6.131-2.1.43-.333.604-.903.408-1.41a7.002 7.002 0 0 0-13.074.003Z" />
+					</svg>
+					<span>My Orders</span>
+				</button>
+			{/if}
+
+			{#if parentIdsWithBackorders.length > 0}
+				<button
+					type="button"
+					onclick={toggleAllBackorders}
+					aria-expanded={!allBackordersHidden}
+					class="inline-flex items-center gap-1.5 rounded-full border border-orange-200 bg-orange-50/80 px-3 py-1 text-xs font-semibold text-orange-800 transition-colors hover:bg-orange-100"
+				>
+					<svg
+						class="h-3.5 w-3.5 transition-transform duration-150 {allBackordersHidden ? '-rotate-90' : ''}"
+						viewBox="0 0 20 20"
+						fill="currentColor"
+						aria-hidden="true"
+					>
+						<path
+							fill-rule="evenodd"
+							d="M5.23 7.21a.75.75 0 0 1 1.06.02L10 11.168l3.71-3.938a.75.75 0 1 1 1.08 1.04l-4.25 4.5a.75.75 0 0 1-1.08 0l-4.25-4.5a.75.75 0 0 1 .02-1.06Z"
+							clip-rule="evenodd"
+						/>
+					</svg>
+					<span>{allBackordersHidden ? 'Show Backorders' : 'Hide Backorders'}</span>
+				</button>
+			{/if}
+		</div>
 	</div>
 
 	<!-- Search & Filters -->
 	<form
 		method="GET"
 		action="/admin/orders"
+		onsubmit={handleFilterSubmit}
 		class="rounded-xl border border-slate-200 bg-white p-4 shadow-xs"
 	>
 		<div class="grid gap-3 md:grid-cols-12">
@@ -368,7 +477,7 @@
 					id="order-search"
 					name="q"
 					type="search"
-					value={data.filters.q}
+					bind:value={filterQ}
 					placeholder="Search order #, Maropost ID, customer, company, email, PO #..."
 					class="block min-h-10 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-slate-900 focus:ring-2 focus:ring-slate-900/10 focus:outline-none"
 				/>
@@ -379,7 +488,7 @@
 				<select
 					id="filter-order-status"
 					name="status"
-					value={data.filters.status}
+					bind:value={filterStatus}
 					class="block min-h-10 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-slate-900 focus:ring-2 focus:ring-slate-900/10 focus:outline-none"
 				>
 					<option value="">All Statuses</option>
@@ -394,7 +503,7 @@
 				<select
 					id="filter-order-creator"
 					name="creator"
-					value={data.filters.creator}
+					bind:value={filterCreator}
 					class="block min-h-10 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-slate-900 focus:ring-2 focus:ring-slate-900/10 focus:outline-none"
 				>
 					<option value="all">All Creators</option>
@@ -413,7 +522,7 @@
 				<select
 					id="filter-order-shipping"
 					name="shipping"
-					value={data.filters.shipping}
+					bind:value={filterShipping}
 					class="block min-h-10 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-slate-900 focus:ring-2 focus:ring-slate-900/10 focus:outline-none"
 				>
 					<option value="">All Shipping</option>
@@ -431,19 +540,20 @@
 					Filter
 				</button>
 				{#if hasActiveFilters}
-					<a
-						href="/admin/orders"
+					<button
+						type="button"
+						onclick={handleClearFilters}
 						class="inline-flex min-h-10 items-center justify-center rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50"
 					>
 						Clear
-					</a>
+					</button>
 				{/if}
 			</div>
 		</div>
 	</form>
 
 	<!-- Mobile Cards -->
-	<div class="space-y-3 md:hidden">
+	<div class="space-y-3 md:hidden {isFiltering ? 'pointer-events-none opacity-60 transition-opacity' : ''}">
 		{#if data.orders.length === 0}
 			<div class="rounded-xl border border-slate-200 bg-white px-4 py-10 text-center text-sm text-slate-500 shadow-xs">
 				{hasActiveFilters
@@ -614,7 +724,7 @@
 	</div>
 
 	<!-- Desktop Table -->
-	<div class="hidden overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xs md:block">
+	<div class="hidden overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xs md:block {isFiltering ? 'pointer-events-none opacity-60 transition-opacity' : ''}">
 		<div class="overflow-x-auto">
 			<table class="min-w-full divide-y divide-slate-200 text-left text-sm">
 				<thead class="bg-slate-50 text-xs font-semibold tracking-wide text-slate-500 uppercase">

@@ -11,15 +11,23 @@
 	let { data, children }: LayoutProps = $props();
 
 	let mobileMenuOpen = $state(false);
+	let customersMenuOverride = $state<boolean | null>(null);
 	let productsMenuOverride = $state<boolean | null>(null);
 	let settingsMenuOverride = $state<boolean | null>(null);
 	let sidebarCollapsed = $state(false);
 	let sidebarHydrated = $state(false);
-	let openFlyout = $state<'products' | 'settings' | null>(null);
+	let openFlyout = $state<'customers' | 'products' | 'settings' | null>(null);
 	let asideElement = $state<HTMLElement | null>(null);
 
 	const superadmin = $derived(isSuperAdmin(data.role));
 	const pathname = $derived(page.url.pathname);
+	const isCustomersActive = $derived(pathname.startsWith('/admin/customers'));
+	const customersMenuOpen = $derived(customersMenuOverride ?? isCustomersActive);
+	const isAllCustomersActive = $derived(
+		pathname === '/admin/customers' ||
+			(pathname.startsWith('/admin/customers/') && !pathname.startsWith('/admin/customers/fetch'))
+	);
+	const isFetchCustomersActive = $derived(pathname.startsWith('/admin/customers/fetch'));
 	const isProductsActive = $derived(pathname.startsWith('/admin/products'));
 	const productsMenuOpen = $derived(productsMenuOverride ?? isProductsActive);
 	const isSettingsActive = $derived(pathname.startsWith('/admin/settings'));
@@ -74,6 +82,9 @@
 	afterNavigate(() => {
 		mobileMenuOpen = false;
 		openFlyout = null;
+		if (page.url.pathname.startsWith('/admin/customers')) {
+			customersMenuOverride = null;
+		}
 		if (page.url.pathname.startsWith('/admin/products')) {
 			productsMenuOverride = null;
 		}
@@ -165,14 +176,125 @@
 		mobile,
 		collapsed
 	)}
-	{@render navLink(
-		'/admin/customers',
-		'Customers',
-		'customers',
-		pathname.startsWith('/admin/customers'),
-		mobile,
-		collapsed
-	)}
+	{#if superadmin}
+		<div class="relative">
+			<button
+				type="button"
+				aria-expanded={collapsed ? openFlyout === 'customers' : customersMenuOpen}
+				aria-haspopup={collapsed ? 'menu' : undefined}
+				aria-label={collapsed ? 'Customers' : undefined}
+				onclick={() => {
+					if (collapsed) {
+						openFlyout = openFlyout === 'customers' ? null : 'customers';
+					} else {
+						customersMenuOverride = !customersMenuOpen;
+					}
+				}}
+				class="sidebar-item peer flex w-full items-center rounded-lg text-left transition-colors {collapsed
+					? 'h-10 justify-center px-0'
+					: `justify-between px-3 ${mobile ? 'min-h-11 py-2.5' : 'py-2'}`} {isCustomersActive
+					? 'bg-slate-100 text-slate-900'
+					: 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'}"
+			>
+				<span class="flex min-w-0 items-center {collapsed ? '' : 'gap-3'}">
+					<AdminNavIcon name="customers" />
+					{#if !collapsed}
+						<span class="sidebar-label truncate">Customers</span>
+					{/if}
+				</span>
+				{#if !collapsed}
+					<svg
+						class="sidebar-chevron h-4 w-4 shrink-0 transition-transform {customersMenuOpen
+							? 'rotate-180'
+							: ''}"
+						viewBox="0 0 20 20"
+						fill="currentColor"
+						aria-hidden="true"
+					>
+						<path
+							fill-rule="evenodd"
+							d="M5.23 7.21a.75.75 0 011.06.02L10 11.168l3.71-3.938a.75.75 0 111.08 1.04l-4.25 4.5a.75.75 0 01-1.08 0l-4.25-4.5a.75.75 0 01.02-1.06z"
+							clip-rule="evenodd"
+						/>
+					</svg>
+				{/if}
+			</button>
+
+			{#if collapsed && openFlyout !== 'customers'}
+				{@render collapsedTooltip('Customers')}
+			{/if}
+
+			{#if collapsed && openFlyout === 'customers'}
+				<div
+					role="menu"
+					aria-label="Customers"
+					class="absolute top-0 left-full z-50 ml-3 w-56 rounded-xl border border-slate-200 bg-white p-1.5 shadow-lg ring-1 ring-slate-900/5"
+				>
+					<div class="px-2.5 py-1.5 text-xs font-semibold tracking-wide text-slate-400 uppercase">
+						Customers
+					</div>
+					<a
+						href="/admin/customers"
+						role="menuitem"
+						aria-current={isAllCustomersActive ? 'page' : undefined}
+						class="flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-sm font-medium transition-colors {isAllCustomersActive
+							? 'bg-slate-100 text-slate-900'
+							: 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'}"
+					>
+						<AdminNavIcon name="all-products" class="h-4 w-4 shrink-0" />
+						<span>All Customers</span>
+					</a>
+					<a
+						href="/admin/customers/fetch"
+						role="menuitem"
+						aria-current={isFetchCustomersActive ? 'page' : undefined}
+						class="flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-sm font-medium transition-colors {isFetchCustomersActive
+							? 'bg-slate-100 text-slate-900'
+							: 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'}"
+					>
+						<AdminNavIcon name="fetch-products" class="h-4 w-4 shrink-0" />
+						<span>Fetch Customers</span>
+					</a>
+				</div>
+			{:else if !collapsed && customersMenuOpen}
+				<div class="sidebar-submenu mt-1 ml-3 space-y-1 border-l border-slate-200 pl-3">
+					<a
+						href="/admin/customers"
+						aria-current={isAllCustomersActive ? 'page' : undefined}
+						class="flex items-center gap-2.5 rounded-lg px-3 transition-colors {mobile
+							? 'min-h-11 py-2.5'
+							: 'py-2'} {isAllCustomersActive
+							? 'bg-slate-100 text-slate-900'
+							: 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'}"
+					>
+						<AdminNavIcon name="all-products" class="h-4 w-4 shrink-0" />
+						<span class="truncate">All Customers</span>
+					</a>
+					<a
+						href="/admin/customers/fetch"
+						aria-current={isFetchCustomersActive ? 'page' : undefined}
+						class="flex items-center gap-2.5 rounded-lg px-3 transition-colors {mobile
+							? 'min-h-11 py-2.5'
+							: 'py-2'} {isFetchCustomersActive
+							? 'bg-slate-100 text-slate-900'
+							: 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'}"
+					>
+						<AdminNavIcon name="fetch-products" class="h-4 w-4 shrink-0" />
+						<span class="truncate">Fetch Customers</span>
+					</a>
+				</div>
+			{/if}
+		</div>
+	{:else}
+		{@render navLink(
+			'/admin/customers',
+			'Customers',
+			'customers',
+			pathname.startsWith('/admin/customers'),
+			mobile,
+			collapsed
+		)}
+	{/if}
 
 	{#if superadmin}
 		{@render navLink(

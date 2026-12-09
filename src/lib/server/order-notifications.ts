@@ -3,6 +3,8 @@ import type { Database } from '#lib/database.types.ts';
 import type { OrderType } from '#lib/orders/constants.ts';
 import {
 	buildOrderForReviewEmail,
+	resolveForReviewEmailSender,
+	shouldFallbackForReviewSenderError,
 	type ForReviewEmailLineItem
 } from '#lib/orders/for-review-email.ts';
 import { buildQuoteReadyEmail } from '#lib/orders/quote-ready-email.ts';
@@ -33,6 +35,7 @@ export interface OrderForReviewNotificationResult {
 	attempted: boolean;
 	sent: boolean;
 	recipients: string[];
+	fromEmail?: string | null;
 	warning: string | null;
 }
 
@@ -197,9 +200,10 @@ export async function notifyOrderForReview(params: {
 	let recipients: string[] = [];
 
 	try {
-		const [emailConfig, storedSettings] = await Promise.all([
+		const [emailConfig, storedSettings, actorSummary] = await Promise.all([
 			getEmailConfig(params.supabase),
-			getStoredEmailSettings(params.supabase)
+			getStoredEmailSettings(params.supabase),
+			loadOrderCreatorSummary(params.supabase, params.actorUserId)
 		]);
 
 		recipients = storedSettings.forReviewRecipients;
@@ -209,26 +213,32 @@ export async function notifyOrderForReview(params: {
 				attempted: false,
 				sent: false,
 				recipients: [],
+				fromEmail: null,
 				warning: 'No For Review notification recipients are configured (check Settings → Email).'
 			};
 		}
 
-		if (!emailConfig.isConfigured) {
+		const submitterName = actorSummary?.name ?? null;
+		const submitterEmail = actorSummary?.email ?? (params.actorEmail?.trim() || null);
+		const resolvedSender = resolveForReviewEmailSender({
+			submitterEmail,
+			defaultSenderEmail: emailConfig.senderEmail
+		});
+
+		if (!isEntraEmailConfigured() || !resolvedSender.fromEmail) {
 			return {
 				attempted: false,
 				sent: false,
 				recipients,
+				fromEmail: null,
 				warning: 'Email notifications are not configured (check Settings → Email).'
 			};
 		}
 
-		const [actorSummary, activeCatalogProducts] = await Promise.all([
-			loadOrderCreatorSummary(params.supabase, params.actorUserId),
-			lookupActiveProductsBySkus(
-				params.supabase,
-				params.lines.map((line) => line.sku)
-			)
-		]);
+		const activeCatalogProducts = await lookupActiveProductsBySkus(
+			params.supabase,
+			params.lines.map((line) => line.sku)
+		);
 
 		const activeSkuSet = new Set(
 			activeCatalogProducts.map((product) => product.sku.trim().toLowerCase()).filter(Boolean)
@@ -251,8 +261,6 @@ export async function notifyOrderForReview(params: {
 			};
 		});
 
-		const submitterName = actorSummary?.name ?? null;
-		const submitterEmail = actorSummary?.email ?? (params.actorEmail?.trim() || null);
 		const orderUrl = new URL(`/admin/orders/${params.orderId}`, params.origin).toString();
 
 		const emailContent = buildOrderForReviewEmail({
@@ -278,30 +286,74 @@ export async function notifyOrderForReview(params: {
 			orderUrl
 		});
 
-		const replyTo =
+		const submitterReplyTo =
 			submitterEmail && isValidEmailAddress(submitterEmail)
 				? submitterName
 					? { address: submitterEmail, name: submitterName }
 					: submitterEmail
 				: undefined;
 
-		await sendEmail(
-			{
-				to: recipients,
-				...(replyTo ? { replyTo } : {}),
-				subject: emailContent.subject,
-				html: emailContent.html,
-				text: emailContent.text
-			},
-			{
-				supabase: params.supabase
+		let actualFromEmail = resolvedSender.fromEmail;
+
+		if (resolvedSender.usesSubmitterMailbox) {
+			try {
+				await sendEmail(
+					{
+						from: resolvedSender.fromEmail,
+						replyTo: null,
+						to: recipients,
+						subject: emailContent.subject,
+						html: emailContent.html,
+						text: emailContent.text
+					},
+					{
+						supabase: params.supabase
+					}
+				);
+			} catch (primaryErr) {
+				if (
+					resolvedSender.fallbackSenderEmail &&
+					shouldFallbackForReviewSenderError(primaryErr)
+				) {
+					await sendEmail(
+						{
+							from: resolvedSender.fallbackSenderEmail,
+							...(submitterReplyTo ? { replyTo: submitterReplyTo } : {}),
+							to: recipients,
+							subject: emailContent.subject,
+							html: emailContent.html,
+							text: emailContent.text
+						},
+						{
+							supabase: params.supabase
+						}
+					);
+					actualFromEmail = resolvedSender.fallbackSenderEmail;
+				} else {
+					throw primaryErr;
+				}
 			}
-		);
+		} else {
+			await sendEmail(
+				{
+					from: resolvedSender.fromEmail,
+					...(submitterReplyTo ? { replyTo: submitterReplyTo } : {}),
+					to: recipients,
+					subject: emailContent.subject,
+					html: emailContent.html,
+					text: emailContent.text
+				},
+				{
+					supabase: params.supabase
+				}
+			);
+		}
 
 		return {
 			attempted: true,
 			sent: true,
 			recipients,
+			fromEmail: actualFromEmail,
 			warning: null
 		};
 	} catch (err) {

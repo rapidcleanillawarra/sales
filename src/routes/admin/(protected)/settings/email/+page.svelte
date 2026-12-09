@@ -177,8 +177,9 @@
 				></textarea>
 				<p class="mt-1 text-xs text-slate-500">
 					One email per line (or comma-separated). Notified when a new order is submitted or an
-					order status changes to <span class="font-medium text-slate-700">For Review</span>. Leave
-					blank to disable automatic For Review notifications.
+					order status changes to <span class="font-medium text-slate-700">For Review</span>. Emails
+					send from the submitting user's mailbox (falling back to the default sender if unavailable).
+					Leave blank to disable automatic For Review notifications.
 				</p>
 			</div>
 

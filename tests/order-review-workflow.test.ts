@@ -19,6 +19,8 @@ import {
 	DEFAULT_FOR_REVIEW_RECIPIENTS,
 	buildOrderForReviewEmail,
 	parseRecipientEmails,
+	resolveForReviewEmailSender,
+	shouldFallbackForReviewSenderError,
 	shouldNotifyOrderForReview
 } from '../src/lib/orders/for-review-email.ts';
 import {
@@ -561,6 +563,93 @@ describe('For Review email notifications', () => {
 		assert.doesNotMatch(email.html, /preliminary/);
 		assert.match(email.text, /Status: For Review \(was Quote Ready\)/);
 		assert.match(email.text, /Local Reference: ORD-10091/);
+	});
+
+	it('resolves For Review sender to submitter tenant mailbox with default fallback', () => {
+		assert.deepEqual(
+			resolveForReviewEmailSender({
+				submitterEmail: '  rep@rapidcleanillawarra.com.au  ',
+				defaultSenderEmail: 'orders@rapidcleanillawarra.com.au'
+			}),
+			{
+				fromEmail: 'rep@rapidcleanillawarra.com.au',
+				usesSubmitterMailbox: true,
+				fallbackSenderEmail: 'orders@rapidcleanillawarra.com.au'
+			}
+		);
+
+		assert.deepEqual(
+			resolveForReviewEmailSender({
+				submitterEmail: 'ORDERS@rapidcleanillawarra.com.au',
+				defaultSenderEmail: 'orders@rapidcleanillawarra.com.au'
+			}),
+			{
+				fromEmail: 'ORDERS@rapidcleanillawarra.com.au',
+				usesSubmitterMailbox: true,
+				fallbackSenderEmail: null
+			}
+		);
+
+		assert.deepEqual(
+			resolveForReviewEmailSender({
+				submitterEmail: 'rep@custom-tenant.example',
+				defaultSenderEmail: 'sales@custom-tenant.example'
+			}),
+			{
+				fromEmail: 'rep@custom-tenant.example',
+				usesSubmitterMailbox: true,
+				fallbackSenderEmail: 'sales@custom-tenant.example'
+			}
+		);
+
+		assert.deepEqual(
+			resolveForReviewEmailSender({
+				submitterEmail: 'rep@gmail.com',
+				defaultSenderEmail: 'orders@rapidcleanillawarra.com.au'
+			}),
+			{
+				fromEmail: 'orders@rapidcleanillawarra.com.au',
+				usesSubmitterMailbox: false,
+				fallbackSenderEmail: null
+			}
+		);
+
+		assert.deepEqual(
+			resolveForReviewEmailSender({
+				submitterEmail: null,
+				defaultSenderEmail: 'orders@rapidcleanillawarra.com.au'
+			}),
+			{
+				fromEmail: 'orders@rapidcleanillawarra.com.au',
+				usesSubmitterMailbox: false,
+				fallbackSenderEmail: null
+			}
+		);
+
+		assert.deepEqual(
+			resolveForReviewEmailSender({
+				submitterEmail: 'rep@gmail.com',
+				defaultSenderEmail: ''
+			}),
+			{
+				fromEmail: null,
+				usesSubmitterMailbox: false,
+				fallbackSenderEmail: null
+			}
+		);
+	});
+
+	it('falls back only on Graph send-stage mailbox rejection statuses', () => {
+		assert.equal(shouldFallbackForReviewSenderError({ stage: 'send', status: 400 }), true);
+		assert.equal(shouldFallbackForReviewSenderError({ stage: 'send', status: 403 }), true);
+		assert.equal(shouldFallbackForReviewSenderError({ stage: 'send', status: 404 }), true);
+
+		assert.equal(shouldFallbackForReviewSenderError({ stage: 'auth', status: 401 }), false);
+		assert.equal(shouldFallbackForReviewSenderError({ stage: 'config' }), false);
+		assert.equal(shouldFallbackForReviewSenderError({ stage: 'send', status: 429 }), false);
+		assert.equal(shouldFallbackForReviewSenderError({ stage: 'send', status: 500 }), false);
+		assert.equal(shouldFallbackForReviewSenderError(new Error('network error')), false);
+		assert.equal(shouldFallbackForReviewSenderError(null), false);
 	});
 });
 

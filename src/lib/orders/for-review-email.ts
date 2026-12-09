@@ -5,9 +5,17 @@ export const DEFAULT_FOR_REVIEW_RECIPIENTS = [
 	'orders@rapidcleanillawarra.com.au'
 ] as const;
 
+export const DEFAULT_FOR_REVIEW_TENANT_DOMAINS = ['rapidcleanillawarra.com.au'] as const;
+
 export const MAX_FOR_REVIEW_RECIPIENTS = 20;
 
 const EMAIL_ADDRESS_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+export interface ResolvedForReviewSender {
+	fromEmail: string | null;
+	usesSubmitterMailbox: boolean;
+	fallbackSenderEmail: string | null;
+}
 
 export interface ParsedRecipientEmailsResult {
 	recipients: string[];
@@ -103,6 +111,71 @@ export function shouldNotifyOrderForReview(params: {
 	const nextStatus = params.nextStatus.trim();
 	const previousStatus = (params.previousStatus ?? '').trim();
 	return nextStatus === 'For Review' && (params.isNewOrder || previousStatus !== 'For Review');
+}
+
+function extractEmailDomain(email: string): string {
+	const atIndex = email.lastIndexOf('@');
+	if (atIndex <= 0 || atIndex >= email.length - 1) return '';
+	return email.slice(atIndex + 1).trim().toLowerCase();
+}
+
+export function resolveForReviewEmailSender(params: {
+	submitterEmail?: string | null;
+	defaultSenderEmail?: string | null;
+	tenantDomains?: readonly string[];
+}): ResolvedForReviewSender {
+	const rawSubmitter = typeof params.submitterEmail === 'string' ? params.submitterEmail.trim() : '';
+	const validSubmitter = isSimpleValidEmail(rawSubmitter) ? rawSubmitter : null;
+
+	const rawDefault =
+		typeof params.defaultSenderEmail === 'string' ? params.defaultSenderEmail.trim() : '';
+	const validDefault = isSimpleValidEmail(rawDefault) ? rawDefault : null;
+
+	const allowedDomains = new Set(
+		(params.tenantDomains ?? DEFAULT_FOR_REVIEW_TENANT_DOMAINS)
+			.map((domain) => domain.trim().toLowerCase())
+			.filter(Boolean)
+	);
+	if (validDefault) {
+		const defaultDomain = extractEmailDomain(validDefault);
+		if (defaultDomain) allowedDomains.add(defaultDomain);
+	}
+
+	if (validSubmitter) {
+		const submitterDomain = extractEmailDomain(validSubmitter);
+		if (submitterDomain && allowedDomains.has(submitterDomain)) {
+			const fallbackSenderEmail =
+				validDefault && validDefault.toLowerCase() !== validSubmitter.toLowerCase()
+					? validDefault
+					: null;
+			return {
+				fromEmail: validSubmitter,
+				usesSubmitterMailbox: true,
+				fallbackSenderEmail
+			};
+		}
+	}
+
+	if (validDefault) {
+		return {
+			fromEmail: validDefault,
+			usesSubmitterMailbox: false,
+			fallbackSenderEmail: null
+		};
+	}
+
+	return {
+		fromEmail: null,
+		usesSubmitterMailbox: false,
+		fallbackSenderEmail: null
+	};
+}
+
+export function shouldFallbackForReviewSenderError(error: unknown): boolean {
+	if (!error || typeof error !== 'object') return false;
+	const errObj = error as { stage?: unknown; status?: unknown };
+	if (errObj.stage !== 'send') return false;
+	return errObj.status === 400 || errObj.status === 403 || errObj.status === 404;
 }
 
 function escapeHtml(value: string): string {

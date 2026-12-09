@@ -39,7 +39,7 @@ import {
 	type OrderEditDiffResult
 } from '#lib/orders/order-history.ts';
 import { computeQuoteSnapshotHash } from '#lib/orders/quote-approval.ts';
-import { getStoredEmailSettings } from '#lib/server/email.ts';
+import { getStoredEmailSettings, resolveTenantEmailDomains } from '#lib/server/email.ts';
 import {
 	executeOrderMaropostPush,
 	syncUpdatedQuoteToMaropost
@@ -134,7 +134,8 @@ export const load: PageServerLoad = async ({ locals, params, url }) => {
 		currentUserSummary,
 		quoteSendLogs,
 		quoteApprovals,
-		orderHistory
+		orderHistory,
+		tenantDomainsRes
 	] = await Promise.all([
 		order.customer_id
 			? loadCustomerWithAddresses(supabase, order.customer_id)
@@ -163,7 +164,8 @@ export const load: PageServerLoad = async ({ locals, params, url }) => {
 		loadOrderCreatorSummary(supabase, user.id),
 		loadOrderQuoteSendLogs(supabase, order.id),
 		loadOrderQuoteApprovals(supabase, order.id),
-		loadOrderHistory(supabase, order.id)
+		loadOrderHistory(supabase, order.id),
+		resolveTenantEmailDomains(supabase).catch(() => null)
 	]);
 
 	const parentOrder = parentOrderRes.data
@@ -453,7 +455,8 @@ export const load: PageServerLoad = async ({ locals, params, url }) => {
 		customerSecondaryEmailsRaw: initialCustomer?.secondary_emails ?? null,
 		defaultSenderEmail: storedEmailSettings.senderEmail,
 		currentUserName: currentUserSummary?.name ?? null,
-		currentUserEmail: currentUserSummary?.email ?? user.email ?? null
+		currentUserEmail: currentUserSummary?.email ?? user.email ?? null,
+		tenantDomains: tenantDomainsRes?.domains
 	});
 
 	const [withoutBackordersHash, withBackordersHash] = await Promise.all([
@@ -484,6 +487,7 @@ export const load: PageServerLoad = async ({ locals, params, url }) => {
 		quoteSendLogs,
 		quoteApprovals,
 		orderHistory,
+		tenantDomains: tenantDomainsRes?.domains ?? [],
 		quoteSnapshotHashes: {
 			withoutBackorders: withoutBackordersHash,
 			withBackorders: withBackordersHash

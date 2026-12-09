@@ -18,6 +18,7 @@ import {
 	isValidEmailAddress,
 	listGraphConversationMessages,
 	requireEntraEmailCredentials,
+	resolveTenantEmailDomains,
 	searchGraphMailboxMessages,
 	type EmailConfig,
 	type GraphMailMessage
@@ -104,48 +105,89 @@ function mapRowToOrderEmailMessage(
 	};
 }
 
-function extractEmailDomain(email: string): string {
-	const atIdx = email.lastIndexOf('@');
-	if (atIdx === -1) return '';
-	return email.slice(atIdx + 1).trim().toLowerCase();
+export interface MonitoredMailboxScope {
+	creatorEmail?: string | null;
+	emailEventMailboxes?: readonly string[];
 }
 
-export interface MonitoredMailboxScope {
-	viewerRole?: string | null;
-	viewerEmail?: string | null;
-	creatorEmail?: string | null;
+/**
+ * Collects all unique mailboxes associated with email events on an order
+ * (quote sends, quote approvals, For Review / Quote Ready / response notifications).
+ */
+export async function collectOrderEmailEventMailboxes(
+	supabase: SupabaseClient<Database>,
+	orderId: number
+): Promise<string[]> {
+	const client = getSupabaseAdminClient() ?? supabase;
+
+	const [quoteLogsRes, quoteApprovalsRes, historyLogsRes] = await Promise.all([
+		client
+			.from('order_quote_logs')
+			.select('sent_by_email, from_email')
+			.eq('order_id', orderId),
+		client
+			.from('order_quote_approvals')
+			.select('sent_by_email, sent_from_email')
+			.eq('order_id', orderId),
+		client
+			.from('order_history_logs')
+			.select('actor_email, metadata')
+			.eq('order_id', orderId)
+			.in('event_type', [
+				'email_for_review_sent',
+				'email_quote_ready_sent',
+				'quote_sent',
+				'email_quote_response_sent'
+			])
+	]);
+
+	const mailboxes: string[] = [];
+	const seen = new Set<string>();
+	const addEmail = (raw: unknown) => {
+		if (typeof raw !== 'string') return;
+		const trimmed = raw.trim();
+		if (!trimmed || !isValidEmailAddress(trimmed)) return;
+		const key = trimmed.toLowerCase();
+		if (seen.has(key)) return;
+		seen.add(key);
+		mailboxes.push(trimmed);
+	};
+
+	for (const row of quoteLogsRes.data ?? []) {
+		addEmail(row.sent_by_email);
+		addEmail(row.from_email);
+	}
+	for (const row of quoteApprovalsRes.data ?? []) {
+		addEmail(row.sent_by_email);
+		addEmail(row.sent_from_email);
+	}
+	for (const row of historyLogsRes.data ?? []) {
+		addEmail(row.actor_email);
+		if (row.metadata && typeof row.metadata === 'object' && !Array.isArray(row.metadata)) {
+			const meta = row.metadata as Record<string, unknown>;
+			addEmail(meta.fromEmail);
+		}
+	}
+
+	return mailboxes;
 }
 
 export async function resolveMonitoredMailboxes(
 	supabase: SupabaseClient<Database>,
 	scope: MonitoredMailboxScope = {}
 ): Promise<string[]> {
-	const storedSettings = await getStoredEmailSettings(supabase).catch(() => null);
+	const [storedSettings, tenantDomainsRes] = await Promise.all([
+		getStoredEmailSettings(supabase).catch(() => null),
+		resolveTenantEmailDomains(supabase).catch(() => null)
+	]);
 
-	const domainSeeds: string[] = [
-		...DEFAULT_MONITORED_SHARED_MAILBOXES,
-		...(storedSettings?.senderEmail ? [storedSettings.senderEmail] : [])
-	];
-
-	const allowedDomains: string[] = [];
-	const seenDomains = new Set<string>();
-	for (const candidate of domainSeeds) {
-		const trimmed = candidate.trim();
-		if (!trimmed || !isValidEmailAddress(trimmed)) continue;
-		const domain = extractEmailDomain(trimmed);
-		if (domain && !seenDomains.has(domain)) {
-			seenDomains.add(domain);
-			allowedDomains.push(domain);
-		}
-	}
-
+	const allowedDomains = tenantDomainsRes?.domains ?? [];
 	const fallbackMailbox =
 		storedSettings?.senderEmail?.trim() || DEFAULT_MONITORED_SHARED_MAILBOXES[0];
 
 	return selectOrderMonitoredMailboxes({
-		viewerRole: scope.viewerRole,
-		viewerEmail: scope.viewerEmail,
 		creatorEmail: scope.creatorEmail,
+		emailEventMailboxes: scope.emailEventMailboxes,
 		fallbackMailbox,
 		allowedDomains
 	});
@@ -179,7 +221,7 @@ function isSharedMailboxPriority(mailbox: string): number {
 function formatMailboxSyncWarning(mailbox: string, err: unknown): string {
 	if (err instanceof EmailSendError) {
 		if (err.status === 403 || err.graphErrorCode === 'ErrorAccessDenied') {
-			return `${mailbox}: Access denied by Microsoft Graph (ensure Entra Application permission "Mail.Read" is granted and scoped to this mailbox).`;
+			return `${mailbox}: Access denied by Microsoft Graph (ensure Entra Application permission "Mail.Read" is granted and any Exchange Application Access Policy includes this user or shared mailbox).`;
 		}
 		if (err.status === 404 || err.graphErrorCode === 'ErrorMailboxNotFound') {
 			return `${mailbox}: Mailbox was not found in Exchange Online.`;
@@ -195,16 +237,17 @@ export async function syncOrderEmailConversations(params: {
 	orderNumber: string;
 	emailsLastSyncedAt?: string | null;
 	force?: boolean;
-	viewerRole?: string | null;
-	viewerEmail?: string | null;
 	creatorEmail?: string | null;
+	emailEventMailboxes?: readonly string[];
 }): Promise<OrderEmailSyncResult> {
 	const trimmedOrderNumber = params.orderNumber.trim();
 	const credentials = getEntraEmailCredentials();
+	const emailEventMailboxes =
+		params.emailEventMailboxes ??
+		(await collectOrderEmailEventMailboxes(params.supabase, params.orderId).catch(() => []));
 	const monitoredMailboxes = await resolveMonitoredMailboxes(params.supabase, {
-		viewerRole: params.viewerRole,
-		viewerEmail: params.viewerEmail,
-		creatorEmail: params.creatorEmail
+		creatorEmail: params.creatorEmail,
+		emailEventMailboxes
 	});
 
 	if (!credentials.isConfigured) {

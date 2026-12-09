@@ -13,6 +13,7 @@ import {
 	getStoredEmailSettings,
 	isEntraEmailConfigured,
 	isValidEmailAddress,
+	resolveTenantEmailDomains,
 	sendEmail
 } from '#lib/server/email.ts';
 import { lookupActiveProductsBySkus } from '#lib/server/products.ts';
@@ -200,10 +201,11 @@ export async function notifyOrderForReview(params: {
 	let recipients: string[] = [];
 
 	try {
-		const [emailConfig, storedSettings, actorSummary] = await Promise.all([
+		const [emailConfig, storedSettings, actorSummary, tenantDomainsRes] = await Promise.all([
 			getEmailConfig(params.supabase),
 			getStoredEmailSettings(params.supabase),
-			loadOrderCreatorSummary(params.supabase, params.actorUserId)
+			loadOrderCreatorSummary(params.supabase, params.actorUserId),
+			resolveTenantEmailDomains(params.supabase).catch(() => null)
 		]);
 
 		recipients = storedSettings.forReviewRecipients;
@@ -222,7 +224,8 @@ export async function notifyOrderForReview(params: {
 		const submitterEmail = actorSummary?.email ?? (params.actorEmail?.trim() || null);
 		const resolvedSender = resolveForReviewEmailSender({
 			submitterEmail,
-			defaultSenderEmail: emailConfig.senderEmail
+			defaultSenderEmail: emailConfig.senderEmail,
+			tenantDomains: tenantDomainsRes?.domains
 		});
 
 		if (!isEntraEmailConfigured() || !resolvedSender.fromEmail) {

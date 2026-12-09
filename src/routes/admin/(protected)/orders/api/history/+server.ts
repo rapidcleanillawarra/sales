@@ -1,5 +1,6 @@
 import { json } from '@sveltejs/kit';
 import { requireAdmin } from '#lib/server/auth.ts';
+import { loadOrderEmails } from '#lib/server/order-email-sync.ts';
 import {
 	addOrderHistoryNote,
 	loadOrderHistory,
@@ -40,8 +41,11 @@ export const GET: RequestHandler = async ({ locals, url }) => {
 		return json({ error: 'Order not found.' }, { status: 404 });
 	}
 
-	const entries = await loadOrderHistory(supabase, orderId);
-	return json({ ok: true, entries });
+	const [entries, orderEmails] = await Promise.all([
+		loadOrderHistory(supabase, orderId),
+		loadOrderEmails(supabase, orderId)
+	]);
+	return json({ ok: true, entries, orderEmails });
 };
 
 export const POST: RequestHandler = async ({ locals, request, url }) => {

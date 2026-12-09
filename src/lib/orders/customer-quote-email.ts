@@ -153,10 +153,14 @@ export function resolveCustomerQuoteSender(params: {
 				fallbackReason: null
 			};
 		}
+		const domainLabel =
+			domains.length > 1
+				? `your organization's verified domains (${domains.join(', ')})`
+				: domains[0] ?? 'the tenant domain';
 		return {
 			fromEmail: normalizedDefault,
 			usesLoggedInMailbox: false,
-			fallbackReason: `Your login (${normalizedUser}) is outside ${domains[0] ?? 'the tenant domain'}, so quotes will send from ${normalizedDefault}.`
+			fallbackReason: `Your login (${normalizedUser}) is outside ${domainLabel}, so quotes will send from ${normalizedDefault}.`
 		};
 	}
 

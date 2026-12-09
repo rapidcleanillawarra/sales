@@ -2,12 +2,15 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
 	computeOrderEditDiff,
+	convertOrderEmailToHistoryEntry,
 	countOrderHistoryByCategory,
 	deriveOrderMilestones,
 	filterOrderHistoryEntries,
+	mergeOrderHistoryWithEmails,
 	type OrderEditSnapshot,
 	type OrderHistoryEntry
 } from '../src/lib/orders/order-history.ts';
+import type { OrderEmailMessage } from '../src/lib/orders/order-emails.ts';
 
 function makeBaseSnapshot(overrides: Partial<OrderEditSnapshot> = {}): OrderEditSnapshot {
 	return {
@@ -420,5 +423,115 @@ describe('filterOrderHistoryEntries and countOrderHistoryByCategory', () => {
 			filterOrderHistoryEntries(entries, 'note').map((e) => e.id),
 			[4]
 		);
+	});
+});
+
+function makeOrderEmail(overrides: Partial<OrderEmailMessage> = {}): OrderEmailMessage {
+	return {
+		id: 101,
+		orderId: 42,
+		internetMessageId: '<msg-101@example.com>',
+		graphMessageId: 'graph-101',
+		graphConversationId: 'conv-101',
+		conversationRootId: 'root-101',
+		sourceMailbox: 'orders@rapidcleanillawarra.com.au',
+		subject: 'Re: Quote SO-00011',
+		fromName: 'Joeven Customer',
+		fromEmail: 'joeven@customer.example',
+		toRecipients: [{ address: 'orders@rapidcleanillawarra.com.au', name: 'Orders' }],
+		ccRecipients: [],
+		bodyPreview: 'Please add 2 more boxes.',
+		bodyText: 'Please add 2 more boxes.\n\nOn Tue, 09 Dec 2026 wrote:\n> Quoted previous message',
+		hasAttachments: true,
+		webLink: 'https://outlook.office.com/mail/id/101',
+		mailboxWebLinks: {
+			'orders@rapidcleanillawarra.com.au': 'https://outlook.office.com/mail/orders/101'
+		},
+		sentAt: '2026-12-09T03:20:00.000Z',
+		syncedAt: '2026-12-09T03:21:00.000Z',
+		...overrides
+	};
+}
+
+describe('convertOrderEmailToHistoryEntry and mergeOrderHistoryWithEmails', () => {
+	it('converts inbound customer email with stripped quote body, negative ID, and Outlook link', () => {
+		const entry = convertOrderEmailToHistoryEntry(
+			makeOrderEmail(),
+			'orders@rapidcleanillawarra.com.au'
+		);
+
+		assert.equal(entry.id, -101);
+		assert.equal(entry.eventType, 'email_conversation');
+		assert.equal(entry.category, 'email');
+		assert.equal(entry.actorType, 'customer');
+		assert.equal(entry.actorRole, 'customer');
+		assert.equal(entry.title, 'Email received: Re: Quote SO-00011');
+		assert.equal(entry.description, 'Please add 2 more boxes.');
+		assert.equal(entry.metadata.emailDirection, 'inbound');
+		assert.equal(entry.metadata.emailBodyText, 'Please add 2 more boxes.');
+		assert.equal(entry.metadata.hasAttachments, true);
+		assert.equal(
+			entry.metadata.outlookWebLink,
+			'https://outlook.office.com/mail/orders/101'
+		);
+	});
+
+	it('detects outbound emails sent from internal domain and merges newest-first', () => {
+		const outbound = makeOrderEmail({
+			id: 102,
+			fromName: 'Marketing Team',
+			fromEmail: 'marketing@rapidcleanillawarra.com.au',
+			toRecipients: [{ address: 'joeven@customer.example', name: 'Joeven' }],
+			subject: 'Quote SO-00011 — Rapid Clean Illawarra',
+			bodyText: 'Hi Joeven, please find your quote attached.',
+			hasAttachments: false,
+			sentAt: '2026-12-09T03:17:00.000Z'
+		});
+		const inbound = makeOrderEmail({
+			id: 103,
+			sentAt: '2026-12-09T03:30:00.000Z'
+		});
+		const logs: OrderHistoryEntry[] = [
+			makeHistoryEntry({
+				id: 2,
+				eventType: 'quote_adjustment_requested',
+				category: 'quote',
+				occurredAt: '2026-12-09T03:24:00.000Z'
+			}),
+			makeHistoryEntry({
+				id: 1,
+				eventType: 'order_created',
+				category: 'status',
+				occurredAt: '2026-12-09T01:48:00.000Z'
+			})
+		];
+
+		const merged = mergeOrderHistoryWithEmails(logs, [outbound, inbound]);
+		assert.deepEqual(
+			merged.map((item) => item.id),
+			[-103, 2, -102, 1]
+		);
+		assert.equal(merged[2]?.metadata.emailDirection, 'outbound');
+		assert.equal(merged[2]?.title, 'Email sent: Quote SO-00011 — Rapid Clean Illawarra');
+		assert.equal(countOrderHistoryByCategory(merged).email, 2);
+	});
+
+	it('classifies cross-domain internal emails (e.g. tech@cleantrade.com.au) as outbound when tenantDomains includes their domain', () => {
+		const crossDomainMessage = makeOrderEmail({
+			id: 104,
+			sourceMailbox: 'orders@rapidcleanillawarra.com.au',
+			fromName: 'Benito Abraham',
+			fromEmail: 'tech@cleantrade.com.au',
+			subject: 'Re: SO-00012'
+		});
+
+		const entry = convertOrderEmailToHistoryEntry(
+			crossDomainMessage,
+			'tech@cleantrade.com.au',
+			['rapidcleanillawarra.com.au', 'cleantrade.com.au']
+		);
+		assert.equal(entry.metadata.emailDirection, 'outbound');
+		assert.equal(entry.title, 'Email sent: Re: SO-00012');
+		assert.equal(entry.actorType, 'user');
 	});
 });

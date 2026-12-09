@@ -633,6 +633,19 @@ describe('For Review email notifications', () => {
 
 		assert.deepEqual(
 			resolveForReviewEmailSender({
+				submitterEmail: 'tech@cleantrade.com.au',
+				defaultSenderEmail: 'orders@rapidcleanillawarra.com.au',
+				tenantDomains: ['rapidcleanillawarra.com.au', 'cleantrade.com.au']
+			}),
+			{
+				fromEmail: 'tech@cleantrade.com.au',
+				usesSubmitterMailbox: true,
+				fallbackSenderEmail: 'orders@rapidcleanillawarra.com.au'
+			}
+		);
+
+		assert.deepEqual(
+			resolveForReviewEmailSender({
 				submitterEmail: 'rep@gmail.com',
 				defaultSenderEmail: ''
 			}),
@@ -884,47 +897,51 @@ describe('Order email conversation helpers', () => {
 		);
 	});
 
-	it('scopes monitored mailbox to logged-in user for sales and creator for superadmin', () => {
-		const domains = ['rapidcleanillawarra.com.au'];
+	it('monitors order creator and email-event mailboxes across verified domains and falls back only when none are valid', () => {
+		const domains = ['rapidcleanillawarra.com.au', 'cleantrade.com.au'];
 
 		assert.deepEqual(
 			selectOrderMonitoredMailboxes({
-				viewerRole: 'sales',
-				viewerEmail: 'marketing@rapidcleanillawarra.com.au',
-				creatorEmail: 'otherrep@rapidcleanillawarra.com.au',
+				creatorEmail: 'tech@cleantrade.com.au',
+				emailEventMailboxes: [
+					'orders@rapidcleanillawarra.com.au',
+					'TECH@cleantrade.com.au',
+					'marketing@rapidcleanillawarra.com.au'
+				],
 				fallbackMailbox: 'orders@rapidcleanillawarra.com.au',
 				allowedDomains: domains
 			}),
-			['marketing@rapidcleanillawarra.com.au']
+			[
+				'tech@cleantrade.com.au',
+				'orders@rapidcleanillawarra.com.au',
+				'marketing@rapidcleanillawarra.com.au'
+			]
 		);
 
 		assert.deepEqual(
 			selectOrderMonitoredMailboxes({
-				viewerRole: 'superadmin',
-				viewerEmail: 'manager@rapidcleanillawarra.com.au',
-				creatorEmail: 'marketing@rapidcleanillawarra.com.au',
+				creatorEmail: 'tech@cleantrade.com.au',
+				emailEventMailboxes: [],
 				fallbackMailbox: 'orders@rapidcleanillawarra.com.au',
 				allowedDomains: domains
 			}),
-			['marketing@rapidcleanillawarra.com.au']
+			['tech@cleantrade.com.au']
 		);
 
 		assert.deepEqual(
 			selectOrderMonitoredMailboxes({
-				viewerRole: 'superadmin',
-				viewerEmail: 'manager@rapidcleanillawarra.com.au',
-				creatorEmail: null,
+				creatorEmail: 'external.user@gmail.com',
+				emailEventMailboxes: ['another@yahoo.com', 'sales@rapidcleanillawarra.com.au'],
 				fallbackMailbox: 'orders@rapidcleanillawarra.com.au',
 				allowedDomains: domains
 			}),
-			['manager@rapidcleanillawarra.com.au']
+			['sales@rapidcleanillawarra.com.au']
 		);
 
 		assert.deepEqual(
 			selectOrderMonitoredMailboxes({
-				viewerRole: 'sales',
-				viewerEmail: 'external.user@gmail.com',
-				creatorEmail: 'marketing@rapidcleanillawarra.com.au',
+				creatorEmail: 'external.user@gmail.com',
+				emailEventMailboxes: [],
 				fallbackMailbox: 'orders@rapidcleanillawarra.com.au',
 				allowedDomains: domains
 			}),
@@ -964,6 +981,19 @@ describe('Customer quote email builder & sender resolution', () => {
 			}),
 			{
 				fromEmail: 'marketing@rapidcleanillawarra.com.au',
+				usesLoggedInMailbox: true,
+				fallbackReason: null
+			}
+		);
+
+		assert.deepEqual(
+			resolveCustomerQuoteSender({
+				currentUserEmail: 'tech@cleantrade.com.au',
+				defaultSenderEmail: 'orders@rapidcleanillawarra.com.au',
+				tenantDomains: ['rapidcleanillawarra.com.au', 'cleantrade.com.au']
+			}),
+			{
+				fromEmail: 'tech@cleantrade.com.au',
 				usesLoggedInMailbox: true,
 				fallbackReason: null
 			}

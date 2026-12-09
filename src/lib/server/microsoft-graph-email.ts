@@ -138,15 +138,23 @@ interface GraphFileAttachmentPayload {
 
 const DEFAULT_TIMEOUT_MS = 25_000;
 const TOKEN_EXPIRY_BUFFER_MS = 60_000;
+const VERIFIED_DOMAINS_CACHE_TTL_MS = 15 * 60 * 1000;
 const MAX_INLINE_ATTACHMENTS_BYTES = 3 * 1024 * 1024;
 const BASE64_CHUNK_SIZE = 0x8000;
 const EMAIL_ADDRESS_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+interface CachedVerifiedDomains {
+	domains: string[];
+	sourceEndpoint: 'domains' | 'organization';
+	expiresAtMs: number;
+}
 
 /**
  * Stores only resolved plain token data (never in-flight Promises) so isolate
  * caching remains safe under Cloudflare Workers' cross-request I/O rules.
  */
 const tokenCache = new Map<string, CachedGraphToken>();
+const verifiedDomainsCache = new Map<string, CachedVerifiedDomains>();
 
 function getTokenCacheKey(config: EmailConfig): string {
 	return `${config.tenantId.trim()}\0${config.clientId.trim()}\0${config.clientSecret.trim()}`;
@@ -154,6 +162,10 @@ function getTokenCacheKey(config: EmailConfig): string {
 
 export function clearGraphTokenCache(): void {
 	tokenCache.clear();
+}
+
+export function clearGraphVerifiedDomainsCache(): void {
+	verifiedDomainsCache.clear();
 }
 
 function buildTimeoutSignal(options: {
@@ -897,4 +909,100 @@ export async function listGraphConversationMessages(
 		}
 	}
 	return messages;
+}
+
+function normalizeVerifiedDomainList(candidates: readonly unknown[]): string[] {
+	const seen = new Set<string>();
+	const domains: string[] = [];
+	for (const raw of candidates) {
+		if (typeof raw !== 'string') continue;
+		const cleaned = raw.trim().toLowerCase();
+		if (!cleaned || seen.has(cleaned)) continue;
+		seen.add(cleaned);
+		domains.push(cleaned);
+	}
+	return domains;
+}
+
+function isGraphPermissionDenied(err: unknown): boolean {
+	if (!(err instanceof EmailSendError)) return false;
+	if (err.status === 403) return true;
+	const code = (err.graphErrorCode ?? '').toLowerCase();
+	return code === 'erroraccessdenied' || code === 'authorization_requestdenied';
+}
+
+/**
+ * Discovers verified organization domains from Microsoft Graph (`/domains`, falling
+ * back to `/organization` if `Domain.Read.All` is not granted). Caches resolved
+ * domains in-memory for 15 minutes.
+ */
+export async function fetchGraphTenantVerifiedDomains(
+	config: EmailConfig,
+	options: Omit<SendEmailOptions, 'config'> & { forceRefresh?: boolean } = {}
+): Promise<{ domains: string[]; sourceEndpoint: 'domains' | 'organization' }> {
+	const cacheKey = getTokenCacheKey(config);
+	if (!options.forceRefresh) {
+		const cached = verifiedDomainsCache.get(cacheKey);
+		if (cached && cached.expiresAtMs > Date.now()) {
+			return {
+				domains: [...cached.domains],
+				sourceEndpoint: cached.sourceEndpoint
+			};
+		}
+	} else {
+		verifiedDomainsCache.delete(cacheKey);
+	}
+
+	let domains: string[] = [];
+	let sourceEndpoint: 'domains' | 'organization' = 'domains';
+
+	try {
+		const data = await graphGetJson(
+			'https://graph.microsoft.com/v1.0/domains?$select=id,isVerified',
+			config,
+			options
+		);
+		const rawList = Array.isArray(data?.value) ? data.value : [];
+		domains = normalizeVerifiedDomainList(
+			rawList
+				.filter(
+					(entry): entry is Record<string, unknown> =>
+						Boolean(entry) && typeof entry === 'object' && (entry as Record<string, unknown>).isVerified === true
+				)
+				.map((entry) => entry.id)
+		);
+	} catch (err) {
+		if (!isGraphPermissionDenied(err)) {
+			throw err;
+		}
+		sourceEndpoint = 'organization';
+		const orgData = await graphGetJson(
+			'https://graph.microsoft.com/v1.0/organization?$select=verifiedDomains',
+			config,
+			options
+		);
+		const orgList = Array.isArray(orgData?.value) ? orgData.value : [];
+		const candidateNames: unknown[] = [];
+		for (const org of orgList) {
+			if (!org || typeof org !== 'object') continue;
+			const verified = (org as Record<string, unknown>).verifiedDomains;
+			if (!Array.isArray(verified)) continue;
+			for (const dom of verified) {
+				if (dom && typeof dom === 'object') {
+					candidateNames.push((dom as Record<string, unknown>).name);
+				}
+			}
+		}
+		domains = normalizeVerifiedDomainList(candidateNames);
+	}
+
+	if (domains.length > 0) {
+		verifiedDomainsCache.set(cacheKey, {
+			domains,
+			sourceEndpoint,
+			expiresAtMs: Date.now() + VERIFIED_DOMAINS_CACHE_TTL_MS
+		});
+	}
+
+	return { domains: [...domains], sourceEndpoint };
 }

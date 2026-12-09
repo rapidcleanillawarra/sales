@@ -3,7 +3,9 @@ import { beforeEach, describe, it } from 'node:test';
 import {
 	acquireGraphAccessToken,
 	clearGraphTokenCache,
+	clearGraphVerifiedDomainsCache,
 	EmailSendError,
+	fetchGraphTenantVerifiedDomains,
 	filterGraphMailboxMessagesBySubject,
 	listGraphConversationMessages,
 	searchGraphMailboxMessages,
@@ -75,6 +77,7 @@ function tokenResponse(accessToken = 'token-abc', expiresIn = 3600): Response {
 describe('microsoft-graph-email', () => {
 	beforeEach(() => {
 		clearGraphTokenCache();
+		clearGraphVerifiedDomainsCache();
 	});
 
 	it('acquires an Entra client credentials token and reuses cache across sends', async () => {
@@ -727,5 +730,105 @@ describe('microsoft-graph-email', () => {
 		assert.equal(url.searchParams.get('$filter'), "contains(subject,'SO-''00009')");
 		assert.equal(url.searchParams.get('$top'), '30');
 		assert.equal(url.searchParams.has('$orderby'), false);
+	});
+
+	it('discovers verified domains via /domains, filters unverified entries, and caches results', async () => {
+		let domainCalls = 0;
+		const { fetch } = createMockFetch((req) => {
+			if (req.url.includes('/oauth2/v2.0/token')) {
+				return tokenResponse('domains-tok', 3600);
+			}
+			if (req.url.includes('/v1.0/domains')) {
+				domainCalls++;
+				return new Response(
+					JSON.stringify({
+						value: [
+							{ id: 'RapidCleanIllawarra.com.au', isVerified: true },
+							{ id: 'cleantrade.com.au', isVerified: true },
+							{ id: 'pending.example.com', isVerified: false },
+							{ id: 'cleantrade.com.au', isVerified: true }
+						]
+					}),
+					{ status: 200, headers: { 'Content-Type': 'application/json' } }
+				);
+			}
+			return new Response('Unexpected URL', { status: 500 });
+		});
+
+		const config = makeConfig();
+		const first = await fetchGraphTenantVerifiedDomains(config, { fetch });
+		assert.deepEqual(first, {
+			domains: ['rapidcleanillawarra.com.au', 'cleantrade.com.au'],
+			sourceEndpoint: 'domains'
+		});
+
+		const second = await fetchGraphTenantVerifiedDomains(config, { fetch });
+		assert.deepEqual(second, first);
+		assert.equal(domainCalls, 1);
+	});
+
+	it('falls back from /domains 403 to /organization verifiedDomains', async () => {
+		const { fetch, requests } = createMockFetch((req) => {
+			if (req.url.includes('/oauth2/v2.0/token')) {
+				return tokenResponse('org-tok', 3600);
+			}
+			if (req.url.includes('/v1.0/domains')) {
+				return new Response(
+					JSON.stringify({
+						error: {
+							code: 'Authorization_RequestDenied',
+							message: 'Insufficient privileges to complete the operation.'
+						}
+					}),
+					{ status: 403, headers: { 'Content-Type': 'application/json' } }
+				);
+			}
+			if (req.url.includes('/v1.0/organization')) {
+				return new Response(
+					JSON.stringify({
+						value: [
+							{
+								verifiedDomains: [
+									{ name: 'rapidcleanillawarra.com.au', isDefault: true },
+									{ name: 'CleanTrade.com.au', isDefault: false }
+								]
+							}
+						]
+					}),
+					{ status: 200, headers: { 'Content-Type': 'application/json' } }
+				);
+			}
+			return new Response('Unexpected URL', { status: 500 });
+		});
+
+		const result = await fetchGraphTenantVerifiedDomains(makeConfig(), { fetch });
+		assert.deepEqual(result, {
+			domains: ['rapidcleanillawarra.com.au', 'cleantrade.com.au'],
+			sourceEndpoint: 'organization'
+		});
+		assert.equal(requests.some((r) => r.url.includes('/v1.0/domains')), true);
+		assert.equal(requests.some((r) => r.url.includes('/v1.0/organization')), true);
+	});
+
+	it('throws EmailSendError 403 when both /domains and /organization are denied', async () => {
+		const { fetch } = createMockFetch((req) => {
+			if (req.url.includes('/oauth2/v2.0/token')) {
+				return tokenResponse('denied-tok', 3600);
+			}
+			return new Response(
+				JSON.stringify({
+					error: {
+						code: 'Authorization_RequestDenied',
+						message: 'Insufficient privileges to complete the operation.'
+					}
+				}),
+				{ status: 403, headers: { 'Content-Type': 'application/json' } }
+			);
+		});
+
+		await assert.rejects(
+			() => fetchGraphTenantVerifiedDomains(makeConfig(), { fetch }),
+			(err: unknown) => err instanceof EmailSendError && err.status === 403
+		);
 	});
 });

@@ -6,6 +6,7 @@
 	import OrderForm from '#lib/components/orders/OrderForm.svelte';
 	import OrderHistoryDrawer from '#lib/components/orders/OrderHistoryDrawer.svelte';
 	import SendQuoteDrawer from '#lib/components/orders/SendQuoteDrawer.svelte';
+	import type { OrderEmailMessage } from '#lib/orders/order-emails.ts';
 	import { canSendQuoteToCustomer } from '#lib/orders/customer-quote-email.ts';
 	import {
 		formatCurrency,
@@ -33,8 +34,13 @@
 	let emailDrawerOpen = $state(false);
 	let emailMessageCount = $state<number | null>(null);
 	let emailSyncNonce = $state(0);
+	let liveOrderEmails = $state<OrderEmailMessage[]>([]);
 	let historyDrawerOpen = $state(false);
 	let historyEntryCount = $state<number | null>(null);
+
+	$effect(() => {
+		liveOrderEmails = data.orderEmails;
+	});
 	let sendQuoteDrawerOpen = $state(false);
 	let sendQuoteSending = $state(false);
 
@@ -467,7 +473,7 @@
 					onclick={() => (historyDrawerOpen = true)}
 					class="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-medium text-slate-700 ring-1 ring-slate-300/70 ring-inset transition-colors hover:bg-slate-200/70"
 				>
-					History ({historyEntryCount ?? data.orderHistory.length})
+					History ({historyEntryCount ?? data.orderHistory.length + liveOrderEmails.length})
 				</button>
 			</div>
 			<p class="mt-1 text-sm text-slate-600">{data.displayName}</p>
@@ -976,10 +982,17 @@
 		maropostSyncedAt={data.maropostSyncedAt}
 		maropostSyncError={data.maropostSyncError}
 		initialEntries={data.orderHistory}
+		orderEmails={liveOrderEmails}
+		currentUserEmail={data.user?.email ?? null}
+		tenantDomains={data.tenantDomains}
 		quoteApprovals={data.quoteApprovals}
 		quoteSnapshotHashes={data.quoteSnapshotHashes}
 		bind:open={historyDrawerOpen}
 		bind:entryCount={historyEntryCount}
+		onOpenEmailConversations={() => {
+			historyDrawerOpen = false;
+			emailDrawerOpen = true;
+		}}
 	/>
 
 	<OrderForm
@@ -1009,6 +1022,9 @@
 		initialMessages={data.orderEmails}
 		initialLastSyncedAt={data.emailsLastSyncedAt}
 		refreshNonce={emailSyncNonce}
+		onMessagesChange={(msgs) => {
+			liveOrderEmails = msgs;
+		}}
 		bind:open={emailDrawerOpen}
 		bind:messageCount={emailMessageCount}
 	/>

@@ -22,7 +22,7 @@ import {
 	type QuoteApprovalState,
 	type QuoteResponseAction
 } from '#lib/orders/quote-approval.ts';
-import { getStoredEmailSettings } from './email.ts';
+import { getStoredEmailSettings, resolveTenantEmailDomains } from './email.ts';
 import { loadOrderCreatorSummary } from './order-notifications.ts';
 
 type OrderRow = Database['public']['Tables']['orders']['Row'];
@@ -115,6 +115,7 @@ export function buildCustomerQuotePreviewData(params: {
 	defaultSenderEmail: string;
 	currentUserName?: string | null;
 	currentUserEmail?: string | null;
+	tenantDomains?: readonly string[];
 }): CustomerQuotePreviewData {
 	const {
 		order,
@@ -124,7 +125,8 @@ export function buildCustomerQuotePreviewData(params: {
 		customerSecondaryEmailsRaw,
 		defaultSenderEmail,
 		currentUserName,
-		currentUserEmail
+		currentUserEmail,
+		tenantDomains
 	} = params;
 
 	const orderType: OrderType = order.order_type === 'Quote' ? 'Quote' : 'Sales Order';
@@ -140,7 +142,8 @@ export function buildCustomerQuotePreviewData(params: {
 
 	const resolvedSender = resolveCustomerQuoteSender({
 		currentUserEmail: currentUserEmail ?? null,
-		defaultSenderEmail
+		defaultSenderEmail,
+		tenantDomains
 	});
 
 	const backorders: CustomerQuoteBackorderGroup[] = childBackorders
@@ -221,7 +224,7 @@ export async function loadAuthoritativeCustomerQuotePreview(
 	orderId: number,
 	currentUser: { id: string; email?: string | null }
 ): Promise<CustomerQuotePreviewData | null> {
-	const [orderRes, linesRes, emailSettings, userSummary] = await Promise.all([
+	const [orderRes, linesRes, emailSettings, userSummary, tenantDomainsRes] = await Promise.all([
 		supabase.from('orders').select('*').eq('id', orderId).maybeSingle(),
 		supabase
 			.from('order_lines')
@@ -230,7 +233,8 @@ export async function loadAuthoritativeCustomerQuotePreview(
 			.order('sort_order', { ascending: true })
 			.order('id', { ascending: true }),
 		getStoredEmailSettings(supabase),
-		loadOrderCreatorSummary(supabase, currentUser.id)
+		loadOrderCreatorSummary(supabase, currentUser.id),
+		resolveTenantEmailDomains(supabase).catch(() => null)
 	]);
 
 	if (orderRes.error) {
@@ -334,7 +338,8 @@ export async function loadAuthoritativeCustomerQuotePreview(
 		customerSecondaryEmailsRaw: customerRes.data?.secondary_emails ?? null,
 		defaultSenderEmail: emailSettings.senderEmail,
 		currentUserName: userSummary?.name ?? null,
-		currentUserEmail: userSummary?.email ?? currentUser.email ?? null
+		currentUserEmail: userSummary?.email ?? currentUser.email ?? null,
+		tenantDomains: tenantDomainsRes?.domains
 	});
 }
 

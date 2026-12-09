@@ -1,11 +1,14 @@
 import { json } from '@sveltejs/kit';
 import { requireAdmin } from '#lib/server/auth.ts';
-import { syncOrderEmailConversations } from '#lib/server/order-email-sync.ts';
+import {
+	collectOrderEmailEventMailboxes,
+	syncOrderEmailConversations
+} from '#lib/server/order-email-sync.ts';
 import { loadOrderCreatorSummary } from '#lib/server/order-notifications.ts';
 import type { RequestHandler } from './$types';
 
 export const POST: RequestHandler = async ({ request, locals, url }) => {
-	const { user, role } = await requireAdmin(locals, url);
+	await requireAdmin(locals, url);
 	const supabase = locals.supabase!;
 
 	let body: Record<string, unknown>;
@@ -41,14 +44,13 @@ export const POST: RequestHandler = async ({ request, locals, url }) => {
 	}
 
 	try {
-		const [viewerSummary, creatorSummary] = await Promise.all([
-			loadOrderCreatorSummary(supabase, user.id).catch(() => null),
-			role !== 'sales' && order.created_by
+		const [creatorSummary, emailEventMailboxes] = await Promise.all([
+			order.created_by
 				? loadOrderCreatorSummary(supabase, order.created_by).catch(() => null)
-				: Promise.resolve(null)
+				: Promise.resolve(null),
+			collectOrderEmailEventMailboxes(supabase, order.id).catch(() => [] as string[])
 		]);
 
-		const viewerEmail = viewerSummary?.email ?? user.email ?? null;
 		const creatorEmail = creatorSummary?.email ?? null;
 
 		const result = await syncOrderEmailConversations({
@@ -57,9 +59,8 @@ export const POST: RequestHandler = async ({ request, locals, url }) => {
 			orderNumber: order.order_number,
 			emailsLastSyncedAt: order.emails_last_synced_at,
 			force,
-			viewerRole: role,
-			viewerEmail,
-			creatorEmail
+			creatorEmail,
+			emailEventMailboxes
 		});
 
 		return json(result);

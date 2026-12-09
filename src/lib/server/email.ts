@@ -10,10 +10,13 @@ import {
 	MAX_FOR_REVIEW_RECIPIENTS,
 	parseRecipientEmails
 } from '#lib/orders/for-review-email.ts';
+import { DEFAULT_TENANT_EMAIL_DOMAINS } from '#lib/orders/customer-quote-email.ts';
 import {
 	acquireGraphAccessToken,
 	clearGraphTokenCache,
+	clearGraphVerifiedDomainsCache,
 	EmailSendError,
+	fetchGraphTenantVerifiedDomains,
 	filterGraphMailboxMessagesBySubject,
 	isValidEmailAddress,
 	listGraphConversationMessages,
@@ -34,8 +37,10 @@ import { getSupabaseAdminClient } from './supabase-admin.ts';
 
 export {
 	clearGraphTokenCache,
+	clearGraphVerifiedDomainsCache,
 	DEFAULT_FOR_REVIEW_RECIPIENTS,
 	EmailSendError,
+	fetchGraphTenantVerifiedDomains,
 	filterGraphMailboxMessagesBySubject,
 	isValidEmailAddress,
 	listGraphConversationMessages,
@@ -283,4 +288,176 @@ export async function sendEmail(
 		signal: options.signal,
 		timeoutMs: options.timeoutMs
 	});
+}
+
+export const PUBLIC_CONSUMER_EMAIL_DOMAINS = new Set([
+	'gmail.com',
+	'googlemail.com',
+	'outlook.com',
+	'hotmail.com',
+	'hotmail.com.au',
+	'live.com',
+	'live.com.au',
+	'msn.com',
+	'yahoo.com',
+	'yahoo.com.au',
+	'icloud.com',
+	'me.com',
+	'mac.com',
+	'proton.me',
+	'protonmail.com',
+	'aol.com',
+	'bigpond.com',
+	'bigpond.net.au',
+	'optusnet.com.au',
+	'tpg.com.au'
+]);
+
+function extractDomainFromEmail(raw: string | null | undefined): string {
+	const trimmed = raw?.trim().toLowerCase() ?? '';
+	if (!trimmed || !isValidEmailAddress(trimmed)) return '';
+	const atIndex = trimmed.lastIndexOf('@');
+	if (atIndex <= 0 || atIndex >= trimmed.length - 1) return '';
+	return trimmed.slice(atIndex + 1);
+}
+
+/**
+ * Derives fallback organization domains from stored settings and non-consumer
+ * staff profile emails when Microsoft Graph domain discovery is unavailable.
+ */
+export function extractFallbackTenantDomains(params: {
+	senderEmail?: string | null;
+	forReviewRecipients?: readonly string[];
+	staffEmails?: readonly string[];
+	defaultDomains?: readonly string[];
+}): string[] {
+	const seen = new Set<string>();
+	const domains: string[] = [];
+
+	const addDomain = (domain: string) => {
+		const cleaned = domain.trim().toLowerCase();
+		if (!cleaned || seen.has(cleaned)) return;
+		seen.add(cleaned);
+		domains.push(cleaned);
+	};
+
+	const senderDomain = extractDomainFromEmail(params.senderEmail);
+	if (senderDomain) addDomain(senderDomain);
+
+	for (const recipient of params.forReviewRecipients ?? []) {
+		const domain = extractDomainFromEmail(recipient);
+		if (domain) addDomain(domain);
+	}
+
+	for (const staffEmail of params.staffEmails ?? []) {
+		const domain = extractDomainFromEmail(staffEmail);
+		if (domain && !PUBLIC_CONSUMER_EMAIL_DOMAINS.has(domain)) {
+			addDomain(domain);
+		}
+	}
+
+	for (const fallback of params.defaultDomains ?? DEFAULT_TENANT_EMAIL_DOMAINS) {
+		addDomain(fallback);
+	}
+
+	return domains;
+}
+
+export interface TenantEmailDomainsResolution {
+	domains: string[];
+	source: 'microsoft_graph' | 'fallback';
+	sourceEndpoint: 'domains' | 'organization' | null;
+	warning: string | null;
+}
+
+async function loadActiveStaffEmails(
+	supabase?: SupabaseClient<Database> | null
+): Promise<string[]> {
+	const client = getSupabaseAdminClient() ?? supabase;
+	if (!client) return [];
+
+	const { data: roleRows, error: rolesError } = await client
+		.from('user_roles')
+		.select('user_id')
+		.in('role', ['superadmin', 'sales']);
+
+	if (rolesError || !roleRows || roleRows.length === 0) return [];
+
+	const userIds = roleRows.map((row) => row.user_id);
+	const { data: profiles, error: profilesError } = await client
+		.from('profiles')
+		.select('email')
+		.in('id', userIds);
+
+	if (profilesError || !profiles) return [];
+	return profiles.map((p) => (p.email ?? '').trim()).filter(Boolean);
+}
+
+/**
+ * Resolves all verified Microsoft 365 organization email domains, preferring
+ * live Microsoft Graph discovery and falling back gracefully to configured
+ * settings and non-consumer staff domains if Entra lacks `Domain.Read.All` /
+ * `Organization.Read.All`.
+ */
+export async function resolveTenantEmailDomains(
+	supabase?: SupabaseClient<Database> | null,
+	options: { forceRefresh?: boolean; fetch?: typeof fetch } = {}
+): Promise<TenantEmailDomainsResolution> {
+	const credentials = getEntraEmailCredentials();
+	let graphWarning: string | null = null;
+
+	if (credentials.isConfigured) {
+		const config: EmailConfig = {
+			...credentials,
+			senderEmail: '',
+			defaultReplyTo: '',
+			defaultSaveToSentItems: true,
+			isConfigured: true
+		};
+		try {
+			const discovered = await fetchGraphTenantVerifiedDomains(config, {
+				forceRefresh: options.forceRefresh,
+				fetch: options.fetch
+			});
+			if (discovered.domains.length > 0) {
+				return {
+					domains: discovered.domains,
+					source: 'microsoft_graph',
+					sourceEndpoint: discovered.sourceEndpoint,
+					warning: null
+				};
+			}
+			graphWarning = 'Microsoft Graph returned no verified domains for this tenant.';
+		} catch (err) {
+			if (err instanceof EmailSendError && err.status === 403) {
+				graphWarning =
+					'Microsoft Graph domain auto-discovery returned 403 Access Denied. Grant Application permission Domain.Read.All or Organization.Read.All (with Admin Consent) in Entra to auto-discover all tenant domains.';
+			} else {
+				graphWarning =
+					err instanceof Error
+						? `Microsoft Graph domain discovery failed: ${err.message}`
+						: 'Microsoft Graph domain discovery failed.';
+			}
+		}
+	} else {
+		graphWarning = 'Microsoft Entra credentials are not configured.';
+	}
+
+	const [storedSettings, staffEmails] = await Promise.all([
+		getStoredEmailSettings(supabase).catch(() => null),
+		loadActiveStaffEmails(supabase).catch(() => [])
+	]);
+
+	const fallbackDomains = extractFallbackTenantDomains({
+		senderEmail: storedSettings?.senderEmail,
+		forReviewRecipients: storedSettings?.forReviewRecipients,
+		staffEmails
+	});
+
+	return {
+		domains: fallbackDomains,
+		source: 'fallback',
+		sourceEndpoint: null,
+		warning: graphWarning
+	};
 }

@@ -2,6 +2,7 @@
 	import { tick } from 'svelte';
 	import { fade, fly } from 'svelte/transition';
 	import { formatCurrency } from '#lib/orders/constants.ts';
+	import type { OrderEmailMessage } from '#lib/orders/order-emails.ts';
 	import {
 		ORDER_HISTORY_CATEGORY_LABELS,
 		countOrderHistoryByCategory,
@@ -9,6 +10,7 @@
 		filterOrderHistoryEntries,
 		formatHistorySydneyDateTime,
 		formatRelativeHistoryTime,
+		mergeOrderHistoryWithEmails,
 		type OrderHistoryCategory,
 		type OrderHistoryEntry,
 		type OrderHistoryFilter,
@@ -30,6 +32,9 @@
 		maropostSyncedAt?: string | null;
 		maropostSyncError?: string | null;
 		initialEntries: OrderHistoryEntry[];
+		orderEmails?: OrderEmailMessage[];
+		currentUserEmail?: string | null;
+		tenantDomains?: string[];
 		quoteApprovals: OrderQuoteApprovalSummary[];
 		quoteSnapshotHashes: {
 			withoutBackorders: string;
@@ -37,6 +42,7 @@
 		};
 		open?: boolean;
 		entryCount?: number | null;
+		onOpenEmailConversations?: () => void;
 	}
 
 	let {
@@ -49,13 +55,18 @@
 		maropostSyncedAt = null,
 		maropostSyncError = null,
 		initialEntries,
+		orderEmails = [],
+		currentUserEmail = null,
+		tenantDomains = [],
 		quoteApprovals,
 		quoteSnapshotHashes,
 		open = $bindable(false),
-		entryCount = $bindable<number | null>(null)
+		entryCount = $bindable<number | null>(null),
+		onOpenEmailConversations
 	}: Props = $props();
 
 	let entries = $state<OrderHistoryEntry[]>([]);
+	let localEmails = $state<OrderEmailMessage[]>([]);
 	let activeFilter = $state<OrderHistoryFilter>('all');
 	let expandedEntryIds = $state<number[]>([]);
 	let refreshing = $state(false);
@@ -67,7 +78,18 @@
 
 	$effect(() => {
 		entries = initialEntries;
-		entryCount = initialEntries.length;
+	});
+
+	$effect(() => {
+		localEmails = orderEmails;
+	});
+
+	const mergedEntries = $derived(
+		mergeOrderHistoryWithEmails(entries, localEmails, currentUserEmail, tenantDomains)
+	);
+
+	$effect(() => {
+		entryCount = mergedEntries.length;
 	});
 
 	$effect(() => {
@@ -89,9 +111,9 @@
 		'note'
 	];
 
-	const categoryCounts = $derived(countOrderHistoryByCategory(entries));
-	const filteredEntries = $derived(filterOrderHistoryEntries(entries, activeFilter));
-	const latestEntry = $derived(entries[0] ?? null);
+	const categoryCounts = $derived(countOrderHistoryByCategory(mergedEntries));
+	const filteredEntries = $derived(filterOrderHistoryEntries(mergedEntries, activeFilter));
+	const latestEntry = $derived(mergedEntries[0] ?? null);
 	const milestones = $derived(
 		deriveOrderMilestones({
 			status: orderStatus,
@@ -100,7 +122,7 @@
 			maropostOrderId,
 			maropostSyncedAt,
 			maropostSyncError,
-			history: entries,
+			history: mergedEntries,
 			quoteApprovals
 		})
 	);
@@ -117,7 +139,7 @@
 	);
 
 	const latestQuoteSentEntry = $derived(
-		entries.find((entry) => entry.eventType === 'quote_sent') ?? null
+		mergedEntries.find((entry) => entry.eventType === 'quote_sent') ?? null
 	);
 	const latestQuoteBadge = $derived(
 		latestQuoteSentEntry?.metadata.quoteLogId
@@ -203,6 +225,7 @@
 			const payload = (await res.json().catch(() => ({}))) as {
 				ok?: boolean;
 				entries?: OrderHistoryEntry[];
+				orderEmails?: OrderEmailMessage[];
 				error?: string;
 			};
 
@@ -212,7 +235,9 @@
 			}
 
 			entries = payload.entries;
-			entryCount = payload.entries.length;
+			if (Array.isArray(payload.orderEmails)) {
+				localEmails = payload.orderEmails;
+			}
 		} catch (err) {
 			refreshError =
 				err instanceof Error ? err.message : 'Network error while refreshing order history.';
@@ -252,7 +277,6 @@
 			}
 
 			entries = [payload.entry, ...entries];
-			entryCount = entries.length;
 			noteInput = '';
 			if (activeFilter !== 'all' && activeFilter !== 'note') {
 				activeFilter = 'all';
@@ -295,7 +319,10 @@
 				(m.previousStatus && m.nextStatus) ||
 				(m.warnings && m.warnings.length > 0) ||
 				m.warning ||
-				m.error
+				m.error ||
+				m.emailBodyText ||
+				m.outlookWebLink ||
+				m.sourceMailbox
 		);
 	}
 
@@ -402,7 +429,7 @@
 						d="M12 6v6h4.5m4.5 0a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z"
 					/>
 				</svg>
-				Order History ({entries.length})
+				Order History ({mergedEntries.length})
 			</span>
 
 			{#if latestQuoteBadge}
@@ -476,7 +503,7 @@
 						<span
 							class="inline-flex items-center rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-medium text-slate-700"
 						>
-							{entries.length} {entries.length === 1 ? 'event' : 'events'}
+							{mergedEntries.length} {mergedEntries.length === 1 ? 'event' : 'events'}
 						</span>
 						<span
 							class="inline-flex items-center rounded-full bg-amber-50 px-2 py-0.5 font-mono text-[11px] font-medium text-amber-800 ring-1 ring-amber-600/20 ring-inset"
@@ -547,7 +574,7 @@
 									<div class="mt-1 truncate text-[10px] text-slate-500">
 										{milestone.detail}
 									</div>
-								{:else}
+								{:else if milestone.state === 'pending'}
 									<div class="mt-1 text-[10px] text-slate-400">Pending</div>
 								{/if}
 								{#if milestone.actorText}
@@ -634,7 +661,7 @@
 				{#if filteredEntries.length === 0}
 					<div class="rounded-lg border border-dashed border-slate-200 bg-slate-50/60 p-8 text-center">
 						<p class="text-sm font-medium text-slate-700">
-							{entries.length === 0
+							{mergedEntries.length === 0
 								? 'No order history events recorded yet'
 								: `No ${ORDER_HISTORY_CATEGORY_LABELS[activeFilter].toLowerCase()} events recorded yet`}
 						</p>
@@ -667,6 +694,22 @@
 											>
 												{ORDER_HISTORY_CATEGORY_LABELS[entry.category]}
 											</span>
+											{#if entry.eventType === 'email_conversation'}
+												<span
+													class="inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-medium ring-1 ring-inset {entry.metadata.emailDirection === 'outbound'
+														? 'bg-indigo-50 text-indigo-700 ring-indigo-600/20'
+														: 'bg-sky-50 text-sky-700 ring-sky-600/20'}"
+												>
+													{entry.metadata.emailDirection === 'outbound' ? 'Sent' : 'Received'}
+												</span>
+												{#if entry.metadata.hasAttachments}
+													<span
+														class="inline-flex items-center rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-medium text-slate-600 ring-1 ring-slate-300/70 ring-inset"
+													>
+														Attachment
+													</span>
+												{/if}
+											{/if}
 											{#if quoteBadge}
 												<span
 													class="inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-medium ring-1 ring-inset {quoteBadge.badgeClass}"
@@ -827,6 +870,46 @@
 														<div>
 															<span class="font-semibold text-slate-800">Subject:</span>
 															{' '}{entry.metadata.subject}
+														</div>
+													{/if}
+
+													{#if entry.metadata.sourceMailbox}
+														<div>
+															<span class="font-semibold text-slate-800">Mailbox:</span>
+															{' '}<span class="font-mono">{entry.metadata.sourceMailbox}</span>
+														</div>
+													{/if}
+
+													{#if entry.metadata.emailBodyText}
+														<div class="space-y-1">
+															<div class="font-semibold text-slate-800">Message</div>
+															<div class="max-h-60 overflow-y-auto whitespace-pre-line rounded border border-slate-200 bg-white p-2.5 text-xs leading-relaxed text-slate-800">
+																{entry.metadata.emailBodyText}
+															</div>
+														</div>
+													{/if}
+
+													{#if entry.eventType === 'email_conversation' && (entry.metadata.outlookWebLink || onOpenEmailConversations)}
+														<div class="flex flex-wrap items-center gap-3 pt-1">
+															{#if entry.metadata.outlookWebLink}
+																<a
+																	href={entry.metadata.outlookWebLink}
+																	target="_blank"
+																	rel="noopener noreferrer"
+																	class="inline-flex items-center gap-1 font-semibold text-indigo-700 underline hover:text-indigo-900"
+																>
+																	Open in Outlook
+																</a>
+															{/if}
+															{#if onOpenEmailConversations}
+																<button
+																	type="button"
+																	onclick={onOpenEmailConversations}
+																	class="font-semibold text-slate-700 underline hover:text-slate-900"
+																>
+																	Open Email Conversations
+																</button>
+															{/if}
 														</div>
 													{/if}
 

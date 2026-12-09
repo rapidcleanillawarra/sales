@@ -6,13 +6,16 @@ import {
 } from '#lib/orders/for-review-email.ts';
 import { requireRole } from '#lib/server/auth.ts';
 import {
+	clearGraphVerifiedDomainsCache,
 	EmailSendError,
 	getEntraEmailCredentials,
 	getStoredEmailSettings,
 	isEntraEmailConfigured,
 	isValidEmailAddress,
+	resolveTenantEmailDomains,
 	saveStoredEmailSettings,
-	sendEmail
+	sendEmail,
+	type TenantEmailDomainsResolution
 } from '#lib/server/email.ts';
 import type { Actions, PageServerLoad } from './$types';
 
@@ -32,14 +35,24 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 	let forReviewRecipients: string[] = [...DEFAULT_FOR_REVIEW_RECIPIENTS];
 	let updatedAt: string | null = null;
 	let loadError: string | null = null;
+	let tenantDomains: TenantEmailDomainsResolution = {
+		domains: [],
+		source: 'fallback',
+		sourceEndpoint: null,
+		warning: null
+	};
 
 	try {
-		const stored = await getStoredEmailSettings(locals.supabase);
+		const [stored, resolvedDomains] = await Promise.all([
+			getStoredEmailSettings(locals.supabase),
+			resolveTenantEmailDomains(locals.supabase)
+		]);
 		senderEmail = stored.senderEmail;
 		defaultReplyTo = stored.defaultReplyTo;
 		saveToSentItems = stored.saveToSentItems;
 		forReviewRecipients = stored.forReviewRecipients;
 		updatedAt = stored.updatedAt;
+		tenantDomains = resolvedDomains;
 	} catch (err) {
 		loadError = err instanceof Error ? err.message : 'Failed to load email settings.';
 	}
@@ -56,6 +69,7 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 		forReviewRecipients,
 		updatedAt,
 		currentUserEmail: admin.user.email ?? '',
+		tenantDomains,
 		loadError
 	};
 };
@@ -242,5 +256,18 @@ export const actions: Actions = {
 				fromOverride
 			});
 		}
+	},
+
+	refreshDomains: async ({ locals, url }) => {
+		await requireRole(locals, url, ['superadmin']);
+		clearGraphVerifiedDomainsCache();
+		const tenantDomains = await resolveTenantEmailDomains(locals.supabase, {
+			forceRefresh: true
+		});
+
+		return {
+			action: 'refreshDomains' as const,
+			tenantDomains
+		};
 	}
 };

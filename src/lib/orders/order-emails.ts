@@ -358,14 +358,14 @@ function pickTenantMailbox(
 }
 
 /**
- * Selects the single tenant mailbox to monitor for an order's email conversations:
- * - `sales`: monitor only the currently logged-in sales user's mailbox.
- * - `superadmin` (and other admin viewers): monitor only the order creator's mailbox.
+ * Selects all valid tenant mailboxes to monitor for an order's email conversations:
+ * - The order creator's mailbox (if it belongs to a verified tenant domain)
+ * - Every user/mailbox that triggered an email event on that order
+ * Falls back to `fallbackMailbox` (default sender) only if none of those are valid tenant mailboxes.
  */
 export function selectOrderMonitoredMailboxes(params: {
-	viewerRole: string | null | undefined;
-	viewerEmail?: string | null;
 	creatorEmail?: string | null;
+	emailEventMailboxes?: readonly (string | null | undefined)[];
 	fallbackMailbox?: string | null;
 	allowedDomains?: readonly string[];
 }): string[] {
@@ -373,18 +373,26 @@ export function selectOrderMonitoredMailboxes(params: {
 		(params.allowedDomains ?? []).map((domain) => domain.trim().toLowerCase()).filter(Boolean)
 	);
 
-	const normalizedRole = params.viewerRole?.trim().toLowerCase() ?? '';
-	const candidates =
-		normalizedRole === 'sales'
-			? [params.viewerEmail, params.fallbackMailbox]
-			: [params.creatorEmail, params.viewerEmail, params.fallbackMailbox];
-
-	for (const candidate of candidates) {
+	const mailboxes: string[] = [];
+	const seen = new Set<string>();
+	const addCandidate = (candidate: string | null | undefined) => {
 		const validMailbox = pickTenantMailbox(candidate, allowed);
-		if (validMailbox) {
-			return [validMailbox];
-		}
+		if (!validMailbox) return;
+		const key = validMailbox.toLowerCase();
+		if (seen.has(key)) return;
+		seen.add(key);
+		mailboxes.push(validMailbox);
+	};
+
+	addCandidate(params.creatorEmail);
+	for (const candidate of params.emailEventMailboxes ?? []) {
+		addCandidate(candidate);
 	}
 
-	return [];
+	if (mailboxes.length > 0) {
+		return mailboxes;
+	}
+
+	addCandidate(params.fallbackMailbox);
+	return mailboxes;
 }

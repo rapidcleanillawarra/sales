@@ -5,6 +5,13 @@
 	let { data, form }: PageProps = $props();
 	let saving = $state(false);
 	let testing = $state(false);
+	let refreshingDomains = $state(false);
+
+	const tenantDomainsInfo = $derived(
+		form?.action === 'refreshDomains' && 'tenantDomains' in form && form.tenantDomains
+			? form.tenantDomains
+			: data.tenantDomains
+	);
 
 	const senderEmailValue = $derived(
 		form?.action === 'saveSettings' && 'values' in form && form.values
@@ -221,10 +228,12 @@
 				</h2>
 				<p class="mt-0.5 text-xs text-slate-500">
 					App-only OAuth 2.0 credentials used to call Microsoft Graph
-					<code class="rounded bg-slate-100 px-1 py-0.5">Mail.Send</code> (outgoing notifications)
-					and <code class="rounded bg-slate-100 px-1 py-0.5">Mail.Read</code> (syncing order email
-					conversations from <code class="rounded bg-slate-100 px-1 py-0.5">orders@</code>,{' '}
-					<code class="rounded bg-slate-100 px-1 py-0.5">marketing@</code>, and sales mailboxes).
+					<code class="rounded bg-slate-100 px-1 py-0.5">Mail.Send</code> (outgoing notifications),
+					<code class="rounded bg-slate-100 px-1 py-0.5">Mail.Read</code> (syncing order email
+					conversations from the order creator's and email-event senders' user/shared mailboxes), and
+					<code class="rounded bg-slate-100 px-1 py-0.5">Domain.Read.All</code> /
+					<code class="rounded bg-slate-100 px-1 py-0.5">Organization.Read.All</code>
+					(auto-discovering verified Microsoft 365 organization domains).
 				</p>
 			</div>
 
@@ -273,6 +282,78 @@
 			<code class="rounded bg-white px-1 py-0.5">MS_ENTRA_CLIENT_SECRET</code>) in
 			<code class="rounded bg-white px-1 py-0.5">.env</code> locally and Cloudflare Worker secrets in
 			production.
+		</div>
+
+		<div class="mt-5 border-t border-slate-200 pt-4">
+			<div class="flex flex-wrap items-center justify-between gap-2">
+				<div class="flex flex-wrap items-center gap-2">
+					<h3 class="text-sm font-semibold text-slate-900">
+						Verified Organization Domains (Microsoft 365)
+					</h3>
+					{#if tenantDomainsInfo.source === 'microsoft_graph'}
+						<span
+							class="inline-flex items-center rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-medium text-emerald-700 ring-1 ring-emerald-600/20 ring-inset"
+						>
+							Microsoft Graph ({tenantDomainsInfo.sourceEndpoint === 'organization'
+								? '/organization'
+								: '/domains'})
+						</span>
+					{:else}
+						<span
+							class="inline-flex items-center rounded-full bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-800 ring-1 ring-amber-600/20 ring-inset"
+						>
+							Fallback
+						</span>
+					{/if}
+				</div>
+
+				<form
+					method="POST"
+					action="?/refreshDomains"
+					use:enhance={() => {
+						refreshingDomains = true;
+						return async ({ update }) => {
+							refreshingDomains = false;
+							await update();
+						};
+					}}
+				>
+					<button
+						type="submit"
+						disabled={!data.entraConfigured || refreshingDomains}
+						class="inline-flex min-h-8 items-center justify-center rounded-lg border border-slate-300 bg-white px-3 py-1 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-60"
+					>
+						{refreshingDomains ? 'Refreshing...' : 'Refresh Domains'}
+					</button>
+				</form>
+			</div>
+
+			<div class="mt-2.5 flex flex-wrap gap-1.5">
+				{#each tenantDomainsInfo.domains as domain (domain)}
+					<span
+						class="inline-flex items-center rounded-md bg-slate-100 px-2.5 py-1 font-mono text-xs font-medium text-slate-800 ring-1 ring-slate-200 ring-inset"
+					>
+						{domain}
+					</span>
+				{/each}
+			</div>
+
+			{#if tenantDomainsInfo.source === 'fallback' && tenantDomainsInfo.warning}
+				<div
+					class="mt-3 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900"
+					role="status"
+				>
+					<p class="font-semibold">Using fallback organization domains</p>
+					<p class="mt-0.5">{tenantDomainsInfo.warning}</p>
+				</div>
+			{/if}
+
+			<p class="mt-2.5 text-xs text-slate-500">
+				Shared and user mailboxes on any verified domain above work automatically with Microsoft Graph
+				<code class="rounded bg-slate-100 px-1 py-0.5">Mail.Read</code> and{' '}
+				<code class="rounded bg-slate-100 px-1 py-0.5">Mail.Send</code> (unless restricted by an
+				Exchange Application Access Policy).
+			</p>
 		</div>
 	</div>
 

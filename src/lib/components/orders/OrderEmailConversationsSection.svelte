@@ -17,6 +17,7 @@
 		open?: boolean;
 		messageCount?: number | null;
 		refreshNonce?: number;
+		onMessagesChange?: (messages: OrderEmailMessage[]) => void;
 	}
 
 	let {
@@ -27,7 +28,8 @@
 		initialLastSyncedAt,
 		open = $bindable(false),
 		messageCount = $bindable<number | null>(null),
-		refreshNonce = 0
+		refreshNonce = 0,
+		onMessagesChange
 	}: Props = $props();
 
 	let messages = $state<OrderEmailMessage[]>([]);
@@ -119,6 +121,7 @@
 				const hadNoExpanded = expandedThreadKeys.length === 0;
 				messages = payload.messages;
 				messageCount = payload.messages.length;
+				onMessagesChange?.(payload.messages);
 				const nextThreads = groupOrderEmailsIntoThreads(payload.messages);
 				if (hadNoExpanded && nextThreads.length > 0) {
 					expandedThreadKeys = [nextThreads[0].threadKey];
@@ -313,11 +316,14 @@
 							Syncing mailbox for <span class="font-mono">{orderNumber}</span>...
 						{:else}
 							Last synced: <span class="font-medium text-slate-700">{formatTimestamp(lastSyncedAt)}</span>
-							{#if monitoredMailboxes.length === 1}
-								· Monitoring <span class="font-medium text-slate-700">{monitoredMailboxes[0]}</span>
-							{:else if monitoredMailboxes.length > 1}
-								· Monitored {monitoredMailboxes.length}{' '}
-								{monitoredMailboxes.length === 1 ? 'mailbox' : 'mailboxes'}
+							{#if monitoredMailboxes.length > 0}
+								· Monitoring{' '}
+								<span
+									class="font-medium text-slate-700"
+									title={monitoredMailboxes.join(', ')}
+								>
+									{monitoredMailboxes.join(', ')}
+								</span>
 							{/if}
 						{/if}
 					</p>
@@ -384,9 +390,9 @@
 						<p class="text-sm font-medium text-slate-700">No email conversations found yet</p>
 						<p class="mt-1 text-xs text-slate-500">
 							Emails and Outlook reply threads mentioning{' '}
-							<span class="font-mono font-semibold text-slate-700">{orderNumber}</span> in{' '}
-							<span class="font-mono">orders@</span>, <span class="font-mono">marketing@</span>, or
-							sales mailboxes will appear here automatically.
+							<span class="font-mono font-semibold text-slate-700">{orderNumber}</span> in the
+							order creator's mailbox and email-event sender mailboxes will appear here
+							automatically.
 						</p>
 					</div>
 				{:else}

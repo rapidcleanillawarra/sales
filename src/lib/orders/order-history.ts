@@ -1,5 +1,11 @@
 import { roundTo } from './calculations.ts';
 import { formatCurrency } from './constants.ts';
+import {
+	resolveOutlookWebLink,
+	splitQuotedEmailBody,
+	type OrderEmailMessage,
+	type OrderEmailParticipant
+} from './order-emails.ts';
 import { formatSydneyDateTime, type OrderQuoteApprovalSummary } from './quote-approval.ts';
 
 export const ORDER_HISTORY_CATEGORIES = [
@@ -39,7 +45,8 @@ export const ORDER_HISTORY_EVENT_TYPES = [
 	'maropost_cancelled_to_backorder',
 	'maropost_sync_failed',
 	'maropost_product_created',
-	'note_added'
+	'note_added',
+	'email_conversation'
 ] as const;
 
 export type OrderHistoryCategory = (typeof ORDER_HISTORY_CATEGORIES)[number];
@@ -110,6 +117,12 @@ export interface OrderHistoryMetadata {
 	lineChanges?: OrderLineChange[];
 	totalBefore?: number | null;
 	totalAfter?: number | null;
+	emailMessageId?: number;
+	emailDirection?: 'inbound' | 'outbound';
+	emailBodyText?: string | null;
+	hasAttachments?: boolean;
+	sourceMailbox?: string | null;
+	outlookWebLink?: string | null;
 	backfilled?: boolean;
 	[key: string]: unknown;
 }
@@ -1028,4 +1041,126 @@ export function formatRelativeHistoryTime(
 	if (diffMonths < 12) return `${diffMonths}mo ago`;
 	const diffYears = Math.floor(diffDays / 365);
 	return `${diffYears}y ago`;
+}
+
+function extractDomain(email: string): string {
+	const trimmed = email.trim().toLowerCase();
+	const atIdx = trimmed.lastIndexOf('@');
+	if (atIdx === -1) return '';
+	return trimmed.slice(atIdx + 1);
+}
+
+function isOutboundEmailMessage(
+	message: OrderEmailMessage,
+	tenantDomains?: readonly string[]
+): boolean {
+	const fromEmail = (message.fromEmail ?? '').trim().toLowerCase();
+	if (!fromEmail) return false;
+	const fromDomain = extractDomain(fromEmail);
+
+	if (fromDomain && tenantDomains && tenantDomains.length > 0) {
+		for (const domain of tenantDomains) {
+			if (domain.trim().toLowerCase() === fromDomain) {
+				return true;
+			}
+		}
+	}
+
+	const sourceMailbox = (message.sourceMailbox ?? '').trim().toLowerCase();
+	if (!sourceMailbox) return false;
+	if (fromEmail === sourceMailbox) return true;
+	const sourceDomain = extractDomain(sourceMailbox);
+	return Boolean(fromDomain && sourceDomain && fromDomain === sourceDomain);
+}
+
+function formatEmailParticipants(participants: readonly OrderEmailParticipant[]): string[] {
+	return participants
+		.map((p) => (p.name?.trim() ? `${p.name.trim()} <${p.address.trim()}>` : p.address.trim()))
+		.filter(Boolean);
+}
+
+/**
+ * Converts a synced Outlook/Exchange `OrderEmailMessage` into a synthetic timeline entry.
+ * Uses negative IDs (`-message.id`) so they never collide with `order_history_logs.id`.
+ */
+export function convertOrderEmailToHistoryEntry(
+	message: OrderEmailMessage,
+	currentUserEmail?: string | null,
+	tenantDomains?: readonly string[]
+): OrderHistoryEntry {
+	const outbound = isOutboundEmailMessage(message, tenantDomains);
+	const direction: 'inbound' | 'outbound' = outbound ? 'outbound' : 'inbound';
+	const prefix = outbound ? 'Email sent' : 'Email received';
+	const cleanSubject = (message.subject ?? '').trim();
+	const fullTitle = cleanSubject ? `${prefix}: ${cleanSubject}` : prefix;
+	const title = fullTitle.length <= 200 ? fullTitle : `${fullTitle.slice(0, 199)}…`;
+
+	const rawBody = (message.bodyText || message.bodyPreview || '').trim();
+	const split = splitQuotedEmailBody(rawBody);
+	const primaryBody = (split.latestText || message.bodyPreview || '').trim();
+	const collapsedSnippet = primaryBody.replace(/\s+/g, ' ').trim();
+	const description = collapsedSnippet
+		? collapsedSnippet.length <= 240
+			? collapsedSnippet
+			: `${collapsedSnippet.slice(0, 239)}…`
+		: null;
+	const emailBodyText = primaryBody
+		? primaryBody.length <= 4000
+			? primaryBody
+			: `${primaryBody.slice(0, 3999)}…`
+		: null;
+
+	const outlookResolved = resolveOutlookWebLink(message, currentUserEmail);
+
+	return {
+		id: -Math.abs(message.id),
+		orderId: message.orderId,
+		eventType: 'email_conversation',
+		category: 'email',
+		severity: 'info',
+		title,
+		description,
+		actorType: outbound ? 'user' : 'customer',
+		actorUserId: null,
+		actorName: message.fromName?.trim() || null,
+		actorEmail: message.fromEmail?.trim() || null,
+		actorRole: outbound ? null : 'customer',
+		metadata: {
+			emailMessageId: message.id,
+			emailDirection: direction,
+			fromEmail: message.fromEmail?.trim() || null,
+			toRecipients: formatEmailParticipants(message.toRecipients),
+			ccRecipients: formatEmailParticipants(message.ccRecipients),
+			subject: cleanSubject || null,
+			emailBodyText,
+			hasAttachments: Boolean(message.hasAttachments),
+			sourceMailbox: message.sourceMailbox?.trim() || null,
+			outlookWebLink: outlookResolved?.url ?? null
+		},
+		occurredAt: message.sentAt,
+		createdAt: message.syncedAt || message.sentAt
+	};
+}
+
+/**
+ * Merges persisted `order_history_logs` entries with synced `order_emails`, sorted newest-first.
+ */
+export function mergeOrderHistoryWithEmails(
+	entries: readonly OrderHistoryEntry[],
+	emails: readonly OrderEmailMessage[],
+	currentUserEmail?: string | null,
+	tenantDomains?: readonly string[]
+): OrderHistoryEntry[] {
+	if (emails.length === 0) return [...entries];
+	const emailEntries = emails.map((msg) =>
+		convertOrderEmailToHistoryEntry(msg, currentUserEmail, tenantDomains)
+	);
+	return [...entries, ...emailEntries].sort((a, b) => {
+		const tsA = Date.parse(a.occurredAt);
+		const tsB = Date.parse(b.occurredAt);
+		const safeA = Number.isFinite(tsA) ? tsA : 0;
+		const safeB = Number.isFinite(tsB) ? tsB : 0;
+		if (safeB !== safeA) return safeB - safeA;
+		return b.id - a.id;
+	});
 }

@@ -513,16 +513,16 @@ export async function syncOrderEmailConversations(params: {
 				to_recipients: msg.toRecipients.map((r) => ({
 					address: r.address,
 					...(r.name ? { name: r.name } : {})
-				})) as unknown as Json,
+				})) as unknown as NonNullable<Json>,
 				cc_recipients: msg.ccRecipients.map((r) => ({
 					address: r.address,
 					...(r.name ? { name: r.name } : {})
-				})) as unknown as Json,
+				})) as unknown as NonNullable<Json>,
 				body_preview: msg.bodyPreview,
 				body_text: msg.bodyText,
 				has_attachments: msg.hasAttachments,
 				web_link: msg.webLink,
-				mailbox_web_links: entry.mailboxWebLinks as unknown as Json,
+				mailbox_web_links: entry.mailboxWebLinks as unknown as NonNullable<Json>,
 				sent_at: msg.sentAt,
 				synced_at: syncedAt
 			});

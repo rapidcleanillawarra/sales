@@ -14,6 +14,67 @@ export type Database = {
   }
   public: {
     Tables: {
+      company_profile: {
+        Row: {
+          abn_acn: string
+          company_name: string
+          country: string
+          created_at: string
+          email: string
+          id: boolean
+          logo_path: string | null
+          logo_url: string | null
+          phone: string
+          postal_code: string
+          state: string
+          street_address: string
+          street_address_2: string
+          suburb_city: string
+          updated_at: string
+          updated_by: string | null
+          website: string
+        }
+        ComputedFields: never
+        Insert: {
+          abn_acn?: string
+          company_name?: string
+          country?: string
+          created_at?: string
+          email?: string
+          id?: boolean
+          logo_path?: string | null
+          logo_url?: string | null
+          phone?: string
+          postal_code?: string
+          state?: string
+          street_address?: string
+          street_address_2?: string
+          suburb_city?: string
+          updated_at?: string
+          updated_by?: string | null
+          website?: string
+        }
+        Update: {
+          abn_acn?: string
+          company_name?: string
+          country?: string
+          created_at?: string
+          email?: string
+          id?: boolean
+          logo_path?: string | null
+          logo_url?: string | null
+          phone?: string
+          postal_code?: string
+          state?: string
+          street_address?: string
+          street_address_2?: string
+          suburb_city?: string
+          updated_at?: string
+          updated_by?: string | null
+          website?: string
+        }
+        Relationships: []
+      }
       customer_shipping_addresses: {
         Row: {
           contact_name: string
@@ -351,8 +412,8 @@ export type Database = {
           list_price: number
           markup_multiplier: number
           maropost_inventory_id: string | null
-          maropost_payload: Json
-          maropost_response: Json
+          maropost_payload: NonNullable<Json>
+          maropost_response: NonNullable<Json>
           model: string
           order_id: number | null
           order_line_id: number | null
@@ -375,8 +436,8 @@ export type Database = {
           list_price?: number
           markup_multiplier?: number
           maropost_inventory_id?: string | null
-          maropost_payload?: Json
-          maropost_response?: Json
+          maropost_payload?: NonNullable<Json>
+          maropost_response?: NonNullable<Json>
           model: string
           order_id?: number | null
           order_line_id?: number | null
@@ -398,8 +459,8 @@ export type Database = {
           list_price?: number
           markup_multiplier?: number
           maropost_inventory_id?: string | null
-          maropost_payload?: Json
-          maropost_response?: Json
+          maropost_payload?: NonNullable<Json>
+          maropost_response?: NonNullable<Json>
           model?: string
           order_id?: number | null
           order_line_id?: number | null
@@ -438,7 +499,7 @@ export type Database = {
         Row: {
           body_preview: string
           body_text: string
-          cc_recipients: Json
+          cc_recipients: NonNullable<Json>
           conversation_root_id: string
           created_at: string
           from_email: string
@@ -448,20 +509,20 @@ export type Database = {
           has_attachments: boolean
           id: number
           internet_message_id: string
-          mailbox_web_links: Json
+          mailbox_web_links: NonNullable<Json>
           order_id: number
           sent_at: string
           source_mailbox: string
           subject: string
           synced_at: string
-          to_recipients: Json
+          to_recipients: NonNullable<Json>
           web_link: string | null
         }
         ComputedFields: never
         Insert: {
           body_preview?: string
           body_text?: string
-          cc_recipients?: Json
+          cc_recipients?: NonNullable<Json>
           conversation_root_id?: string
           created_at?: string
           from_email?: string
@@ -471,19 +532,19 @@ export type Database = {
           has_attachments?: boolean
           id?: never
           internet_message_id: string
-          mailbox_web_links?: Json
+          mailbox_web_links?: NonNullable<Json>
           order_id: number
           sent_at: string
           source_mailbox?: string
           subject?: string
           synced_at?: string
-          to_recipients?: Json
+          to_recipients?: NonNullable<Json>
           web_link?: string | null
         }
         Update: {
           body_preview?: string
           body_text?: string
-          cc_recipients?: Json
+          cc_recipients?: NonNullable<Json>
           conversation_root_id?: string
           created_at?: string
           from_email?: string
@@ -493,13 +554,13 @@ export type Database = {
           has_attachments?: boolean
           id?: never
           internet_message_id?: string
-          mailbox_web_links?: Json
+          mailbox_web_links?: NonNullable<Json>
           order_id?: number
           sent_at?: string
           source_mailbox?: string
           subject?: string
           synced_at?: string
-          to_recipients?: Json
+          to_recipients?: NonNullable<Json>
           web_link?: string | null
         }
         Relationships: [

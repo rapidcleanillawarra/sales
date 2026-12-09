@@ -4,5 +4,5 @@ import type { PageServerLoad } from './$types';
 
 export const load: PageServerLoad = async ({ locals, url }) => {
 	await requireRole(locals, url, ['superadmin']);
-	redirect(303, '/admin/settings/neto-maropost');
+	redirect(303, '/admin/settings/company-profile');
 };

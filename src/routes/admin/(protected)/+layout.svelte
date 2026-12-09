@@ -3,6 +3,7 @@
 	import { afterNavigate } from '$app/navigation';
 	import { page } from '$app/state';
 	import { isSuperAdmin, ROLE_LABELS } from '#lib/auth/rbac.ts';
+	import { getCompanyInitials, isShortCompanyName } from '#lib/company-profile.ts';
 	import AdminNavIcon, { type AdminNavIconName } from '#lib/components/admin/AdminNavIcon.svelte';
 	import type { LayoutProps } from './$types';
 
@@ -32,6 +33,18 @@
 	const productsMenuOpen = $derived(productsMenuOverride ?? isProductsActive);
 	const isSettingsActive = $derived(pathname.startsWith('/admin/settings'));
 	const settingsMenuOpen = $derived(settingsMenuOverride ?? isSettingsActive);
+
+	const companyName = $derived(data.companyProfile.companyName.trim());
+	const brandName = $derived(companyName || 'Sales Admin');
+	const brandInitials = $derived(getCompanyInitials(companyName, 'SA'));
+	const logoUrl = $derived(data.companyProfile.logoUrl);
+	const showNameAlongsideLogo = $derived(isShortCompanyName(companyName));
+	let logoLoadFailed = $state(false);
+
+	$effect(() => {
+		void logoUrl;
+		logoLoadFailed = false;
+	});
 
 	function syncSidebarDataset(collapsed: boolean) {
 		if (collapsed) {
@@ -484,6 +497,21 @@
 						Settings
 					</div>
 					<a
+						href="/admin/settings/company-profile"
+						role="menuitem"
+						aria-current={pathname.startsWith('/admin/settings/company-profile')
+							? 'page'
+							: undefined}
+						class="flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-sm font-medium transition-colors {pathname.startsWith(
+							'/admin/settings/company-profile'
+						)
+							? 'bg-slate-100 text-slate-900'
+							: 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'}"
+					>
+						<AdminNavIcon name="building" class="h-4 w-4 shrink-0" />
+						<span>Company Profile</span>
+					</a>
+					<a
 						href="/admin/settings/neto-maropost"
 						role="menuitem"
 						aria-current={pathname.startsWith('/admin/settings/neto-maropost') ? 'page' : undefined}
@@ -512,6 +540,20 @@
 				</div>
 			{:else if !collapsed && settingsMenuOpen}
 				<div class="sidebar-submenu mt-1 ml-3 space-y-1 border-l border-slate-200 pl-3">
+					<a
+						href="/admin/settings/company-profile"
+						aria-current={pathname.startsWith('/admin/settings/company-profile')
+							? 'page'
+							: undefined}
+						class="flex items-center gap-2.5 rounded-lg px-3 transition-colors {mobile
+							? 'min-h-11 py-2.5'
+							: 'py-2'} {pathname.startsWith('/admin/settings/company-profile')
+							? 'bg-slate-100 text-slate-900'
+							: 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'}"
+					>
+						<AdminNavIcon name="building" class="h-4 w-4 shrink-0" />
+						<span class="truncate">Company Profile</span>
+					</a>
 					<a
 						href="/admin/settings/neto-maropost"
 						aria-current={pathname.startsWith('/admin/settings/neto-maropost') ? 'page' : undefined}
@@ -559,16 +601,49 @@
 		>
 			<a
 				href="/admin"
-				aria-label={sidebarCollapsed ? 'Sales Admin' : undefined}
-				class="flex items-center gap-2.5 text-base font-semibold text-slate-900"
+				aria-label={sidebarCollapsed || (logoUrl && !logoLoadFailed && !showNameAlongsideLogo)
+					? brandName
+					: undefined}
+				title={sidebarCollapsed || (logoUrl && !logoLoadFailed && !showNameAlongsideLogo)
+					? brandName
+					: undefined}
+				class="flex min-w-0 items-center gap-2.5 text-base font-semibold text-slate-900"
 			>
-				<span
-					class="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-slate-900 text-xs font-bold text-white"
-				>
-					SA
-				</span>
-				{#if !sidebarCollapsed}
-					<span class="sidebar-label truncate">Sales Admin</span>
+				{#if logoUrl && !logoLoadFailed}
+					{#if sidebarCollapsed}
+						<span class="sidebar-brand-logo flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-md">
+							<img
+								src={logoUrl}
+								alt={brandName}
+								class="h-full w-full object-contain"
+								onerror={() => (logoLoadFailed = true)}
+							/>
+						</span>
+					{:else if showNameAlongsideLogo}
+						<img
+							src={logoUrl}
+							alt=""
+							class="sidebar-brand-logo max-h-9 max-w-[96px] shrink-0 object-contain"
+							onerror={() => (logoLoadFailed = true)}
+						/>
+						<span class="sidebar-label truncate">{brandName}</span>
+					{:else}
+						<img
+							src={logoUrl}
+							alt={brandName}
+							class="sidebar-brand-logo max-h-9 max-w-full object-contain"
+							onerror={() => (logoLoadFailed = true)}
+						/>
+					{/if}
+				{:else}
+					<span
+						class="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-slate-900 text-xs font-bold text-white"
+					>
+						{brandInitials}
+					</span>
+					{#if !sidebarCollapsed}
+						<span class="sidebar-label truncate">{brandName}</span>
+					{/if}
 				{/if}
 			</a>
 		</div>
@@ -629,13 +704,30 @@
 						<path stroke-linecap="round" stroke-linejoin="round" d="M4 6h16M4 12h16M4 18h16" />
 					</svg>
 				</button>
-				<a href="/admin" class="flex min-w-0 items-center gap-2 font-semibold text-slate-900">
-					<span
-						class="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-slate-900 text-xs font-bold text-white"
-					>
-						SA
-					</span>
-					<span class="truncate">Sales Admin</span>
+				<a
+					href="/admin"
+					aria-label={logoUrl && !logoLoadFailed && !showNameAlongsideLogo ? brandName : undefined}
+					title={logoUrl && !logoLoadFailed && !showNameAlongsideLogo ? brandName : undefined}
+					class="flex min-w-0 items-center gap-2 font-semibold text-slate-900"
+				>
+					{#if logoUrl && !logoLoadFailed}
+						<img
+							src={logoUrl}
+							alt={showNameAlongsideLogo ? '' : brandName}
+							class="max-h-8 max-w-[140px] shrink-0 object-contain"
+							onerror={() => (logoLoadFailed = true)}
+						/>
+						{#if showNameAlongsideLogo}
+							<span class="truncate">{brandName}</span>
+						{/if}
+					{:else}
+						<span
+							class="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-slate-900 text-xs font-bold text-white"
+						>
+							{brandInitials}
+						</span>
+						<span class="truncate">{brandName}</span>
+					{/if}
 				</a>
 			</div>
 			<div class="hidden text-sm font-medium text-slate-500 md:block">Admin Workspace</div>
@@ -679,13 +771,30 @@
 					class="fixed inset-y-0 left-0 z-50 flex w-72 max-w-[85vw] flex-col bg-white shadow-xl"
 				>
 					<div class="flex h-14 items-center justify-between border-b border-slate-200 px-4">
-						<a href="/admin" class="flex items-center gap-2 text-base font-semibold text-slate-900">
-							<span
-								class="inline-flex h-7 w-7 items-center justify-center rounded-md bg-slate-900 text-xs font-bold text-white"
-							>
-								SA
-							</span>
-							<span>Sales Admin</span>
+						<a
+							href="/admin"
+							aria-label={logoUrl && !logoLoadFailed && !showNameAlongsideLogo ? brandName : undefined}
+							title={logoUrl && !logoLoadFailed && !showNameAlongsideLogo ? brandName : undefined}
+							class="flex min-w-0 items-center gap-2 text-base font-semibold text-slate-900"
+						>
+							{#if logoUrl && !logoLoadFailed}
+								<img
+									src={logoUrl}
+									alt={showNameAlongsideLogo ? '' : brandName}
+									class="max-h-8 max-w-[140px] shrink-0 object-contain"
+									onerror={() => (logoLoadFailed = true)}
+								/>
+								{#if showNameAlongsideLogo}
+									<span class="truncate">{brandName}</span>
+								{/if}
+							{:else}
+								<span
+									class="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-slate-900 text-xs font-bold text-white"
+								>
+									{brandInitials}
+								</span>
+								<span class="truncate">{brandName}</span>
+							{/if}
 						</a>
 						<button
 							type="button"
@@ -777,5 +886,12 @@
 	:global(html[data-sidebar-collapsed='true']) .admin-sidebar[data-hydrated='false'] .sidebar-chevron,
 	:global(html[data-sidebar-collapsed='true']) .admin-sidebar[data-hydrated='false'] .sidebar-submenu {
 		display: none;
+	}
+
+	:global(html[data-sidebar-collapsed='true'])
+		.admin-sidebar[data-hydrated='false']
+		.sidebar-brand-logo {
+		max-width: 2rem;
+		max-height: 2rem;
 	}
 </style>

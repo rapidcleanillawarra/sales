@@ -1209,25 +1209,31 @@ export type Database = {
       }
       profiles: {
         Row: {
+          contact_number: string | null
           created_at: string
           email: string
           full_name: string | null
           id: string
+          position: string | null
           updated_at: string
         }
         ComputedFields: never
         Insert: {
+          contact_number?: string | null
           created_at?: string
           email: string
           full_name?: string | null
           id: string
+          position?: string | null
           updated_at?: string
         }
         Update: {
+          contact_number?: string | null
           created_at?: string
           email?: string
           full_name?: string | null
           id?: string
+          position?: string | null
           updated_at?: string
         }
         Relationships: []

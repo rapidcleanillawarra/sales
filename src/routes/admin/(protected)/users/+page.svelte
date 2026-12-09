@@ -2,6 +2,7 @@
 	import { enhance } from '$app/forms';
 	import { ROLE_LABELS } from '#lib/auth/rbac.ts';
 	import AddUserModal from '#lib/components/users/AddUserModal.svelte';
+	import EditUserProfileModal from '#lib/components/users/EditUserProfileModal.svelte';
 	import UserPasswordModal from '#lib/components/users/UserPasswordModal.svelte';
 	import type { PageProps } from './$types';
 
@@ -12,6 +13,7 @@
 	let savingUserId = $state<string | null>(null);
 	let togglingStatusUserId = $state<string | null>(null);
 	let addUserModalOpen = $state(false);
+	let editProfileModalUser = $state<UserAccount | null>(null);
 	let passwordModalUser = $state<UserAccount | null>(null);
 	let userPendingDeactivate = $state<UserAccount | null>(null);
 	let deactivating = $state(false);
@@ -30,6 +32,7 @@
 			formError &&
 				showModalServerError &&
 				((addUserModalOpen && activeFormAction === 'createUser') ||
+					(editProfileModalUser !== null && activeFormAction === 'updateProfile') ||
 					(passwordModalUser !== null &&
 						(activeFormAction === 'changePassword' || activeFormAction === 'sendResetEmail')) ||
 					(userPendingDeactivate !== null && activeFormAction === 'setStatus'))
@@ -39,6 +42,11 @@
 	function openAddUserModal() {
 		showModalServerError = false;
 		addUserModalOpen = true;
+	}
+
+	function openEditProfileModal(account: UserAccount) {
+		showModalServerError = false;
+		editProfileModalUser = account;
 	}
 
 	function openPasswordModal(account: UserAccount) {
@@ -164,6 +172,16 @@
 	<div class="flex flex-wrap items-center gap-2 {mobile ? 'w-full' : ''}">
 		<button
 			type="button"
+			onclick={() => openEditProfileModal(account)}
+			class="inline-flex items-center justify-center rounded-lg border border-slate-300 bg-white font-medium text-slate-700 transition-colors hover:bg-slate-50 {mobile
+				? 'min-h-11 flex-1 px-3 py-2 text-sm'
+				: 'px-2.5 py-1.5 text-xs'}"
+		>
+			Edit
+		</button>
+
+		<button
+			type="button"
 			onclick={() => openPasswordModal(account)}
 			class="inline-flex items-center justify-center rounded-lg border border-slate-300 bg-white font-medium text-slate-700 transition-colors hover:bg-slate-50 {mobile
 				? 'min-h-11 flex-1 px-3 py-2 text-sm'
@@ -232,9 +250,9 @@
 				</span>
 			</div>
 			<p class="mt-1 text-sm text-slate-600">
-				Create user accounts, assign <code class="rounded bg-slate-200/70 px-1 py-0.5 text-xs"
-					>superadmin</code
-				>, <code class="rounded bg-slate-200/70 px-1 py-0.5 text-xs">sales</code>, or
+				Create user accounts, edit names, positions, and contact numbers, assign
+				<code class="rounded bg-slate-200/70 px-1 py-0.5 text-xs">superadmin</code>,
+				<code class="rounded bg-slate-200/70 px-1 py-0.5 text-xs">sales</code>, or
 				<code class="rounded bg-slate-200/70 px-1 py-0.5 text-xs">customer</code> roles, reset
 				passwords, and activate or deactivate access.
 			</p>
@@ -320,7 +338,19 @@
 								{/if}
 							</div>
 							{#if account.full_name}
-								<div class="mt-0.5 truncate text-xs text-slate-500">{account.full_name}</div>
+								<div class="mt-0.5 truncate text-xs font-medium text-slate-700">
+									{account.full_name}
+								</div>
+							{/if}
+							{#if account.position || account.contact_number}
+								<div class="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-slate-500">
+									{#if account.position}
+										<span class="truncate">{account.position}</span>
+									{/if}
+									{#if account.contact_number}
+										<span class="tabular-nums">{account.contact_number}</span>
+									{/if}
+								</div>
 							{/if}
 						</div>
 						<div class="flex shrink-0 flex-col items-end gap-1.5">
@@ -349,6 +379,7 @@
 				<thead class="bg-slate-50 text-xs font-semibold tracking-wide text-slate-500 uppercase">
 					<tr>
 						<th class="px-6 py-3.5">User</th>
+						<th class="px-6 py-3.5">Position &amp; Contact</th>
 						<th class="px-6 py-3.5">Status</th>
 						<th class="px-6 py-3.5">Assign Role</th>
 						<th class="px-6 py-3.5 text-right">Actions</th>
@@ -357,7 +388,7 @@
 				<tbody class="divide-y divide-slate-200">
 					{#if data.users.length === 0}
 						<tr>
-							<td colspan="4" class="px-6 py-8 text-center text-slate-500">
+							<td colspan="5" class="px-6 py-8 text-center text-slate-500">
 								No user profiles found yet.
 							</td>
 						</tr>
@@ -375,7 +406,24 @@
 										{@render roleBadge(account.role)}
 									</div>
 									{#if account.full_name}
-										<div class="mt-0.5 text-xs text-slate-500">{account.full_name}</div>
+										<div class="mt-0.5 text-xs text-slate-600">{account.full_name}</div>
+									{/if}
+								</td>
+
+								<td class="px-6 py-4">
+									{#if account.position || account.contact_number}
+										<div class="space-y-0.5">
+											{#if account.position}
+												<div class="text-sm font-medium text-slate-900">{account.position}</div>
+											{/if}
+											{#if account.contact_number}
+												<div class="text-xs text-slate-600 tabular-nums">
+													{account.contact_number}
+												</div>
+											{/if}
+										</div>
+									{:else}
+										<span class="text-xs text-slate-400">—</span>
 									{/if}
 								</td>
 
@@ -408,6 +456,16 @@
 	onClose={() => {
 		showModalServerError = false;
 		addUserModalOpen = false;
+	}}
+/>
+
+<EditUserProfileModal
+	account={editProfileModalUser}
+	serverError={showModalServerError && activeFormAction === 'updateProfile' ? formError : null}
+	onSubmitStart={() => (showModalServerError = true)}
+	onClose={() => {
+		showModalServerError = false;
+		editProfileModalUser = null;
 	}}
 />
 

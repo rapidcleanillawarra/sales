@@ -2,6 +2,10 @@
 	import { enhance } from '$app/forms';
 	import type { AppRole } from '#lib/auth/rbac.ts';
 	import { generateRandomPassword } from '#lib/customers/password-generator.ts';
+	import {
+		USER_PROFILE_FIELD_LIMITS,
+		validateUserProfileFields
+	} from '#lib/users/profile-validation.ts';
 
 	interface Props {
 		open: boolean;
@@ -14,6 +18,8 @@
 
 	let email = $state('');
 	let fullName = $state('');
+	let position = $state('');
+	let contactNumber = $state('');
 	let role = $state<AppRole | 'none'>('sales');
 	let password = $state('');
 	let showPassword = $state(false);
@@ -28,6 +34,8 @@
 	function resetFields() {
 		email = '';
 		fullName = '';
+		position = '';
+		contactNumber = '';
 		role = 'sales';
 		password = '';
 		showPassword = false;
@@ -140,6 +148,16 @@
 						cancel();
 						return;
 					}
+					const profileValidation = validateUserProfileFields({
+						fullName,
+						contactNumber,
+						position
+					});
+					if (!profileValidation.ok) {
+						clientError = profileValidation.error;
+						cancel();
+						return;
+					}
 					if (password.length < 8) {
 						clientError = 'Password must be at least 8 characters long.';
 						cancel();
@@ -201,11 +219,43 @@
 						id="add-user-full-name"
 						name="fullName"
 						type="text"
-						maxlength={120}
+						maxlength={USER_PROFILE_FIELD_LIMITS.fullName}
 						bind:value={fullName}
 						placeholder="Optional display name"
 						class="mt-1.5 block min-h-11 w-full rounded-lg border border-slate-300 px-3.5 py-2 text-base text-slate-900 shadow-xs placeholder:text-slate-400 focus:border-slate-900 focus:ring-2 focus:ring-slate-900/10 focus:outline-none sm:text-sm"
 					/>
+				</div>
+
+				<div class="grid gap-4 sm:grid-cols-2">
+					<div>
+						<label for="add-user-position" class="block text-sm font-medium text-slate-700">
+							Position
+						</label>
+						<input
+							id="add-user-position"
+							name="position"
+							type="text"
+							maxlength={USER_PROFILE_FIELD_LIMITS.position}
+							bind:value={position}
+							placeholder="e.g. Account Manager"
+							class="mt-1.5 block min-h-11 w-full rounded-lg border border-slate-300 px-3.5 py-2 text-base text-slate-900 shadow-xs placeholder:text-slate-400 focus:border-slate-900 focus:ring-2 focus:ring-slate-900/10 focus:outline-none sm:text-sm"
+						/>
+					</div>
+
+					<div>
+						<label for="add-user-contact-number" class="block text-sm font-medium text-slate-700">
+							Contact number
+						</label>
+						<input
+							id="add-user-contact-number"
+							name="contactNumber"
+							type="tel"
+							maxlength={USER_PROFILE_FIELD_LIMITS.contactNumber}
+							bind:value={contactNumber}
+							placeholder="e.g. 0412 345 678"
+							class="mt-1.5 block min-h-11 w-full rounded-lg border border-slate-300 px-3.5 py-2 text-base text-slate-900 shadow-xs placeholder:text-slate-400 focus:border-slate-900 focus:ring-2 focus:ring-slate-900/10 focus:outline-none sm:text-sm"
+						/>
+					</div>
 				</div>
 
 				<div>

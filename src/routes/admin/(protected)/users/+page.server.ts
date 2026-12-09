@@ -9,11 +9,13 @@ import {
 	isUserBanned,
 	listAllAuthUsers
 } from '#lib/server/supabase-admin.ts';
+import { validateUserProfileFields } from '#lib/users/profile-validation.ts';
 import type { Actions, PageServerLoad } from './$types';
 
 export type UserManagementActionName =
 	| 'setRole'
 	| 'createUser'
+	| 'updateProfile'
 	| 'changePassword'
 	| 'sendResetEmail'
 	| 'setStatus';
@@ -22,6 +24,8 @@ export interface AdminUserRow {
 	id: string;
 	email: string;
 	full_name: string | null;
+	contact_number: string | null;
+	position: string | null;
 	role: AppRole | null;
 	is_active: boolean;
 	banned_until: string | null;
@@ -32,7 +36,6 @@ export interface AdminUserRow {
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const MIN_PASSWORD_LENGTH = 8;
 const MAX_PASSWORD_LENGTH = 128;
-const MAX_FULL_NAME_LENGTH = 120;
 
 async function hasAnotherActiveSuperadmin(
 	supabase: SupabaseClient<Database>,
@@ -117,7 +120,7 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 	const [profilesRes, rolesRes, authRes] = await Promise.all([
 		supabase
 			.from('profiles')
-			.select('id, email, full_name, created_at')
+			.select('id, email, full_name, contact_number, position, created_at')
 			.order('created_at', { ascending: true }),
 		supabase.from('user_roles').select('user_id, role'),
 		adminClient
@@ -149,17 +152,18 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 	for (const id of allUserIds) {
 		const profile = profileById.get(id);
 		const authUser = authUserById.get(id);
-		const metadataName =
-			typeof authUser?.user_metadata?.full_name === 'string' &&
-			authUser.user_metadata.full_name.trim()
-				? authUser.user_metadata.full_name.trim()
-				: null;
+		const readMetadataText = (key: 'full_name' | 'contact_number' | 'position'): string | null => {
+			const val = authUser?.user_metadata?.[key];
+			return typeof val === 'string' && val.trim() ? val.trim() : null;
+		};
 		const bannedUntil = authUser?.banned_until ?? null;
 
 		users.push({
 			id,
 			email: profile?.email || authUser?.email || '',
-			full_name: profile?.full_name ?? metadataName,
+			full_name: profile ? profile.full_name : readMetadataText('full_name'),
+			contact_number: profile ? profile.contact_number : readMetadataText('contact_number'),
+			position: profile ? profile.position : readMetadataText('position'),
 			role: roleByUserId.get(id) ?? null,
 			is_active: !isUserBanned(bannedUntil),
 			banned_until: bannedUntil,
@@ -263,7 +267,6 @@ export const actions: Actions = {
 
 		const formData = await request.formData();
 		const email = String(formData.get('email') ?? '').trim().toLowerCase();
-		const fullName = String(formData.get('fullName') ?? '').trim();
 		const password = String(formData.get('password') ?? '');
 		const roleValue = String(formData.get('role') ?? 'sales').trim();
 
@@ -271,11 +274,13 @@ export const actions: Actions = {
 			return fail(400, { action, error: 'Please enter a valid email address.' });
 		}
 
-		if (fullName.length > MAX_FULL_NAME_LENGTH) {
-			return fail(400, {
-				action,
-				error: `Full name cannot exceed ${MAX_FULL_NAME_LENGTH} characters.`
-			});
+		const profileValidation = validateUserProfileFields({
+			fullName: formData.get('fullName'),
+			contactNumber: formData.get('contactNumber'),
+			position: formData.get('position')
+		});
+		if (!profileValidation.ok) {
+			return fail(400, { action, error: profileValidation.error });
 		}
 
 		const passwordError = validatePasswordInput(password);
@@ -287,11 +292,17 @@ export const actions: Actions = {
 			return fail(400, { action, error: 'Invalid role selected.' });
 		}
 
+		const { fullName, contactNumber, position } = profileValidation.values;
+		const userMetadata: Record<string, string> = {};
+		if (fullName) userMetadata.full_name = fullName;
+		if (contactNumber) userMetadata.contact_number = contactNumber;
+		if (position) userMetadata.position = position;
+
 		const { data: createdData, error: createError } = await adminClient.auth.admin.createUser({
 			email,
 			password,
 			email_confirm: true,
-			user_metadata: fullName ? { full_name: fullName } : undefined
+			user_metadata: Object.keys(userMetadata).length > 0 ? userMetadata : undefined
 		});
 
 		if (createError || !createdData?.user) {
@@ -310,7 +321,9 @@ export const actions: Actions = {
 					{
 						id: createdUser.id,
 						email: resolvedEmail,
-						full_name: fullName || null
+						full_name: fullName,
+						contact_number: contactNumber,
+						position
 					},
 					{ onConflict: 'id' }
 				)
@@ -345,6 +358,120 @@ export const actions: Actions = {
 			action,
 			message: `User ${resolvedEmail} created successfully.`,
 			updatedUserId: createdUser.id
+		};
+	},
+
+	updateProfile: async ({ request, locals, url }) => {
+		const action: UserManagementActionName = 'updateProfile';
+		await requireRole(locals, url, ['superadmin']);
+		const supabase = locals.supabase!;
+		const adminClient = getSupabaseAdminClient();
+
+		const formData = await request.formData();
+		const userId = String(formData.get('userId') ?? '').trim();
+
+		if (!userId) {
+			return fail(400, { action, error: 'Missing user ID.' });
+		}
+
+		const profileValidation = validateUserProfileFields({
+			fullName: formData.get('fullName'),
+			contactNumber: formData.get('contactNumber'),
+			position: formData.get('position')
+		});
+		if (!profileValidation.ok) {
+			return fail(400, { action, error: profileValidation.error });
+		}
+
+		const { fullName, contactNumber, position } = profileValidation.values;
+		const writeClient = adminClient ?? supabase;
+
+		const { data: existingProfile, error: lookupError } = await writeClient
+			.from('profiles')
+			.select('id, email')
+			.eq('id', userId)
+			.maybeSingle();
+
+		if (lookupError) {
+			return fail(500, { action, error: lookupError.message });
+		}
+
+		let authUserMetadata: Record<string, unknown> | null = null;
+
+		if (existingProfile) {
+			const { error: updateError } = await retryTransientPostgrest(() =>
+				writeClient
+					.from('profiles')
+					.update({
+						full_name: fullName,
+						contact_number: contactNumber,
+						position
+					})
+					.eq('id', userId)
+			);
+
+			if (updateError) {
+				return fail(500, { action, error: updateError.message });
+			}
+		} else {
+			if (!adminClient) {
+				return fail(404, { action, error: 'User profile not found.' });
+			}
+
+			const { data: userRes, error: authLookupError } = await adminClient.auth.admin.getUserById(userId);
+			if (authLookupError || !userRes?.user) {
+				return fail(404, {
+					action,
+					error: authLookupError?.message ?? 'User account not found.'
+				});
+			}
+
+			authUserMetadata = userRes.user.user_metadata ?? {};
+			const resolvedEmail = userRes.user.email ?? '';
+
+			const { error: upsertError } = await retryTransientPostgrest(() =>
+				writeClient.from('profiles').upsert(
+					{
+						id: userId,
+						email: resolvedEmail,
+						full_name: fullName,
+						contact_number: contactNumber,
+						position
+					},
+					{ onConflict: 'id' }
+				)
+			);
+
+			if (upsertError) {
+				return fail(500, { action, error: upsertError.message });
+			}
+		}
+
+		if (adminClient) {
+			try {
+				let currentMetadata = authUserMetadata;
+				if (currentMetadata === null) {
+					const { data: userRes } = await adminClient.auth.admin.getUserById(userId);
+					currentMetadata = userRes?.user?.user_metadata ?? {};
+				}
+				await adminClient.auth.admin.updateUserById(userId, {
+					user_metadata: {
+						...currentMetadata,
+						full_name: fullName,
+						contact_number: contactNumber,
+						position
+					}
+				});
+			} catch {
+				// Best-effort metadata sync; public.profiles is the source of truth
+			}
+		}
+
+		return {
+			success: true,
+			action,
+			message: 'User profile updated successfully.',
+			updatedUserId: userId
 		};
 	},
 

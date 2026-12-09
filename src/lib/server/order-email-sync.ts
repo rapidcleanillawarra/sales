@@ -5,11 +5,11 @@ import {
 	groupOrderEmailsIntoThreads,
 	matchesOrderNumberToken,
 	normalizeInternetMessageId,
+	selectOrderMonitoredMailboxes,
 	type OrderEmailMessage,
 	type OrderEmailParticipant,
 	type OrderEmailThread
 } from '#lib/orders/order-emails.ts';
-import { loadAccountManagers } from '#lib/server/customers.ts';
 import {
 	EmailSendError,
 	filterGraphMailboxMessagesBySubject,
@@ -31,6 +31,7 @@ export const DEFAULT_MONITORED_SHARED_MAILBOXES = [
 
 export const AUTO_SYNC_COOLDOWN_MS = 60_000;
 export const MAX_CONVERSATIONS_PER_MAILBOX = 15;
+export const MAX_CONCURRENT_CONVERSATION_FETCHES = 2;
 
 export interface OrderEmailSyncResult {
 	ok: boolean;
@@ -109,52 +110,45 @@ function extractEmailDomain(email: string): string {
 	return email.slice(atIdx + 1).trim().toLowerCase();
 }
 
-export async function resolveMonitoredMailboxes(
-	supabase: SupabaseClient<Database>
-): Promise<string[]> {
-	const [storedSettings, accountManagers] = await Promise.all([
-		getStoredEmailSettings(supabase).catch(() => null),
-		loadAccountManagers(supabase).catch(() => [])
-	]);
+export interface MonitoredMailboxScope {
+	viewerRole?: string | null;
+	viewerEmail?: string | null;
+	creatorEmail?: string | null;
+}
 
-	const coreCandidates: string[] = [
+export async function resolveMonitoredMailboxes(
+	supabase: SupabaseClient<Database>,
+	scope: MonitoredMailboxScope = {}
+): Promise<string[]> {
+	const storedSettings = await getStoredEmailSettings(supabase).catch(() => null);
+
+	const domainSeeds: string[] = [
 		...DEFAULT_MONITORED_SHARED_MAILBOXES,
-		...(storedSettings?.senderEmail ? [storedSettings.senderEmail] : []),
-		...(storedSettings?.forReviewRecipients ?? [])
+		...(storedSettings?.senderEmail ? [storedSettings.senderEmail] : [])
 	];
 
-	const allowedDomains = new Set<string>();
-	for (const candidate of coreCandidates) {
+	const allowedDomains: string[] = [];
+	const seenDomains = new Set<string>();
+	for (const candidate of domainSeeds) {
 		const trimmed = candidate.trim();
 		if (!trimmed || !isValidEmailAddress(trimmed)) continue;
 		const domain = extractEmailDomain(trimmed);
-		if (domain) allowedDomains.add(domain);
+		if (domain && !seenDomains.has(domain)) {
+			seenDomains.add(domain);
+			allowedDomains.push(domain);
+		}
 	}
 
-	const staffCandidates = accountManagers
-		.filter((manager) => manager.role === 'sales' || manager.role === 'superadmin')
-		.map((manager) => manager.email)
-		.filter((email) => {
-			if (allowedDomains.size === 0) return true;
-			const domain = extractEmailDomain(email);
-			return Boolean(domain && allowedDomains.has(domain));
-		});
+	const fallbackMailbox =
+		storedSettings?.senderEmail?.trim() || DEFAULT_MONITORED_SHARED_MAILBOXES[0];
 
-	const candidates: string[] = [...coreCandidates, ...staffCandidates];
-
-	const resolved: string[] = [];
-	const seen = new Set<string>();
-
-	for (const candidate of candidates) {
-		const trimmed = candidate.trim();
-		if (!trimmed || !isValidEmailAddress(trimmed)) continue;
-		const lower = trimmed.toLowerCase();
-		if (seen.has(lower)) continue;
-		seen.add(lower);
-		resolved.push(trimmed);
-	}
-
-	return resolved;
+	return selectOrderMonitoredMailboxes({
+		viewerRole: scope.viewerRole,
+		viewerEmail: scope.viewerEmail,
+		creatorEmail: scope.creatorEmail,
+		fallbackMailbox,
+		allowedDomains
+	});
 }
 
 export async function loadOrderEmails(
@@ -201,10 +195,17 @@ export async function syncOrderEmailConversations(params: {
 	orderNumber: string;
 	emailsLastSyncedAt?: string | null;
 	force?: boolean;
+	viewerRole?: string | null;
+	viewerEmail?: string | null;
+	creatorEmail?: string | null;
 }): Promise<OrderEmailSyncResult> {
 	const trimmedOrderNumber = params.orderNumber.trim();
 	const credentials = getEntraEmailCredentials();
-	const monitoredMailboxes = await resolveMonitoredMailboxes(params.supabase);
+	const monitoredMailboxes = await resolveMonitoredMailboxes(params.supabase, {
+		viewerRole: params.viewerRole,
+		viewerEmail: params.viewerEmail,
+		creatorEmail: params.creatorEmail
+	});
 
 	if (!credentials.isConfigured) {
 		const messages = await loadOrderEmails(params.supabase, params.orderId);
@@ -325,17 +326,21 @@ export async function syncOrderEmailConversations(params: {
 			const convList = [...conversationIds].slice(0, MAX_CONVERSATIONS_PER_MAILBOX);
 			const convWarnings: string[] = [];
 
-			const convResults = await Promise.allSettled(
-				convList.map((convId) =>
-					listGraphConversationMessages(mailbox, convId, graphConfig, { top: 100 })
-				)
-			);
+			// Throttle per-mailbox calls so Exchange Online's MailboxConcurrency (4) limit is never exceeded.
+			for (let i = 0; i < convList.length; i += MAX_CONCURRENT_CONVERSATION_FETCHES) {
+				const batch = convList.slice(i, i + MAX_CONCURRENT_CONVERSATION_FETCHES);
+				const convResults = await Promise.allSettled(
+					batch.map((convId) =>
+						listGraphConversationMessages(mailbox, convId, graphConfig, { top: 100 })
+					)
+				);
 
-			for (const convRes of convResults) {
-				if (convRes.status === 'fulfilled') {
-					collected.push(...convRes.value);
-				} else {
-					convWarnings.push(formatMailboxSyncWarning(mailbox, convRes.reason));
+				for (const convRes of convResults) {
+					if (convRes.status === 'fulfilled') {
+						collected.push(...convRes.value);
+					} else {
+						convWarnings.push(formatMailboxSyncWarning(mailbox, convRes.reason));
+					}
 				}
 			}
 

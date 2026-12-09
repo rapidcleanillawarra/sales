@@ -310,10 +310,12 @@
 					</div>
 					<p class="mt-1 text-xs text-slate-500">
 						{#if syncing}
-							Syncing mailboxes for <span class="font-mono">{orderNumber}</span>...
+							Syncing mailbox for <span class="font-mono">{orderNumber}</span>...
 						{:else}
 							Last synced: <span class="font-medium text-slate-700">{formatTimestamp(lastSyncedAt)}</span>
-							{#if monitoredMailboxes.length > 0}
+							{#if monitoredMailboxes.length === 1}
+								· Monitoring <span class="font-medium text-slate-700">{monitoredMailboxes[0]}</span>
+							{:else if monitoredMailboxes.length > 1}
 								· Monitored {monitoredMailboxes.length}{' '}
 								{monitoredMailboxes.length === 1 ? 'mailbox' : 'mailboxes'}
 							{/if}

@@ -340,3 +340,51 @@ export function groupOrderEmailsIntoThreads(
 
 	return threads;
 }
+
+const BASIC_EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+function pickTenantMailbox(
+	raw: string | null | undefined,
+	allowedDomains: ReadonlySet<string>
+): string | null {
+	const trimmed = raw?.trim() ?? '';
+	if (!trimmed || !BASIC_EMAIL_REGEX.test(trimmed)) return null;
+	if (allowedDomains.size > 0) {
+		const atIndex = trimmed.lastIndexOf('@');
+		const domain = atIndex >= 0 ? trimmed.slice(atIndex + 1).toLowerCase() : '';
+		if (!domain || !allowedDomains.has(domain)) return null;
+	}
+	return trimmed;
+}
+
+/**
+ * Selects the single tenant mailbox to monitor for an order's email conversations:
+ * - `sales`: monitor only the currently logged-in sales user's mailbox.
+ * - `superadmin` (and other admin viewers): monitor only the order creator's mailbox.
+ */
+export function selectOrderMonitoredMailboxes(params: {
+	viewerRole: string | null | undefined;
+	viewerEmail?: string | null;
+	creatorEmail?: string | null;
+	fallbackMailbox?: string | null;
+	allowedDomains?: readonly string[];
+}): string[] {
+	const allowed = new Set(
+		(params.allowedDomains ?? []).map((domain) => domain.trim().toLowerCase()).filter(Boolean)
+	);
+
+	const normalizedRole = params.viewerRole?.trim().toLowerCase() ?? '';
+	const candidates =
+		normalizedRole === 'sales'
+			? [params.viewerEmail, params.fallbackMailbox]
+			: [params.creatorEmail, params.viewerEmail, params.fallbackMailbox];
+
+	for (const candidate of candidates) {
+		const validMailbox = pickTenantMailbox(candidate, allowed);
+		if (validMailbox) {
+			return [validMailbox];
+		}
+	}
+
+	return [];
+}

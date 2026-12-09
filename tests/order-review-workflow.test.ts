@@ -29,6 +29,7 @@ import {
 	matchesOrderNumberToken,
 	normalizeInternetMessageId,
 	resolveOutlookWebLink,
+	selectOrderMonitoredMailboxes,
 	splitQuotedEmailBody,
 	type OrderEmailMessage
 } from '../src/lib/orders/order-emails.ts';
@@ -880,6 +881,54 @@ describe('Order email conversation helpers', () => {
 				'rep@rapidcleanillawarra.com.au'
 			),
 			null
+		);
+	});
+
+	it('scopes monitored mailbox to logged-in user for sales and creator for superadmin', () => {
+		const domains = ['rapidcleanillawarra.com.au'];
+
+		assert.deepEqual(
+			selectOrderMonitoredMailboxes({
+				viewerRole: 'sales',
+				viewerEmail: 'marketing@rapidcleanillawarra.com.au',
+				creatorEmail: 'otherrep@rapidcleanillawarra.com.au',
+				fallbackMailbox: 'orders@rapidcleanillawarra.com.au',
+				allowedDomains: domains
+			}),
+			['marketing@rapidcleanillawarra.com.au']
+		);
+
+		assert.deepEqual(
+			selectOrderMonitoredMailboxes({
+				viewerRole: 'superadmin',
+				viewerEmail: 'manager@rapidcleanillawarra.com.au',
+				creatorEmail: 'marketing@rapidcleanillawarra.com.au',
+				fallbackMailbox: 'orders@rapidcleanillawarra.com.au',
+				allowedDomains: domains
+			}),
+			['marketing@rapidcleanillawarra.com.au']
+		);
+
+		assert.deepEqual(
+			selectOrderMonitoredMailboxes({
+				viewerRole: 'superadmin',
+				viewerEmail: 'manager@rapidcleanillawarra.com.au',
+				creatorEmail: null,
+				fallbackMailbox: 'orders@rapidcleanillawarra.com.au',
+				allowedDomains: domains
+			}),
+			['manager@rapidcleanillawarra.com.au']
+		);
+
+		assert.deepEqual(
+			selectOrderMonitoredMailboxes({
+				viewerRole: 'sales',
+				viewerEmail: 'external.user@gmail.com',
+				creatorEmail: 'marketing@rapidcleanillawarra.com.au',
+				fallbackMailbox: 'orders@rapidcleanillawarra.com.au',
+				allowedDomains: domains
+			}),
+			['orders@rapidcleanillawarra.com.au']
 		);
 	});
 });

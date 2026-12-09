@@ -611,6 +611,12 @@ export type Database = {
           order_id: number
           quote_log_id: number | null
           quote_snapshot_hash: string
+          responded_at: string | null
+          responded_by_name: string | null
+          responded_ip: string | null
+          responded_user_agent: string | null
+          response_action: string | null
+          response_note: string | null
           revoked_at: string | null
           sent_by: string | null
           sent_by_email: string
@@ -634,6 +640,12 @@ export type Database = {
           order_id: number
           quote_log_id?: number | null
           quote_snapshot_hash: string
+          responded_at?: string | null
+          responded_by_name?: string | null
+          responded_ip?: string | null
+          responded_user_agent?: string | null
+          response_action?: string | null
+          response_note?: string | null
           revoked_at?: string | null
           sent_by?: string | null
           sent_by_email?: string
@@ -656,6 +668,12 @@ export type Database = {
           order_id?: number
           quote_log_id?: number | null
           quote_snapshot_hash?: string
+          responded_at?: string | null
+          responded_by_name?: string | null
+          responded_ip?: string | null
+          responded_user_agent?: string | null
+          response_action?: string | null
+          response_note?: string | null
           revoked_at?: string | null
           sent_by?: string | null
           sent_by_email?: string
@@ -1377,4 +1395,3 @@ export const Constants = {
     },
   },
 } as const
-

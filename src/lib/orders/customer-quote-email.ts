@@ -70,6 +70,7 @@ export interface CustomerQuoteEmailContext {
 	personalMessage?: string | null;
 	approvalUrl?: string | null;
 	approvalExpiresAt?: string | null;
+	inlineImageCidByUrl?: Record<string, string>;
 	senderName?: string | null;
 	senderEmail?: string | null;
 	taxInclusive: boolean;
@@ -229,7 +230,7 @@ function formatAddressLines(address: CustomerQuoteAddress | null | undefined): s
 	return lines;
 }
 
-function sanitizeEmailImageUrl(url: string | null | undefined): string | null {
+export function sanitizeEmailImageUrl(url: string | null | undefined): string | null {
 	if (typeof url !== 'string') return null;
 	const trimmed = url.trim();
 	if (!trimmed || trimmed.length > 1000) return null;
@@ -260,6 +261,17 @@ function formatExpiryDateTime(iso: string | null | undefined): string | null {
 	});
 }
 
+function appendQueryParam(url: string, key: string, value: string): string {
+	try {
+		const parsed = new URL(url);
+		parsed.searchParams.set(key, value);
+		return parsed.toString();
+	} catch {
+		const sep = url.includes('?') ? '&' : '?';
+		return `${url}${sep}${encodeURIComponent(key)}=${encodeURIComponent(value)}`;
+	}
+}
+
 function renderQuoteItemCellContent(params: {
 	line: CustomerQuoteLineItem;
 	showThumbnailColumn: boolean;
@@ -267,6 +279,7 @@ function renderQuoteItemCellContent(params: {
 	imgBorderColor: string;
 	placeholderBorderColor: string;
 	placeholderBgColor: string;
+	inlineImageCidByUrl?: Record<string, string>;
 	inlineSku?: boolean;
 }): string {
 	const {
@@ -276,6 +289,7 @@ function renderQuoteItemCellContent(params: {
 		imgBorderColor,
 		placeholderBorderColor,
 		placeholderBgColor,
+		inlineImageCidByUrl,
 		inlineSku = false
 	} = params;
 	const titleText = line.title || line.sku || 'Item';
@@ -293,10 +307,12 @@ function renderQuoteItemCellContent(params: {
 	}
 
 	const safeImageUrl = sanitizeEmailImageUrl(line.imageUrl);
+	const cid = safeImageUrl ? inlineImageCidByUrl?.[safeImageUrl] : undefined;
+	const resolvedSrc = safeImageUrl ? (cid ? `cid:${cid}` : safeImageUrl) : null;
 	const radius = thumbnailSize >= 44 ? 6 : 4;
-	const thumbHtml = safeImageUrl
-		? `<img src="${escapeHtml(safeImageUrl)}" alt="${escapeHtml(titleText)}" width="${thumbnailSize}" height="${thumbnailSize}" style="display:block;width:${thumbnailSize}px;height:${thumbnailSize}px;object-fit:contain;background-color:#ffffff;border:1px solid ${imgBorderColor};border-radius:${radius}px;" />`
-		: `<div style="width:${thumbnailSize}px;height:${thumbnailSize}px;background-color:${placeholderBgColor};border:1px dashed ${placeholderBorderColor};border-radius:${radius}px;"></div>`;
+	const thumbHtml = resolvedSrc
+		? `<img src="${escapeHtml(resolvedSrc)}" alt="${escapeHtml(titleText)}" width="${thumbnailSize}" height="${thumbnailSize}" style="display:block;width:${thumbnailSize}px;height:${thumbnailSize}px;object-fit:contain;background-color:#ffffff;border:1px solid ${imgBorderColor};border-radius:${radius}px;" />`
+		: `<div style="width:${thumbnailSize}px;height:${thumbnailSize}px;line-height:${thumbnailSize}px;text-align:center;font-size:9px;font-weight:600;letter-spacing:0.04em;text-transform:uppercase;color:#94a3b8;background-color:${placeholderBgColor};border:1px dashed ${placeholderBorderColor};border-radius:${radius}px;">No img</div>`;
 
 	return `<table role="presentation" cellpadding="0" cellspacing="0" style="border-collapse:collapse;">
 		<tr>
@@ -326,7 +342,6 @@ export function buildCustomerQuoteEmail(ctx: CustomerQuoteEmailContext): {
 	const issuedDate = formatDisplayDate(ctx.createdAt);
 	const requiredDate = formatDisplayDate(ctx.dateRequired);
 	const hasDiscounts = ctx.lines.some((line) => Number(line.discountPercent) > 0);
-	const hasLineImages = ctx.lines.some((line) => Boolean(sanitizeEmailImageUrl(line.imageUrl)));
 	const billingAddressLines = formatAddressLines(ctx.billingAddress);
 	const shippingAddressLines = formatAddressLines(ctx.shippingAddress);
 	const backorderGroups = ctx.includeBackorders
@@ -335,30 +350,62 @@ export function buildCustomerQuoteEmail(ctx: CustomerQuoteEmailContext): {
 	const senderDisplay = ctx.senderName?.trim() || 'Rapid Clean Illawarra Sales Team';
 	const senderEmail = ctx.senderEmail?.trim() || null;
 	const safeApprovalUrl = sanitizeApprovalUrl(ctx.approvalUrl);
+	const approveUrl = safeApprovalUrl ? appendQueryParam(safeApprovalUrl, 'action', 'approve') : null;
+	const adjustUrl = safeApprovalUrl ? appendQueryParam(safeApprovalUrl, 'action', 'adjust') : null;
+	const cancelUrl = safeApprovalUrl ? appendQueryParam(safeApprovalUrl, 'action', 'cancel') : null;
 	const expiryDisplay = formatExpiryDateTime(ctx.approvalExpiresAt);
 
-	const approvalCtaHtml = safeApprovalUrl
-		? `<div style="margin-top:24px;border:1px solid #a7f3d0;background:#ecfdf5;border-radius:10px;padding:18px 20px;text-align:center;">
-				<div style="font-size:14px;font-weight:700;color:#065f46;">Ready to proceed with this quote?</div>
-				<p style="margin:6px 0 14px 0;font-size:13px;line-height:1.5;color:#047857;">
-					Review all items online and approve this quote securely without logging in.
+	const approvalCtaHtml =
+		safeApprovalUrl && approveUrl && adjustUrl && cancelUrl
+			? `<div style="margin-top:24px;border:1px solid #cbd5e1;background:#f8fafc;border-radius:10px;padding:18px 20px;text-align:center;">
+				<div style="font-size:14px;font-weight:700;color:#0f172a;">Respond to this quote</div>
+				<p style="margin:6px 0 14px 0;font-size:13px;line-height:1.5;color:#475569;">
+					Approve this quote, request an adjustment, or submit a cancellation online without logging in.
 				</p>
 				<table role="presentation" cellpadding="0" cellspacing="0" align="center" style="margin:0 auto;">
 					<tr>
-						<td style="border-radius:8px;background-color:#047857;">
-							<a href="${escapeHtml(safeApprovalUrl)}" target="_blank" rel="noopener noreferrer" style="display:inline-block;padding:12px 24px;font-size:14px;font-weight:700;color:#ffffff;text-decoration:none;border-radius:8px;">
-								Review &amp; Approve Quote
-							</a>
+						<td style="padding:4px;">
+							<table role="presentation" cellpadding="0" cellspacing="0">
+								<tr>
+									<td style="border-radius:8px;background-color:#047857;">
+										<a href="${escapeHtml(approveUrl)}" target="_blank" rel="noopener noreferrer" style="display:inline-block;padding:11px 18px;font-size:13px;font-weight:700;color:#ffffff;text-decoration:none;border-radius:8px;">
+											Approve Quote
+										</a>
+									</td>
+								</tr>
+							</table>
+						</td>
+						<td style="padding:4px;">
+							<table role="presentation" cellpadding="0" cellspacing="0">
+								<tr>
+									<td style="border-radius:8px;background-color:#d97706;">
+										<a href="${escapeHtml(adjustUrl)}" target="_blank" rel="noopener noreferrer" style="display:inline-block;padding:11px 18px;font-size:13px;font-weight:700;color:#ffffff;text-decoration:none;border-radius:8px;">
+											Request Adjustment
+										</a>
+									</td>
+								</tr>
+							</table>
+						</td>
+						<td style="padding:4px;">
+							<table role="presentation" cellpadding="0" cellspacing="0">
+								<tr>
+									<td style="border-radius:8px;background-color:#dc2626;">
+										<a href="${escapeHtml(cancelUrl)}" target="_blank" rel="noopener noreferrer" style="display:inline-block;padding:11px 18px;font-size:13px;font-weight:700;color:#ffffff;text-decoration:none;border-radius:8px;">
+											Cancel Quote
+										</a>
+									</td>
+								</tr>
+							</table>
 						</td>
 					</tr>
 				</table>
 				${
 					expiryDisplay
-						? `<div style="margin-top:10px;font-size:12px;color:#065f46;">This link is valid until <strong>${escapeHtml(expiryDisplay)}</strong> (Sydney time).</div>`
+						? `<div style="margin-top:10px;font-size:12px;color:#475569;">This quote response link is valid until <strong>${escapeHtml(expiryDisplay)}</strong> (Sydney time).</div>`
 						: ''
 				}
 			</div>`
-		: '';
+			: '';
 
 	const itemRowsHtml =
 		ctx.lines.length > 0
@@ -374,11 +421,12 @@ export function buildCustomerQuoteEmail(ctx: CustomerQuoteEmailContext): {
 							<td style="padding:10px 12px;border-bottom:1px solid #e2e8f0;vertical-align:top;">
 								${renderQuoteItemCellContent({
 									line,
-									showThumbnailColumn: hasLineImages,
-									thumbnailSize: 48,
+									showThumbnailColumn: true,
+									thumbnailSize: 52,
 									imgBorderColor: '#e2e8f0',
 									placeholderBorderColor: '#cbd5e1',
-									placeholderBgColor: '#f8fafc'
+									placeholderBgColor: '#f8fafc',
+									inlineImageCidByUrl: ctx.inlineImageCidByUrl
 								})}
 							</td>
 							<td style="padding:10px 10px;border-bottom:1px solid #e2e8f0;text-align:right;font-size:13px;color:#0f172a;white-space:nowrap;">${escapeHtml(formatQty(line.qty))}</td>
@@ -485,9 +533,6 @@ export function buildCustomerQuoteEmail(ctx: CustomerQuoteEmailContext): {
 					</p>
 					${backorderGroups
 						.map((group) => {
-							const groupHasImages = group.lines.some((line) =>
-								Boolean(sanitizeEmailImageUrl(line.imageUrl))
-							);
 							return `<div style="margin-top:10px;background:#ffffff;border:1px solid #fcd34d;border-radius:6px;overflow:hidden;">
 								<div style="padding:7px 12px;background:#fef3c7;font-size:12px;font-weight:600;color:#92400e;">
 									${escapeHtml(group.orderNumber)} — ${escapeHtml(group.status)}
@@ -499,11 +544,12 @@ export function buildCustomerQuoteEmail(ctx: CustomerQuoteEmailContext): {
 												<td style="padding:7px 12px;border-top:1px solid #fef3c7;font-size:12px;color:#0f172a;vertical-align:middle;">
 													${renderQuoteItemCellContent({
 														line,
-														showThumbnailColumn: groupHasImages,
-														thumbnailSize: 36,
+														showThumbnailColumn: true,
+														thumbnailSize: 40,
 														imgBorderColor: '#fcd34d',
 														placeholderBorderColor: '#fcd34d',
 														placeholderBgColor: '#fffbeb',
+														inlineImageCidByUrl: ctx.inlineImageCidByUrl,
 														inlineSku: true
 													})}
 												</td>
@@ -604,7 +650,7 @@ ${approvalCtaHtml}
 <p style="margin:0 0 12px 0;font-size:13px;line-height:1.6;color:#475569;">
 ${
 	safeApprovalUrl
-		? 'You can approve this quote using the button above, or simply reply directly to this email if you need any adjustments.'
+		? 'You can approve this quote, request an adjustment, or submit a cancellation using the buttons above, or reply directly to this email.'
 		: 'Please reply directly to this email if you would like to proceed with this quote or request any adjustments.'
 }
 </p>
@@ -694,11 +740,13 @@ Kind regards,<br />
 		textLines.push('', 'Customer Instructions:', instructions);
 	}
 
-	if (safeApprovalUrl) {
+	if (safeApprovalUrl && approveUrl && adjustUrl && cancelUrl) {
 		textLines.push(
 			'',
-			'Review & Approve Quote Online:',
-			safeApprovalUrl,
+			'Respond to this Quote Online:',
+			`Approve Quote: ${approveUrl}`,
+			`Request Adjustment: ${adjustUrl}`,
+			`Cancel Quote: ${cancelUrl}`,
 			...(expiryDisplay ? [`Valid until: ${expiryDisplay} (Sydney time)`] : [])
 		);
 	}
@@ -706,7 +754,7 @@ Kind regards,<br />
 	textLines.push(
 		'',
 		safeApprovalUrl
-			? 'You can approve this quote using the link above, or reply directly to this email if you need any adjustments.'
+			? 'You can approve this quote, request an adjustment, or submit a cancellation using the links above, or reply directly to this email.'
 			: 'Please reply directly to this email if you would like to proceed with this quote or request any adjustments.',
 		'',
 		'Kind regards,',
@@ -729,6 +777,7 @@ export function toCustomerQuoteEmailContext(
 		includeBackorders: boolean;
 		approvalUrl?: string | null;
 		approvalExpiresAt?: string | null;
+		inlineImageCidByUrl?: Record<string, string>;
 	}
 ): CustomerQuoteEmailContext {
 	return {
@@ -750,6 +799,7 @@ export function toCustomerQuoteEmailContext(
 		personalMessage: options.personalMessage ?? null,
 		approvalUrl: options.approvalUrl ?? null,
 		approvalExpiresAt: options.approvalExpiresAt ?? null,
+		inlineImageCidByUrl: options.inlineImageCidByUrl,
 		senderName: preview.sender.senderName,
 		senderEmail: preview.sender.fromEmail,
 		taxInclusive: preview.taxInclusive,

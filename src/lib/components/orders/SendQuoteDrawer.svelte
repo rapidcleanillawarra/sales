@@ -393,7 +393,7 @@
 								{/each}
 							</select>
 							<p class="mt-1 text-[11px] text-slate-500">
-								Includes a secure, single-use &ldquo;Review &amp; Approve Quote&rdquo; link valid until {formatTimestamp(previewExpiryIso)}. Sending a newer quote revokes earlier links.
+								Includes secure, single-use Approve, Request Adjustment, and Cancel links valid until {formatTimestamp(previewExpiryIso)}. Sending a newer quote revokes earlier links.
 							</p>
 						</div>
 

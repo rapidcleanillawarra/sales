@@ -5,9 +5,13 @@ export const QUOTE_APPROVAL_EXPIRY_OPTIONS = [7, 14, 30] as const;
 export type QuoteApprovalExpiryDays = (typeof QUOTE_APPROVAL_EXPIRY_OPTIONS)[number];
 export const DEFAULT_QUOTE_APPROVAL_EXPIRY_DAYS: QuoteApprovalExpiryDays = 14;
 
+export type QuoteResponseAction = 'approve' | 'adjust' | 'cancel';
+
 export type QuoteApprovalState =
 	| 'valid'
 	| 'already_approved'
+	| 'adjustment_requested'
+	| 'cancellation_requested'
 	| 'revoked'
 	| 'expired'
 	| 'stale';
@@ -29,6 +33,10 @@ export interface OrderQuoteApprovalSummary {
 	approvedByName: string | null;
 	approvedPoNumber: string | null;
 	approvalNote: string | null;
+	responseAction: QuoteResponseAction | null;
+	respondedAt: string | null;
+	respondedByName: string | null;
+	responseNote: string | null;
 	createdAt: string;
 }
 
@@ -192,6 +200,8 @@ export async function computeQuoteSnapshotHash(
 export function evaluateQuoteApprovalState(params: {
 	approval: {
 		approvedAt?: string | null;
+		responseAction?: QuoteResponseAction | string | null;
+		respondedAt?: string | null;
 		revokedAt?: string | null;
 		expiresAt: string;
 		quoteSnapshotHash: string;
@@ -201,9 +211,16 @@ export function evaluateQuoteApprovalState(params: {
 	now?: Date;
 }): QuoteApprovalState {
 	const { approval, currentOrderStatus, currentSnapshotHash, now = new Date() } = params;
+	const normalizedAction = approval.responseAction?.trim().toLowerCase() ?? null;
 
-	if (approval.approvedAt) {
+	if (normalizedAction === 'approve' || approval.approvedAt) {
 		return 'already_approved';
+	}
+	if (normalizedAction === 'adjust') {
+		return 'adjustment_requested';
+	}
+	if (normalizedAction === 'cancel') {
+		return 'cancellation_requested';
 	}
 	if (approval.revokedAt) {
 		return 'revoked';
@@ -482,4 +499,379 @@ Kind regards,<br />
 		html,
 		text: textLines.join('\n')
 	};
+}
+
+export interface QuoteAdjustmentRepEmailContext {
+	orderId: number;
+	orderNumber: string;
+	orderType: string;
+	customerDisplayName: string;
+	responderName: string;
+	adjustmentDetails: string;
+	respondedAt: string;
+	grandTotal: number;
+	taxInclusive: boolean;
+	orderUrl: string;
+}
+
+export interface QuoteAdjustmentCustomerEmailContext {
+	orderNumber: string;
+	customerDisplayName: string;
+	responderName: string;
+	adjustmentDetails: string;
+	respondedAt: string;
+	grandTotal: number;
+	taxInclusive: boolean;
+	senderName?: string | null;
+	senderEmail?: string | null;
+}
+
+export interface QuoteCancellationRepEmailContext {
+	orderId: number;
+	orderNumber: string;
+	orderType: string;
+	customerDisplayName: string;
+	responderName: string;
+	cancellationReason: string;
+	respondedAt: string;
+	grandTotal: number;
+	taxInclusive: boolean;
+	orderUrl: string;
+}
+
+export interface QuoteCancellationCustomerEmailContext {
+	orderNumber: string;
+	customerDisplayName: string;
+	responderName: string;
+	cancellationReason: string;
+	respondedAt: string;
+	grandTotal: number;
+	taxInclusive: boolean;
+	senderName?: string | null;
+	senderEmail?: string | null;
+}
+
+function renderQuoteResponseRepEmail(params: {
+	orderId: number;
+	orderNumber: string;
+	orderType: string;
+	customerDisplayName: string;
+	responderName: string;
+	respondedAt: string;
+	grandTotal: number;
+	taxInclusive: boolean;
+	orderUrl: string;
+	noteLabel: string;
+	noteBody: string;
+	subjectPrefix: string;
+	eyebrow: string;
+	headingSuffix: string;
+	introHtml: string;
+	introText: string;
+	ctaLabel: string;
+	headerBg: string;
+	eyebrowColor: string;
+	subColor: string;
+	accentColor: string;
+	noteBorderColor: string;
+	noteBgColor: string;
+}): { subject: string; html: string; text: string } {
+	const cleanOrderNumber = params.orderNumber.trim() || `#${params.orderId}`;
+	const subject = `${params.subjectPrefix}: ${cleanOrderNumber} — ${params.customerDisplayName}`;
+	const taxLabel = params.taxInclusive ? 'incl. GST' : 'excl. GST';
+	const respondedDisplay = formatSydneyDateTime(params.respondedAt);
+	const note = params.noteBody.trim();
+	const totalFormatted = `${formatCurrency(params.grandTotal)} AUD (${taxLabel})`;
+
+	const html = `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>${escapeHtml(subject)}</title>
+</head>
+<body style="margin:0;padding:0;background-color:#f8fafc;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#0f172a;">
+<table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="background-color:#f8fafc;padding:24px 12px;">
+<tr>
+<td align="center">
+<table role="presentation" cellpadding="0" cellspacing="0" width="600" style="max-width:600px;width:100%;background-color:#ffffff;border:1px solid #e2e8f0;border-radius:10px;overflow:hidden;">
+<tr>
+<td style="background-color:${params.headerBg};padding:20px 24px;color:#ffffff;">
+<div style="font-size:11px;letter-spacing:0.08em;text-transform:uppercase;color:${params.eyebrowColor};font-weight:700;">${escapeHtml(params.eyebrow)}</div>
+<h1 style="margin:6px 0 0 0;font-size:20px;line-height:1.3;font-weight:700;color:#ffffff;">${escapeHtml(cleanOrderNumber)} ${escapeHtml(params.headingSuffix)}</h1>
+<div style="margin-top:4px;font-size:13px;color:${params.subColor};">${escapeHtml(params.customerDisplayName)}</div>
+</td>
+</tr>
+<tr>
+<td style="padding:24px;">
+<p style="margin:0 0 16px 0;font-size:14px;line-height:1.6;color:#1e293b;">
+${params.introHtml}
+</p>
+<table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:12px 16px;border-collapse:separate;">
+<tr>
+<td style="padding:6px 0;font-size:12px;color:#64748b;width:140px;">Quote / Order #</td>
+<td style="padding:6px 0;font-size:13px;font-weight:600;color:#0f172a;">${escapeHtml(cleanOrderNumber)} (${escapeHtml(params.orderType)})</td>
+</tr>
+<tr>
+<td style="padding:6px 0;font-size:12px;color:#64748b;">Submitted By</td>
+<td style="padding:6px 0;font-size:13px;font-weight:600;color:#0f172a;">${escapeHtml(params.responderName)}</td>
+</tr>
+<tr>
+<td style="padding:6px 0;font-size:12px;color:#64748b;">Submitted At</td>
+<td style="padding:6px 0;font-size:13px;color:#0f172a;">${escapeHtml(respondedDisplay)}</td>
+</tr>
+<tr>
+<td style="padding:6px 0;font-size:12px;color:#64748b;">Grand Total</td>
+<td style="padding:6px 0;font-size:13px;font-weight:700;color:${params.accentColor};">${escapeHtml(totalFormatted)}</td>
+</tr>
+</table>
+<div style="margin-top:16px;border:1px solid ${params.noteBorderColor};background:${params.noteBgColor};border-radius:8px;padding:12px 14px;">
+<div style="font-size:11px;font-weight:700;letter-spacing:0.06em;text-transform:uppercase;color:${params.accentColor};margin-bottom:4px;">${escapeHtml(params.noteLabel)}</div>
+<div style="font-size:13px;line-height:1.5;color:#1e293b;">${formatMultilineHtml(note)}</div>
+</div>
+<table role="presentation" cellpadding="0" cellspacing="0" style="margin-top:22px;">
+<tr>
+<td style="border-radius:8px;background-color:${params.accentColor};">
+<a href="${escapeHtml(params.orderUrl)}" target="_blank" rel="noopener noreferrer" style="display:inline-block;padding:12px 20px;font-size:14px;font-weight:600;color:#ffffff;text-decoration:none;border-radius:8px;">${escapeHtml(params.ctaLabel)}</a>
+</td>
+</tr>
+</table>
+</td>
+</tr>
+</table>
+</td>
+</tr>
+</table>
+</body>
+</html>`;
+
+	const textLines = [
+		`${params.eyebrow} — ${cleanOrderNumber}`,
+		`Customer: ${params.customerDisplayName}`,
+		`Submitted By: ${params.responderName}`,
+		`Submitted At: ${respondedDisplay}`,
+		`Grand Total: ${totalFormatted}`,
+		'',
+		`${params.noteLabel}:`,
+		note,
+		'',
+		params.introText,
+		`View Order: ${params.orderUrl}`
+	];
+
+	return {
+		subject,
+		html,
+		text: textLines.join('\n')
+	};
+}
+
+function renderQuoteResponseCustomerEmail(params: {
+	orderNumber: string;
+	responderName: string;
+	respondedAt: string;
+	grandTotal: number;
+	taxInclusive: boolean;
+	senderName?: string | null;
+	senderEmail?: string | null;
+	subjectPrefix: string;
+	eyebrow: string;
+	headingPrefix: string;
+	bodyParagraph: string;
+	noteLabel: string;
+	noteBody: string;
+	headerBg: string;
+	eyebrowColor: string;
+	subColor: string;
+	accentColor: string;
+}): { subject: string; html: string; text: string } {
+	const cleanOrderNumber = params.orderNumber.trim();
+	const subject = `${params.subjectPrefix}: ${cleanOrderNumber} — Rapid Clean Illawarra`;
+	const taxLabel = params.taxInclusive ? 'incl. GST' : 'excl. GST';
+	const respondedDisplay = formatSydneyDateTime(params.respondedAt);
+	const note = params.noteBody.trim();
+	const senderDisplay = params.senderName?.trim() || 'Rapid Clean Illawarra Sales';
+	const senderEmail = params.senderEmail?.trim() || '';
+	const totalFormatted = `${formatCurrency(params.grandTotal)} AUD (${taxLabel})`;
+
+	const html = `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>${escapeHtml(subject)}</title>
+</head>
+<body style="margin:0;padding:0;background-color:#f8fafc;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#0f172a;">
+<table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="background-color:#f8fafc;padding:24px 12px;">
+<tr>
+<td align="center">
+<table role="presentation" cellpadding="0" cellspacing="0" width="600" style="max-width:600px;width:100%;background-color:#ffffff;border:1px solid #e2e8f0;border-radius:10px;overflow:hidden;">
+<tr>
+<td style="background-color:${params.headerBg};padding:20px 24px;color:#ffffff;">
+<div style="font-size:11px;letter-spacing:0.08em;text-transform:uppercase;color:${params.eyebrowColor};font-weight:700;">Rapid Clean Illawarra</div>
+<h1 style="margin:6px 0 0 0;font-size:20px;line-height:1.3;font-weight:700;color:#ffffff;">${escapeHtml(params.headingPrefix)} — ${escapeHtml(cleanOrderNumber)}</h1>
+<div style="margin-top:4px;font-size:13px;color:${params.subColor};">${escapeHtml(params.eyebrow)}</div>
+</td>
+</tr>
+<tr>
+<td style="padding:24px;">
+<p style="margin:0 0 14px 0;font-size:14px;line-height:1.6;color:#1e293b;">Hi ${escapeHtml(params.responderName)},</p>
+<p style="margin:0 0 16px 0;font-size:14px;line-height:1.6;color:#1e293b;">
+${escapeHtml(params.bodyParagraph)}
+</p>
+<table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:12px 16px;border-collapse:separate;">
+<tr>
+<td style="padding:6px 0;font-size:12px;color:#64748b;width:140px;">Quote Reference</td>
+<td style="padding:6px 0;font-size:13px;font-weight:600;color:#0f172a;">${escapeHtml(cleanOrderNumber)}</td>
+</tr>
+<tr>
+<td style="padding:6px 0;font-size:12px;color:#64748b;">Submitted By</td>
+<td style="padding:6px 0;font-size:13px;font-weight:600;color:#0f172a;">${escapeHtml(params.responderName)}</td>
+</tr>
+<tr>
+<td style="padding:6px 0;font-size:12px;color:#64748b;">Submitted At</td>
+<td style="padding:6px 0;font-size:13px;color:#0f172a;">${escapeHtml(respondedDisplay)}</td>
+</tr>
+<tr>
+<td style="padding:6px 0;font-size:12px;color:#64748b;">Quote Total</td>
+<td style="padding:6px 0;font-size:13px;font-weight:700;color:${params.accentColor};">${escapeHtml(totalFormatted)}</td>
+</tr>
+</table>
+<div style="margin-top:16px;border:1px solid #e2e8f0;background:#f8fafc;border-radius:8px;padding:12px 14px;">
+<div style="font-size:11px;font-weight:700;letter-spacing:0.06em;text-transform:uppercase;color:#64748b;margin-bottom:4px;">${escapeHtml(params.noteLabel)}</div>
+<div style="font-size:13px;line-height:1.5;color:#1e293b;">${formatMultilineHtml(note)}</div>
+</div>
+<div style="margin-top:22px;padding-top:16px;border-top:1px solid #e2e8f0;">
+<p style="margin:0;font-size:13px;line-height:1.5;color:#1e293b;">
+Kind regards,<br />
+<strong>${escapeHtml(senderDisplay)}</strong><br />
+<span style="color:#64748b;">Rapid Clean Illawarra${senderEmail ? ` · ${escapeHtml(senderEmail)}` : ''}</span>
+</p>
+</div>
+</td>
+</tr>
+</table>
+</td>
+</tr>
+</table>
+</body>
+</html>`;
+
+	const textLines = [
+		`${params.headingPrefix} — ${cleanOrderNumber}`,
+		'',
+		`Hi ${params.responderName},`,
+		'',
+		params.bodyParagraph,
+		'',
+		`Quote Reference: ${cleanOrderNumber}`,
+		`Submitted By: ${params.responderName}`,
+		`Submitted At: ${respondedDisplay}`,
+		`Quote Total: ${totalFormatted}`,
+		'',
+		`${params.noteLabel}:`,
+		note,
+		'',
+		'Kind regards,',
+		senderDisplay,
+		`Rapid Clean Illawarra${senderEmail ? ` (${senderEmail})` : ''}`
+	];
+
+	return {
+		subject,
+		html,
+		text: textLines.join('\n')
+	};
+}
+
+export function buildQuoteAdjustmentRepEmail(ctx: QuoteAdjustmentRepEmailContext): {
+	subject: string;
+	html: string;
+	text: string;
+} {
+	const cleanOrderNumber = ctx.orderNumber.trim() || `#${ctx.orderId}`;
+	return renderQuoteResponseRepEmail({
+		...ctx,
+		noteLabel: 'Requested Adjustments',
+		noteBody: ctx.adjustmentDetails,
+		subjectPrefix: 'Adjustment Requested',
+		eyebrow: 'Customer Adjustment Request',
+		headingSuffix: 'Adjustment Requested',
+		introHtml: `<strong>${escapeHtml(ctx.responderName)}</strong> requested an adjustment on Quote <strong>${escapeHtml(cleanOrderNumber)}</strong>. The quote status remains unchanged so you can review their request, update the quote, and send a revised quote.`,
+		introText: 'The quote status remains unchanged. Review the requested changes, update the quote, and send a revised quote.',
+		ctaLabel: 'Review & Update Quote',
+		headerBg: '#b45309',
+		eyebrowColor: '#fde68a',
+		subColor: '#fef3c7',
+		accentColor: '#b45309',
+		noteBorderColor: '#fcd34d',
+		noteBgColor: '#fffbeb'
+	});
+}
+
+export function buildQuoteAdjustmentCustomerEmail(ctx: QuoteAdjustmentCustomerEmailContext): {
+	subject: string;
+	html: string;
+	text: string;
+} {
+	const cleanOrderNumber = ctx.orderNumber.trim();
+	return renderQuoteResponseCustomerEmail({
+		...ctx,
+		noteLabel: 'Requested Adjustments',
+		noteBody: ctx.adjustmentDetails,
+		subjectPrefix: 'Adjustment Request Received',
+		eyebrow: 'We are reviewing your requested changes',
+		headingPrefix: 'Quote Adjustment Request Received',
+		bodyParagraph: `Thank you for your feedback on Quote ${cleanOrderNumber}. Our sales team has received your adjustment request and will send you an updated quote shortly.`,
+		headerBg: '#b45309',
+		eyebrowColor: '#fde68a',
+		subColor: '#fef3c7',
+		accentColor: '#b45309'
+	});
+}
+
+export function buildQuoteCancellationRepEmail(ctx: QuoteCancellationRepEmailContext): {
+	subject: string;
+	html: string;
+	text: string;
+} {
+	const cleanOrderNumber = ctx.orderNumber.trim() || `#${ctx.orderId}`;
+	return renderQuoteResponseRepEmail({
+		...ctx,
+		noteLabel: 'Cancellation Reason',
+		noteBody: ctx.cancellationReason,
+		subjectPrefix: 'Quote Cancellation Requested',
+		eyebrow: 'Customer Cancellation Request',
+		headingSuffix: 'Cancellation Requested',
+		introHtml: `<strong>${escapeHtml(ctx.responderName)}</strong> submitted a cancellation request for Quote <strong>${escapeHtml(cleanOrderNumber)}</strong>. The order status was <strong>not</strong> automatically changed to Cancelled — please review the reason below and cancel the quote manually if appropriate.`,
+		introText: 'Note: The order status was NOT automatically changed. Review the cancellation reason and cancel manually if confirmed.',
+		ctaLabel: 'Review Quote & Status',
+		headerBg: '#b91c1c',
+		eyebrowColor: '#fecaca',
+		subColor: '#fee2e2',
+		accentColor: '#b91c1c',
+		noteBorderColor: '#fca5a5',
+		noteBgColor: '#fef2f2'
+	});
+}
+
+export function buildQuoteCancellationCustomerEmail(ctx: QuoteCancellationCustomerEmailContext): {
+	subject: string;
+	html: string;
+	text: string;
+} {
+	const cleanOrderNumber = ctx.orderNumber.trim();
+	return renderQuoteResponseCustomerEmail({
+		...ctx,
+		noteLabel: 'Cancellation Reason',
+		noteBody: ctx.cancellationReason,
+		subjectPrefix: 'Quote Cancellation Request Received',
+		eyebrow: 'Your cancellation request has been sent to our sales team',
+		headingPrefix: 'Quote Cancellation Request Received',
+		bodyParagraph: `We have received your cancellation request for Quote ${cleanOrderNumber}. Our sales team has been notified and will process your request or follow up if anything further is needed.`,
+		headerBg: '#b91c1c',
+		eyebrowColor: '#fecaca',
+		subColor: '#fee2e2',
+		accentColor: '#b91c1c'
+	});
 }

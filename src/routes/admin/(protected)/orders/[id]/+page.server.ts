@@ -31,7 +31,8 @@ import { checkInlineCustomerUsernameConflict } from '#lib/server/customer-maropo
 import {
 	buildCustomerQuotePreviewData,
 	loadOrderQuoteApprovals,
-	loadOrderQuoteSendLogs
+	loadOrderQuoteSendLogs,
+	lookupCatalogImagesBySkus
 } from '#lib/server/customer-quote.ts';
 import { computeQuoteSnapshotHash } from '#lib/orders/quote-approval.ts';
 import { getStoredEmailSettings } from '#lib/server/email.ts';
@@ -403,6 +404,30 @@ export const load: PageServerLoad = async ({ locals, params, url }) => {
 	const catalogImageBySku = new Map(
 		Array.from(matchedCatalogBySku.entries(), ([sku, product]) => [sku, product.image_url ?? null])
 	);
+	const missingQuoteImageSkus = [
+		...new Set(
+			[
+				...dbLines
+					.filter((line) => !line.image_url?.trim())
+					.map((line) => line.sku?.trim() ?? ''),
+				...childBackorders.flatMap((group) =>
+					group.lines
+						.filter((line) => !line.imageUrl?.trim())
+						.map((line) => line.sku.trim())
+				)
+			]
+				.filter(Boolean)
+				.filter((sku) => !catalogImageBySku.get(sku.toLowerCase()))
+		)
+	];
+	if (missingQuoteImageSkus.length > 0) {
+		const fallbackImages = await lookupCatalogImagesBySkus(supabase, missingQuoteImageSkus);
+		for (const [skuKey, imageUrl] of fallbackImages.entries()) {
+			if (imageUrl && !catalogImageBySku.get(skuKey)) {
+				catalogImageBySku.set(skuKey, imageUrl);
+			}
+		}
+	}
 
 	const quotePreviewData = buildCustomerQuotePreviewData({
 		order,

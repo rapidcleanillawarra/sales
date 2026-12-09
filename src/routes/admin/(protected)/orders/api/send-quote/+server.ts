@@ -3,6 +3,7 @@ import type { RequestHandler } from './$types';
 import { requireAdmin } from '#lib/server/auth.ts';
 import { getSupabaseAdminClient } from '#lib/server/supabase-admin.ts';
 import { EmailSendError, isEntraEmailConfigured, sendEmail } from '#lib/server/email.ts';
+import { buildInlineQuoteEmailImages } from '#lib/server/email-inline-images.ts';
 import { parseRecipientEmails } from '#lib/orders/for-review-email.ts';
 import {
 	buildCustomerQuoteEmail,
@@ -104,6 +105,14 @@ export const POST: RequestHandler = async ({ locals, request, url }) => {
 		computeQuoteSnapshotHash(preview, includeBackorders)
 	]);
 	const approvalUrl = `${url.origin}/quotes/${rawToken}`;
+	const imageUrls = [
+		...preview.lines.map((line) => line.imageUrl),
+		...(includeBackorders
+			? preview.backorders.flatMap((group) => group.lines.map((line) => line.imageUrl))
+			: [])
+	];
+	const { attachments: inlineImageAttachments, cidByUrl } =
+		await buildInlineQuoteEmailImages(imageUrls);
 
 	const rendered = buildCustomerQuoteEmail(
 		toCustomerQuoteEmailContext(preview, {
@@ -111,7 +120,8 @@ export const POST: RequestHandler = async ({ locals, request, url }) => {
 			personalMessage,
 			includeBackorders,
 			approvalUrl,
-			approvalExpiresAt: expiresAt
+			approvalExpiresAt: expiresAt,
+			inlineImageCidByUrl: cidByUrl
 		})
 	);
 
@@ -124,7 +134,8 @@ export const POST: RequestHandler = async ({ locals, request, url }) => {
 				cc: ccRecipients.length > 0 ? ccRecipients : undefined,
 				subject: rendered.subject,
 				html: rendered.html,
-				text: rendered.text
+				text: rendered.text,
+				attachments: inlineImageAttachments.length > 0 ? inlineImageAttachments : undefined
 			},
 			{ supabase }
 		);
@@ -163,6 +174,7 @@ export const POST: RequestHandler = async ({ locals, request, url }) => {
 			.update({ revoked_at: sentAt })
 			.eq('order_id', orderId)
 			.is('approved_at', null)
+			.is('responded_at', null)
 			.is('revoked_at', null),
 		writer
 			.from('orders')

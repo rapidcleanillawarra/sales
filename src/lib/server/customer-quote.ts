@@ -19,11 +19,11 @@ import {
 	evaluateQuoteApprovalState,
 	hashQuoteApprovalToken,
 	type OrderQuoteApprovalSummary,
-	type QuoteApprovalState
+	type QuoteApprovalState,
+	type QuoteResponseAction
 } from '#lib/orders/quote-approval.ts';
 import { getStoredEmailSettings } from './email.ts';
 import { loadOrderCreatorSummary } from './order-notifications.ts';
-import { lookupActiveProductsBySkus } from './products.ts';
 
 type OrderRow = Database['public']['Tables']['orders']['Row'];
 
@@ -321,13 +321,10 @@ export async function loadAuthoritativeCustomerQuotePreview(
 		)
 	];
 
-	const catalogImageBySku = new Map<string, string | null>();
-	if (missingImageSkus.length > 0) {
-		const matchedProducts = await lookupActiveProductsBySkus(supabase, missingImageSkus);
-		for (const product of matchedProducts) {
-			catalogImageBySku.set(product.sku.trim().toLowerCase(), product.image_url ?? null);
-		}
-	}
+	const catalogImageBySku =
+		missingImageSkus.length > 0
+			? await lookupCatalogImagesBySkus(supabase, missingImageSkus)
+			: new Map<string, string | null>();
 
 	return buildCustomerQuotePreviewData({
 		order,
@@ -373,7 +370,81 @@ export async function loadOrderQuoteSendLogs(
 	}));
 }
 
+export async function lookupCatalogImagesBySkus(
+	supabase: SupabaseClient<Database>,
+	skus: string[]
+): Promise<Map<string, string | null>> {
+	const imageBySku = new Map<string, string | null>();
+	const uniqueCandidates = [
+		...new Set(
+			skus
+				.map((sku) => sku.trim())
+				.filter(Boolean)
+				.flatMap((sku) => [sku, sku.toUpperCase(), sku.toLowerCase()])
+		)
+	];
+	if (uniqueCandidates.length === 0) {
+		return imageBySku;
+	}
+
+	const { data: productRows } = await supabase
+		.from('products')
+		.select('sku, image_url, is_active')
+		.in('sku', uniqueCandidates);
+
+	const activeSetBySku = new Map<string, boolean>();
+	for (const row of productRows ?? []) {
+		const key = row.sku.trim().toLowerCase();
+		const imageUrl = row.image_url?.trim() || null;
+		if (!key || !imageUrl) continue;
+		const existingIsActive = activeSetBySku.get(key) ?? false;
+		if (!imageBySku.has(key) || (row.is_active && !existingIsActive)) {
+			imageBySku.set(key, imageUrl);
+			activeSetBySku.set(key, Boolean(row.is_active));
+		}
+	}
+
+	const unresolvedSkus = [
+		...new Set(
+			skus
+				.map((sku) => sku.trim())
+				.filter(Boolean)
+				.filter((sku) => !imageBySku.get(sku.toLowerCase()))
+				.flatMap((sku) => [sku, sku.toUpperCase(), sku.toLowerCase()])
+		)
+	];
+
+	if (unresolvedSkus.length > 0) {
+		const { data: requestedRows } = await supabase
+			.from('maropost_created_products')
+			.select('sku, image_url')
+			.in('sku', unresolvedSkus)
+			.order('created_at', { ascending: false });
+
+		for (const row of requestedRows ?? []) {
+			const key = row.sku.trim().toLowerCase();
+			const imageUrl = row.image_url?.trim() || null;
+			if (key && imageUrl && !imageBySku.get(key)) {
+				imageBySku.set(key, imageUrl);
+			}
+		}
+	}
+
+	return imageBySku;
+}
+
 type QuoteApprovalRow = Database['public']['Tables']['order_quote_approvals']['Row'];
+
+function normalizeResponseAction(
+	raw: string | null | undefined,
+	approvedAt: string | null | undefined
+): QuoteResponseAction | null {
+	const cleaned = raw?.trim().toLowerCase();
+	if (cleaned === 'approve' || cleaned === 'adjust' || cleaned === 'cancel') {
+		return cleaned;
+	}
+	return approvedAt ? 'approve' : null;
+}
 
 function mapOrderQuoteApprovalRow(row: QuoteApprovalRow): OrderQuoteApprovalSummary {
 	return {
@@ -393,6 +464,10 @@ function mapOrderQuoteApprovalRow(row: QuoteApprovalRow): OrderQuoteApprovalSumm
 		approvedByName: row.approved_by_name,
 		approvedPoNumber: row.approved_po_number,
 		approvalNote: row.approval_note,
+		responseAction: normalizeResponseAction(row.response_action, row.approved_at),
+		respondedAt: row.responded_at ?? row.approved_at,
+		respondedByName: row.responded_by_name ?? row.approved_by_name,
+		responseNote: row.response_note ?? row.approval_note,
 		createdAt: row.created_at
 	};
 }
@@ -480,6 +555,8 @@ export async function loadPublicQuoteApprovalByToken(
 	const state = evaluateQuoteApprovalState({
 		approval: {
 			approvedAt: approvalRow.approved_at,
+			responseAction: approvalRow.response_action,
+			respondedAt: approvalRow.responded_at,
 			revokedAt: approvalRow.revoked_at,
 			expiresAt: approvalRow.expires_at,
 			quoteSnapshotHash: approvalRow.quote_snapshot_hash

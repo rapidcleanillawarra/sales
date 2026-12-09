@@ -40,8 +40,12 @@ import {
 	type CustomerQuoteEmailContext
 } from '../src/lib/orders/customer-quote-email.ts';
 import {
+	buildQuoteAdjustmentCustomerEmail,
+	buildQuoteAdjustmentRepEmail,
 	buildQuoteApprovedCustomerEmail,
 	buildQuoteApprovedRepEmail,
+	buildQuoteCancellationCustomerEmail,
+	buildQuoteCancellationRepEmail,
 	computeQuoteApprovalExpiryIso,
 	computeQuoteSnapshotHash,
 	evaluateQuoteApprovalState,
@@ -1105,13 +1109,61 @@ describe('Customer quote email builder & sender resolution', () => {
 
 		assert.match(
 			emailWithImages.html,
-			/<img src="https:\/\/cdn\.example\.com\/img\.png\?w=200&amp;h=200" alt="Floor Cleaner" width="48" height="48"/
+			/<img src="https:\/\/cdn\.example\.com\/img\.png\?w=200&amp;h=200" alt="Floor Cleaner" width="52" height="52"/
 		);
 		assert.match(
 			emailWithImages.html,
-			/<img src="https:\/\/cdn\.example\.com\/mop\.jpg\?size=small&amp;fmt=webp" alt="Mop Head" width="36" height="36"/
+			/<img src="https:\/\/cdn\.example\.com\/mop\.jpg\?size=small&amp;fmt=webp" alt="Mop Head" width="40" height="40"/
 		);
+		assert.match(emailWithImages.html, />No img</);
 		assert.doesNotMatch(emailWithImages.html, /javascript:/i);
+
+		const emailWithInlineCids = buildCustomerQuoteEmail({
+			orderId: 24,
+			orderNumber: 'SO-00024',
+			orderType: 'Quote',
+			status: 'Quote Ready',
+			createdAt: '2026-12-08T10:00:00.000Z',
+			customerDisplayName: 'Clean Co',
+			taxInclusive: true,
+			taxRate: 10,
+			productSubtotal: 100,
+			discountSubtotal: 0,
+			shippingCost: 0,
+			surchargeAmount: 0,
+			taxAmount: 9.09,
+			grandTotal: 100,
+			inlineImageCidByUrl: {
+				'https://cdn.example.com/img.png?w=200&h=200': 'quote-item-1@rapidclean.local'
+			},
+			lines: [
+				{
+					sku: 'CLEAN-01',
+					title: 'Floor Cleaner',
+					qty: 1,
+					unitPrice: 100,
+					discountPercent: 0,
+					lineTotal: 100,
+					imageUrl: 'https://cdn.example.com/img.png?w=200&h=200'
+				},
+				{
+					sku: 'CLEAN-03',
+					title: 'No Image Item',
+					qty: 1,
+					unitPrice: 20,
+					discountPercent: 0,
+					lineTotal: 20,
+					imageUrl: null
+				}
+			],
+			includeBackorders: false,
+			backorders: []
+		});
+		assert.match(
+			emailWithInlineCids.html,
+			/<img src="cid:quote-item-1@rapidclean\.local" alt="Floor Cleaner" width="52" height="52"/
+		);
+		assert.match(emailWithInlineCids.html, />No img</);
 
 		const emailWithOnlyUnsafeUrl = buildCustomerQuoteEmail({
 			orderId: 23,
@@ -1143,6 +1195,7 @@ describe('Customer quote email builder & sender resolution', () => {
 			backorders: []
 		});
 		assert.doesNotMatch(emailWithOnlyUnsafeUrl.html, /<img\b/i);
+		assert.match(emailWithOnlyUnsafeUrl.html, />No img</);
 	});
 });
 
@@ -1289,9 +1342,35 @@ describe('Customer quote approval links & security helpers', () => {
 			}),
 			'stale'
 		);
+		assert.equal(
+			evaluateQuoteApprovalState({
+				approval: {
+					...baseApproval,
+					responseAction: 'adjust',
+					respondedAt: '2026-12-09T11:45:00.000Z'
+				},
+				currentOrderStatus: 'Quote Ready',
+				currentSnapshotHash: 'different-hash',
+				now
+			}),
+			'adjustment_requested'
+		);
+		assert.equal(
+			evaluateQuoteApprovalState({
+				approval: {
+					...baseApproval,
+					responseAction: 'cancel',
+					respondedAt: '2026-12-09T11:50:00.000Z'
+				},
+				currentOrderStatus: 'Quote Ready',
+				currentSnapshotHash: 'hash-1',
+				now
+			}),
+			'cancellation_requested'
+		);
 	});
 
-	it('renders secure approval CTA button in customer quote emails and escapes approval confirmation emails', () => {
+	it('renders Approve, Request Adjustment, and Cancel CTAs in quote emails and escapes response emails', () => {
 		const quoteWithCta = buildCustomerQuoteEmail({
 			orderId: 31,
 			orderNumber: 'SO-00031',
@@ -1322,10 +1401,25 @@ describe('Customer quote approval links & security helpers', () => {
 			approvalUrl: 'https://sales.example.com/quotes/abc_123',
 			approvalExpiresAt: '2026-12-23T01:00:00.000Z'
 		});
-		assert.match(quoteWithCta.html, /href="https:\/\/sales\.example\.com\/quotes\/abc_123"/);
-		assert.match(quoteWithCta.html, /Review &amp; Approve Quote/);
+		assert.match(
+			quoteWithCta.html,
+			/href="https:\/\/sales\.example\.com\/quotes\/abc_123\?action=approve"/
+		);
+		assert.match(
+			quoteWithCta.html,
+			/href="https:\/\/sales\.example\.com\/quotes\/abc_123\?action=adjust"/
+		);
+		assert.match(
+			quoteWithCta.html,
+			/href="https:\/\/sales\.example\.com\/quotes\/abc_123\?action=cancel"/
+		);
+		assert.match(quoteWithCta.html, /Approve Quote/);
+		assert.match(quoteWithCta.html, /Request Adjustment/);
+		assert.match(quoteWithCta.html, /Cancel Quote/);
 		assert.match(quoteWithCta.html, /valid until/i);
-		assert.match(quoteWithCta.text, /https:\/\/sales\.example\.com\/quotes\/abc_123/);
+		assert.match(quoteWithCta.text, /Approve Quote: https:\/\/sales\.example\.com\/quotes\/abc_123\?action=approve/);
+		assert.match(quoteWithCta.text, /Request Adjustment: https:\/\/sales\.example\.com\/quotes\/abc_123\?action=adjust/);
+		assert.match(quoteWithCta.text, /Cancel Quote: https:\/\/sales\.example\.com\/quotes\/abc_123\?action=cancel/);
 
 		const quoteWithUnsafeCta = buildCustomerQuoteEmail({
 			orderId: 32,
@@ -1348,7 +1442,9 @@ describe('Customer quote approval links & security helpers', () => {
 			approvalUrl: 'javascript:alert(1)'
 		});
 		assert.doesNotMatch(quoteWithUnsafeCta.html, /javascript:/i);
-		assert.doesNotMatch(quoteWithUnsafeCta.html, /Review &amp; Approve Quote/);
+		assert.doesNotMatch(quoteWithUnsafeCta.html, /Approve Quote/);
+		assert.doesNotMatch(quoteWithUnsafeCta.html, /Request Adjustment/);
+		assert.doesNotMatch(quoteWithUnsafeCta.html, /Cancel Quote/);
 
 		const repEmail = buildQuoteApprovedRepEmail({
 			orderId: 31,
@@ -1384,5 +1480,75 @@ describe('Customer quote approval links & security helpers', () => {
 		assert.equal(customerEmail.subject, 'Quote Approved: SO-00031 — Rapid Clean Illawarra');
 		assert.match(customerEmail.html, /Hi Jane &lt;Approver&gt;,/);
 		assert.match(customerEmail.html, /luke@rapidcleanillawarra\.com\.au/);
+
+		const adjRepEmail = buildQuoteAdjustmentRepEmail({
+			orderId: 31,
+			orderNumber: 'SO-00031',
+			orderType: 'Quote',
+			customerDisplayName: 'Acme & <Co>',
+			responderName: 'Jane <Requester>',
+			adjustmentDetails: 'Change qty to <5>\nExclude freight',
+			respondedAt: '2026-12-09T02:30:00.000Z',
+			grandTotal: 110,
+			taxInclusive: false,
+			orderUrl: 'https://sales.example.com/admin/orders/31'
+		});
+		assert.equal(adjRepEmail.subject, 'Adjustment Requested: SO-00031 — Acme & <Co>');
+		assert.match(adjRepEmail.html, /Jane &lt;Requester&gt;/);
+		assert.match(adjRepEmail.html, /Change qty to &lt;5&gt;<br \/>Exclude freight/);
+		assert.match(adjRepEmail.html, /Review &amp; Update Quote/);
+
+		const adjCustomerEmail = buildQuoteAdjustmentCustomerEmail({
+			orderNumber: 'SO-00031',
+			customerDisplayName: 'Acme & <Co>',
+			responderName: 'Jane <Requester>',
+			adjustmentDetails: 'Change qty to 5',
+			respondedAt: '2026-12-09T02:30:00.000Z',
+			grandTotal: 110,
+			taxInclusive: false,
+			senderName: 'Luke Richardson',
+			senderEmail: 'luke@rapidcleanillawarra.com.au'
+		});
+		assert.equal(
+			adjCustomerEmail.subject,
+			'Adjustment Request Received: SO-00031 — Rapid Clean Illawarra'
+		);
+		assert.match(adjCustomerEmail.html, /Hi Jane &lt;Requester&gt;,/);
+		assert.match(adjCustomerEmail.html, /Change qty to 5/);
+
+		const cancelRepEmail = buildQuoteCancellationRepEmail({
+			orderId: 31,
+			orderNumber: 'SO-00031',
+			orderType: 'Quote',
+			customerDisplayName: 'Acme & <Co>',
+			responderName: 'Jane <Canceller>',
+			cancellationReason: 'Project <on hold>\nBudget frozen',
+			respondedAt: '2026-12-09T03:00:00.000Z',
+			grandTotal: 110,
+			taxInclusive: false,
+			orderUrl: 'https://sales.example.com/admin/orders/31'
+		});
+		assert.equal(cancelRepEmail.subject, 'Quote Cancellation Requested: SO-00031 — Acme & <Co>');
+		assert.match(cancelRepEmail.html, /Jane &lt;Canceller&gt;/);
+		assert.match(cancelRepEmail.html, /Project &lt;on hold&gt;<br \/>Budget frozen/);
+		assert.match(cancelRepEmail.html, /not<\/strong> automatically changed to Cancelled/i);
+
+		const cancelCustomerEmail = buildQuoteCancellationCustomerEmail({
+			orderNumber: 'SO-00031',
+			customerDisplayName: 'Acme & <Co>',
+			responderName: 'Jane <Canceller>',
+			cancellationReason: 'Project on hold',
+			respondedAt: '2026-12-09T03:00:00.000Z',
+			grandTotal: 110,
+			taxInclusive: false,
+			senderName: 'Luke Richardson',
+			senderEmail: 'luke@rapidcleanillawarra.com.au'
+		});
+		assert.equal(
+			cancelCustomerEmail.subject,
+			'Quote Cancellation Request Received: SO-00031 — Rapid Clean Illawarra'
+		);
+		assert.match(cancelCustomerEmail.html, /Hi Jane &lt;Canceller&gt;,/);
+		assert.match(cancelCustomerEmail.html, /Project on hold/);
 	});
 });

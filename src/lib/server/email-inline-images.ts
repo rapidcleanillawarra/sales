@@ -1,0 +1,131 @@
+import { sanitizeEmailImageUrl } from '#lib/orders/customer-quote-email.ts';
+import type { EmailAttachment } from './microsoft-graph-email.ts';
+
+const FETCH_TIMEOUT_MS = 4000;
+const MAX_SINGLE_INLINE_IMAGE_BYTES = 500_000;
+const MAX_TOTAL_INLINE_IMAGES_BYTES = 2_400_000;
+
+const CONTENT_TYPE_EXTENSIONS: Record<string, string> = {
+	'image/png': 'png',
+	'image/jpeg': 'jpg',
+	'image/jpg': 'jpg',
+	'image/webp': 'webp',
+	'image/gif': 'gif',
+	'image/bmp': 'bmp',
+	'image/avif': 'avif'
+};
+
+interface FetchedInlineImage {
+	url: string;
+	contentType: string;
+	extension: string;
+	buffer: Buffer;
+}
+
+function normalizeImageContentType(raw: string | null): string | null {
+	if (!raw) return null;
+	const base = raw.split(';', 1)[0]?.trim().toLowerCase() ?? '';
+	if (!base.startsWith('image/') || base.includes('svg')) {
+		return null;
+	}
+	return base;
+}
+
+async function fetchInlineImageCandidate(url: string): Promise<FetchedInlineImage | null> {
+	const controller = new AbortController();
+	const timeoutId = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+
+	try {
+		const response = await fetch(url, {
+			method: 'GET',
+			redirect: 'follow',
+			signal: controller.signal
+		});
+		if (!response.ok) {
+			return null;
+		}
+
+		const contentType = normalizeImageContentType(response.headers.get('content-type'));
+		if (!contentType) {
+			return null;
+		}
+
+		const contentLengthHeader = response.headers.get('content-length');
+		if (contentLengthHeader) {
+			const declaredSize = Number(contentLengthHeader);
+			if (Number.isFinite(declaredSize) && declaredSize > MAX_SINGLE_INLINE_IMAGE_BYTES) {
+				return null;
+			}
+		}
+
+		const arrayBuffer = await response.arrayBuffer();
+		if (arrayBuffer.byteLength === 0 || arrayBuffer.byteLength > MAX_SINGLE_INLINE_IMAGE_BYTES) {
+			return null;
+		}
+
+		return {
+			url,
+			contentType,
+			extension: CONTENT_TYPE_EXTENSIONS[contentType] ?? 'img',
+			buffer: Buffer.from(arrayBuffer)
+		};
+	} catch {
+		return null;
+	} finally {
+		clearTimeout(timeoutId);
+	}
+}
+
+/**
+ * Fetches unique HTTP(S) product thumbnail URLs and embeds them as inline CID attachments
+ * under Microsoft Graph's 3 MB limit, leaving oversized or unreachable URLs on HTTPS fallback.
+ */
+export async function buildInlineQuoteEmailImages(
+	imageUrls: Array<string | null | undefined>
+): Promise<{
+	attachments: EmailAttachment[];
+	cidByUrl: Record<string, string>;
+}> {
+	const uniqueSafeUrls: string[] = [];
+	const seen = new Set<string>();
+
+	for (const rawUrl of imageUrls) {
+		const safeUrl = sanitizeEmailImageUrl(rawUrl);
+		if (!safeUrl || seen.has(safeUrl)) continue;
+		seen.add(safeUrl);
+		uniqueSafeUrls.push(safeUrl);
+	}
+
+	if (uniqueSafeUrls.length === 0) {
+		return { attachments: [], cidByUrl: {} };
+	}
+
+	const fetchedResults = await Promise.all(
+		uniqueSafeUrls.map((url) => fetchInlineImageCandidate(url))
+	);
+
+	const attachments: EmailAttachment[] = [];
+	const cidByUrl: Record<string, string> = {};
+	let totalBytes = 0;
+
+	for (const item of fetchedResults) {
+		if (!item) continue;
+		if (totalBytes + item.buffer.byteLength > MAX_TOTAL_INLINE_IMAGES_BYTES) {
+			continue;
+		}
+
+		totalBytes += item.buffer.byteLength;
+		const index = attachments.length + 1;
+		const contentId = `quote-item-${index}@rapidclean.local`;
+		cidByUrl[item.url] = contentId;
+		attachments.push({
+			name: `quote-item-${index}.${item.extension}`,
+			contentType: item.contentType,
+			content: item.buffer.toString('base64'),
+			isInline: true,
+			contentId
+		});
+	}
+
+	return { attachments, cidByUrl };
+}

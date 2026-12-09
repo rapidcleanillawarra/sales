@@ -34,12 +34,26 @@ import {
 	loadOrderQuoteSendLogs,
 	lookupCatalogImagesBySkus
 } from '#lib/server/customer-quote.ts';
+import {
+	computeOrderEditDiff,
+	type OrderEditDiffResult
+} from '#lib/orders/order-history.ts';
 import { computeQuoteSnapshotHash } from '#lib/orders/quote-approval.ts';
 import { getStoredEmailSettings } from '#lib/server/email.ts';
 import {
 	executeOrderMaropostPush,
 	syncUpdatedQuoteToMaropost
 } from '#lib/server/maropost-orders.ts';
+import {
+	buildSnapshotFromDbOrder,
+	buildSnapshotFromValidatedOrder,
+	loadOrderHistory,
+	recordOrderHistoryEvent,
+	recordOrderHistoryEvents,
+	resolveHistoryActor,
+	type HistoryActor,
+	type RecordOrderHistoryInput
+} from '#lib/server/order-history.ts';
 import {
 	loadOrderCreatorSummary,
 	notifyOrderCreatorQuoteReady,
@@ -119,7 +133,8 @@ export const load: PageServerLoad = async ({ locals, params, url }) => {
 		storedEmailSettings,
 		currentUserSummary,
 		quoteSendLogs,
-		quoteApprovals
+		quoteApprovals,
+		orderHistory
 	] = await Promise.all([
 		order.customer_id
 			? loadCustomerWithAddresses(supabase, order.customer_id)
@@ -147,7 +162,8 @@ export const load: PageServerLoad = async ({ locals, params, url }) => {
 		getStoredEmailSettings(supabase),
 		loadOrderCreatorSummary(supabase, user.id),
 		loadOrderQuoteSendLogs(supabase, order.id),
-		loadOrderQuoteApprovals(supabase, order.id)
+		loadOrderQuoteApprovals(supabase, order.id),
+		loadOrderHistory(supabase, order.id)
 	]);
 
 	const parentOrder = parentOrderRes.data
@@ -467,6 +483,7 @@ export const load: PageServerLoad = async ({ locals, params, url }) => {
 		quotePreviewData,
 		quoteSendLogs,
 		quoteApprovals,
+		orderHistory,
 		quoteSnapshotHashes: {
 			withoutBackorders: withoutBackordersHash,
 			withBackorders: withBackordersHash
@@ -488,16 +505,16 @@ export const actions: Actions = {
 			return fail(404, { error: 'Order not found.' });
 		}
 
-		const [formData, activeShippingOptions, existingOrderRes] = await Promise.all([
+		const [formData, activeShippingOptions, existingOrderRes, existingLinesRes] = await Promise.all([
 			request.formData(),
 			loadActiveShippingOptions(supabase),
+			supabase.from('orders').select('*').eq('id', orderId).maybeSingle(),
 			supabase
-				.from('orders')
-				.select(
-					'order_number, created_by, status, maropost_order_id, shipping_option, shipping_cost, tax_free_shipping'
-				)
-				.eq('id', orderId)
-				.maybeSingle()
+				.from('order_lines')
+				.select('*')
+				.eq('order_id', orderId)
+				.order('sort_order', { ascending: true })
+				.order('id', { ascending: true })
 		]);
 
 		if (existingOrderRes.error) {
@@ -731,6 +748,190 @@ export const actions: Actions = {
 				: baseRetry;
 		};
 
+		const savedTotals = calculateOrderTotals(validated.data.lines, {
+			taxInclusive: validated.data.tax_inclusive,
+			taxRate: validated.data.tax_rate,
+			shippingCost: resolvedShipping.shippingCost,
+			shippingDiscountAmount: 0,
+			taxFreeShipping: resolvedShipping.taxFreeShipping,
+			surchargePercent: validated.data.surcharge_percent,
+			amountPaid: Number(existingOrder.amount_paid ?? 0)
+		});
+		const editDiff = computeOrderEditDiff(
+			buildSnapshotFromDbOrder(existingOrder, existingLinesRes.data ?? []),
+			buildSnapshotFromValidatedOrder(validated.data, resolvedShipping, savedTotals.grandTotal)
+		);
+		const actor = await resolveHistoryActor(supabase, user, role);
+
+		const appendStatusOrReviewEvents = (
+			events: RecordOrderHistoryInput[],
+			finalStatus: string,
+			extra?: { maropostOrderId?: string | null; grandTotal?: number }
+		) => {
+			if (submissionPlan.mode === 'quote_ready') {
+				events.push({
+					orderId,
+					eventType: 'review_approved',
+					category: 'status',
+					severity: 'success',
+					title: 'Superadmin approved review',
+					description: `Status moved from ${existingOrder.status} to ${finalStatus}`,
+					actor,
+					metadata: {
+						previousStatus: existingOrder.status,
+						nextStatus: finalStatus,
+						...(extra?.maropostOrderId ? { maropostOrderId: extra.maropostOrderId } : {}),
+						...(extra?.grandTotal !== undefined ? { grandTotal: extra.grandTotal } : {})
+					}
+				});
+			} else if (submissionPlan.mode === 'cancel') {
+				events.push({
+					orderId,
+					eventType: 'review_cancelled',
+					category: 'status',
+					severity: 'warning',
+					title: 'Order cancelled during review',
+					description: `Status changed from ${existingOrder.status} to Cancelled`,
+					actor,
+					metadata: {
+						previousStatus: existingOrder.status,
+						nextStatus: 'Cancelled'
+					}
+				});
+			} else if (existingOrder.status !== finalStatus) {
+				events.push({
+					orderId,
+					eventType: 'status_changed',
+					category: 'status',
+					severity: finalStatus === 'Cancelled' ? 'warning' : 'info',
+					title: `Status changed to ${finalStatus}`,
+					description: `${existingOrder.status} → ${finalStatus}`,
+					actor,
+					metadata: {
+						previousStatus: existingOrder.status,
+						nextStatus: finalStatus
+					}
+				});
+			}
+		};
+
+		const appendEditEvent = (events: RecordOrderHistoryInput[], diff: OrderEditDiffResult) => {
+			if (!diff.hasChanges) return;
+			events.push({
+				orderId,
+				eventType: 'order_updated',
+				category: 'edit',
+				severity: 'info',
+				title: 'Order details updated',
+				description: diff.summary,
+				actor,
+				metadata: {
+					fieldChanges: diff.fieldChanges,
+					lineChanges: diff.lineChanges,
+					totalBefore: diff.totalBefore,
+					totalAfter: diff.totalAfter
+				}
+			});
+		};
+
+		const appendNotificationEvents = (
+			events: RecordOrderHistoryInput[],
+			opts: {
+				forReview?: Awaited<ReturnType<typeof notifyOrderForReview>>;
+				quoteReady?: Awaited<ReturnType<typeof notifyOrderCreatorQuoteReady>>;
+			}
+		) => {
+			if (opts.quoteReady) {
+				if (opts.quoteReady.sent) {
+					events.push({
+						orderId,
+						eventType: 'email_quote_ready_sent',
+						category: 'email',
+						severity: 'info',
+						title: 'Quote Ready email sent',
+						description: opts.quoteReady.recipientEmail
+							? `Notified ${opts.quoteReady.recipientEmail}`
+							: 'Notified order creator',
+						actor,
+						metadata: {
+							recipientEmail: opts.quoteReady.recipientEmail
+						}
+					});
+				} else {
+					events.push({
+						orderId,
+						eventType: 'email_quote_ready_failed',
+						category: 'email',
+						severity: 'warning',
+						title: 'Quote Ready email not sent',
+						description: opts.quoteReady.warning ?? 'Quote Ready notification was not sent.',
+						actor,
+						metadata: {
+							recipientEmail: opts.quoteReady.recipientEmail,
+							warning: opts.quoteReady.warning
+						}
+					});
+				}
+			}
+
+			if (opts.forReview) {
+				if (opts.forReview.sent) {
+					events.push({
+						orderId,
+						eventType: 'email_for_review_sent',
+						category: 'email',
+						severity: 'info',
+						title: 'For Review email sent',
+						description: `Notified ${opts.forReview.recipients.join(', ')}`,
+						actor,
+						metadata: {
+							recipients: opts.forReview.recipients,
+							fromEmail: opts.forReview.fromEmail ?? null
+						}
+					});
+				} else {
+					events.push({
+						orderId,
+						eventType: 'email_for_review_failed',
+						category: 'email',
+						severity: 'warning',
+						title: 'For Review email not sent',
+						description: opts.forReview.warning ?? 'For Review notification was not sent.',
+						actor,
+						metadata: {
+							recipients: opts.forReview.recipients,
+							warning: opts.forReview.warning
+						}
+					});
+				}
+			}
+		};
+
+		const appendChildBackorderHistory = (
+			events: RecordOrderHistoryInput[],
+			childBackorder: { id: number; orderNumber: string } | null,
+			maropostOrderId: string | null,
+			actorOverride: HistoryActor
+		) => {
+			if (!childBackorder) return;
+			events.push({
+				orderId: childBackorder.id,
+				eventType: 'backorder_created',
+				category: 'status',
+				severity: 'warning',
+				title: 'Backorder created',
+				description: `Split from parent order ${existingOrder.order_number}${maropostOrderId ? ` (Maropost ${maropostOrderId})` : ''}`,
+				actor: actorOverride,
+				metadata: {
+					orderNumber: childBackorder.orderNumber,
+					status: 'Backorder',
+					parentOrderId: orderId,
+					parentOrderNumber: existingOrder.order_number,
+					maropostOrderId
+				}
+			});
+		};
+
 		if (shouldCreateInMaropost) {
 			const writeClient = getSupabaseAdminClient() ?? supabase;
 			const maropostPush = await executeOrderMaropostPush({
@@ -746,6 +947,20 @@ export const actions: Actions = {
 			});
 
 			if (!maropostPush.ok) {
+				const failEvents: RecordOrderHistoryInput[] = [];
+				appendEditEvent(failEvents, editDiff);
+				failEvents.push({
+					orderId,
+					eventType: 'maropost_sync_failed',
+					category: 'maropost',
+					severity: 'error',
+					title: 'Maropost order creation failed',
+					description: maropostPush.error,
+					actor,
+					metadata: { error: maropostPush.error }
+				});
+				await recordOrderHistoryEvents(supabase, failEvents);
+
 				return fail(maropostPush.status, {
 					error: maropostPush.error,
 					maropostError: maropostPush.error,
@@ -769,15 +984,6 @@ export const actions: Actions = {
 
 			if (maropostPush.action === 'held_backorder') {
 				if (submissionPlan.shouldNotifyQuoteReady) {
-					const totals = calculateOrderTotals(validated.data.lines, {
-						taxInclusive: validated.data.tax_inclusive,
-						taxRate: validated.data.tax_rate,
-						shippingCost: resolvedShipping.shippingCost,
-						shippingDiscountAmount: 0,
-						taxFreeShipping: resolvedShipping.taxFreeShipping,
-						surchargePercent: validated.data.surcharge_percent,
-						amountPaid: 0
-					});
 					const customerDisplayName = buildOrderCustomerDisplayName(validated.data);
 					quoteReadyNotification = await notifyOrderCreatorQuoteReady({
 						supabase,
@@ -790,11 +996,33 @@ export const actions: Actions = {
 						reviewerUserId: user.id,
 						reviewerEmail: user.email ?? null,
 						lineCount: validated.data.lines.length,
-						grandTotal: totals.grandTotal,
+						grandTotal: savedTotals.grandTotal,
 						taxInclusive: validated.data.tax_inclusive,
 						origin: url.origin
 					});
 				}
+
+				const events: RecordOrderHistoryInput[] = [];
+				appendStatusOrReviewEvents(events, maropostPush.finalStatus, {
+					grandTotal: savedTotals.grandTotal
+				});
+				appendEditEvent(events, editDiff);
+				events.push({
+					orderId,
+					eventType: 'maropost_held_backorder',
+					category: 'maropost',
+					severity: 'warning',
+					title: 'Held locally as Backorder',
+					description: 'Moved to Backorder locally (0 available stock in Maropost).',
+					actor,
+					metadata: {
+						previousStatus: existingOrder.status,
+						nextStatus: maropostPush.finalStatus,
+						warnings: maropostPush.warnings
+					}
+				});
+				appendNotificationEvents(events, { quoteReady: quoteReadyNotification });
+				await recordOrderHistoryEvents(supabase, events);
 
 				return {
 					success: true,
@@ -823,6 +1051,43 @@ export const actions: Actions = {
 				});
 			}
 
+			const events: RecordOrderHistoryInput[] = [];
+			appendStatusOrReviewEvents(events, maropostPush.finalStatus, {
+				maropostOrderId: maropostPush.maropostOrderId,
+				grandTotal: maropostPush.fulfillGrandTotal
+			});
+			appendEditEvent(events, editDiff);
+			events.push({
+				orderId,
+				eventType:
+					maropostPush.action === 'split_and_created'
+						? 'maropost_order_split'
+						: 'maropost_order_created',
+				category: 'maropost',
+				severity: 'success',
+				title:
+					maropostPush.action === 'split_and_created'
+						? 'Split & created Quote in Maropost'
+						: 'Created Quote in Maropost',
+				description: maropostPush.childBackorder
+					? `Maropost ID ${maropostPush.maropostOrderId} · Backorder ${maropostPush.childBackorder.orderNumber} created`
+					: `Maropost Order ID: ${maropostPush.maropostOrderId}`,
+				actor,
+				metadata: {
+					maropostOrderId: maropostPush.maropostOrderId,
+					childBackorder: maropostPush.childBackorder,
+					warnings: maropostPush.warnings
+				}
+			});
+			appendChildBackorderHistory(
+				events,
+				maropostPush.childBackorder,
+				maropostPush.maropostOrderId,
+				actor
+			);
+			appendNotificationEvents(events, { quoteReady: quoteReadyNotification });
+			await recordOrderHistoryEvents(supabase, events);
+
 			return {
 				success: true,
 				reviewAction: submissionPlan.mode === 'quote_ready' ? ('quote_ready' as const) : undefined,
@@ -845,6 +1110,20 @@ export const actions: Actions = {
 			});
 
 			if (!maropostSync.ok) {
+				const failEvents: RecordOrderHistoryInput[] = [];
+				appendEditEvent(failEvents, editDiff);
+				failEvents.push({
+					orderId,
+					eventType: 'maropost_sync_failed',
+					category: 'maropost',
+					severity: 'error',
+					title: 'Maropost quote sync failed',
+					description: maropostSync.error,
+					actor,
+					metadata: { error: maropostSync.error }
+				});
+				await recordOrderHistoryEvents(supabase, failEvents);
+
 				return fail(maropostSync.status, {
 					error: maropostSync.error,
 					maropostError: maropostSync.error,
@@ -894,19 +1173,10 @@ export const actions: Actions = {
 			}
 
 			if (submissionPlan.shouldNotifyQuoteReady) {
-				const fallbackTotals = calculateOrderTotals(validated.data.lines, {
-					taxInclusive: validated.data.tax_inclusive,
-					taxRate: validated.data.tax_rate,
-					shippingCost: resolvedShipping.shippingCost,
-					shippingDiscountAmount: 0,
-					taxFreeShipping: resolvedShipping.taxFreeShipping,
-					surchargePercent: validated.data.surcharge_percent,
-					amountPaid: 0
-				});
 				const grandTotal =
 					maropostSync.fulfillGrandTotal > 0
 						? maropostSync.fulfillGrandTotal
-						: fallbackTotals.grandTotal;
+						: savedTotals.grandTotal;
 				const lineCount =
 					maropostSync.fulfillLineCount > 0
 						? maropostSync.fulfillLineCount
@@ -930,6 +1200,79 @@ export const actions: Actions = {
 				});
 			}
 
+			const events: RecordOrderHistoryInput[] = [];
+			appendStatusOrReviewEvents(events, maropostSync.finalStatus, {
+				maropostOrderId: maropostSync.maropostOrderId,
+				grandTotal:
+					maropostSync.fulfillGrandTotal > 0
+						? maropostSync.fulfillGrandTotal
+						: savedTotals.grandTotal
+			});
+			appendEditEvent(events, editDiff);
+
+			if (maropostSync.action === 'updated_in_place') {
+				events.push({
+					orderId,
+					eventType: 'maropost_quote_updated',
+					category: 'maropost',
+					severity: 'success',
+					title: 'Updated Quote in Maropost',
+					description: `Maropost Order ID: ${maropostSync.maropostOrderId}`,
+					actor,
+					metadata: {
+						maropostOrderId: maropostSync.maropostOrderId,
+						warnings: maropostSync.warnings
+					}
+				});
+			} else if (maropostSync.action === 'cancelled_to_backorder') {
+				events.push({
+					orderId,
+					eventType: 'maropost_cancelled_to_backorder',
+					category: 'maropost',
+					severity: 'warning',
+					title: 'Cancelled Maropost Quote & moved to Backorder',
+					description: `Cancelled ${maropostSync.previousMaropostOrderId} (0 stock available)`,
+					actor,
+					metadata: {
+						previousMaropostOrderId: maropostSync.previousMaropostOrderId,
+						warnings: maropostSync.warnings
+					}
+				});
+			} else {
+				events.push({
+					orderId,
+					eventType: 'maropost_quote_replaced',
+					category: 'maropost',
+					severity: 'success',
+					title:
+						maropostSync.action === 'replaced_and_split'
+							? 'Replaced & split Quote in Maropost'
+							: 'Replaced Quote in Maropost',
+					description: maropostSync.childBackorder
+						? `New ID ${maropostSync.maropostOrderId} (cancelled ${maropostSync.previousMaropostOrderId}) · Backorder ${maropostSync.childBackorder.orderNumber}`
+						: `New ID ${maropostSync.maropostOrderId} (cancelled ${maropostSync.previousMaropostOrderId})`,
+					actor,
+					metadata: {
+						maropostOrderId: maropostSync.maropostOrderId,
+						previousMaropostOrderId: maropostSync.previousMaropostOrderId,
+						childBackorder: maropostSync.childBackorder,
+						warnings: maropostSync.warnings
+					}
+				});
+				appendChildBackorderHistory(
+					events,
+					maropostSync.childBackorder,
+					maropostSync.maropostOrderId,
+					actor
+				);
+			}
+
+			appendNotificationEvents(events, {
+				forReview: forReviewNotification,
+				quoteReady: quoteReadyNotification
+			});
+			await recordOrderHistoryEvents(supabase, events);
+
 			return {
 				success: true,
 				reviewAction: submissionPlan.mode === 'quote_ready' ? ('quote_ready' as const) : undefined,
@@ -946,15 +1289,6 @@ export const actions: Actions = {
 		}
 
 		if (submissionPlan.shouldNotifyQuoteReady) {
-			const totals = calculateOrderTotals(validated.data.lines, {
-				taxInclusive: validated.data.tax_inclusive,
-				taxRate: validated.data.tax_rate,
-				shippingCost: resolvedShipping.shippingCost,
-				shippingDiscountAmount: 0,
-				taxFreeShipping: resolvedShipping.taxFreeShipping,
-				surchargePercent: validated.data.surcharge_percent,
-				amountPaid: 0
-			});
 			const customerDisplayName = buildOrderCustomerDisplayName(validated.data);
 			const quoteReadyNotification = await notifyOrderCreatorQuoteReady({
 				supabase,
@@ -967,10 +1301,18 @@ export const actions: Actions = {
 				reviewerUserId: user.id,
 				reviewerEmail: user.email ?? null,
 				lineCount: validated.data.lines.length,
-				grandTotal: totals.grandTotal,
+				grandTotal: savedTotals.grandTotal,
 				taxInclusive: validated.data.tax_inclusive,
 				origin: url.origin
 			});
+
+			const events: RecordOrderHistoryInput[] = [];
+			appendStatusOrReviewEvents(events, validated.data.status, {
+				grandTotal: savedTotals.grandTotal
+			});
+			appendEditEvent(events, editDiff);
+			appendNotificationEvents(events, { quoteReady: quoteReadyNotification });
+			await recordOrderHistoryEvents(supabase, events);
 
 			return {
 				success: true,
@@ -980,6 +1322,23 @@ export const actions: Actions = {
 		}
 
 		if (submissionPlan.mode === 'save_draft') {
+			if (editDiff.hasChanges) {
+				await recordOrderHistoryEvent(supabase, {
+					orderId,
+					eventType: 'review_draft_saved',
+					category: 'edit',
+					severity: 'info',
+					title: 'Review draft saved',
+					description: editDiff.summary,
+					actor,
+					metadata: {
+						fieldChanges: editDiff.fieldChanges,
+						lineChanges: editDiff.lineChanges,
+						totalBefore: editDiff.totalBefore,
+						totalAfter: editDiff.totalAfter
+					}
+				});
+			}
 			return {
 				success: true,
 				reviewAction: 'save_draft' as const
@@ -987,6 +1346,11 @@ export const actions: Actions = {
 		}
 
 		if (submissionPlan.mode === 'cancel') {
+			const events: RecordOrderHistoryInput[] = [];
+			appendStatusOrReviewEvents(events, 'Cancelled');
+			appendEditEvent(events, editDiff);
+			await recordOrderHistoryEvents(supabase, events);
+
 			return {
 				success: true,
 				reviewAction: 'cancel' as const
@@ -1000,15 +1364,6 @@ export const actions: Actions = {
 				nextStatus: validated.data.status
 			})
 		) {
-			const totals = calculateOrderTotals(validated.data.lines, {
-				taxInclusive: validated.data.tax_inclusive,
-				taxRate: validated.data.tax_rate,
-				shippingCost: resolvedShipping.shippingCost,
-				shippingDiscountAmount: 0,
-				taxFreeShipping: resolvedShipping.taxFreeShipping,
-				surchargePercent: validated.data.surcharge_percent,
-				amountPaid: 0
-			});
 			const forReviewNotification = await notifyOrderForReview({
 				supabase,
 				orderId,
@@ -1026,12 +1381,18 @@ export const actions: Actions = {
 				shippingOption: resolvedShipping.shippingOption,
 				shippingCost: resolvedShipping.shippingCost,
 				lines: validated.data.lines,
-				grandTotal: totals.grandTotal,
+				grandTotal: savedTotals.grandTotal,
 				taxInclusive: validated.data.tax_inclusive,
 				customerInstructions: validated.data.customer_instructions,
 				internalNotes: validated.data.internal_notes,
 				origin: url.origin
 			});
+
+			const events: RecordOrderHistoryInput[] = [];
+			appendStatusOrReviewEvents(events, validated.data.status);
+			appendEditEvent(events, editDiff);
+			appendNotificationEvents(events, { forReview: forReviewNotification });
+			await recordOrderHistoryEvents(supabase, events);
 
 			return {
 				success: true,
@@ -1039,13 +1400,18 @@ export const actions: Actions = {
 			};
 		}
 
+		const events: RecordOrderHistoryInput[] = [];
+		appendStatusOrReviewEvents(events, validated.data.status);
+		appendEditEvent(events, editDiff);
+		await recordOrderHistoryEvents(supabase, events);
+
 		return {
 			success: true
 		};
 	},
 
 	startReview: async ({ locals, params, url }) => {
-		await requireRole(locals, url, ['superadmin']);
+		const { user, role } = await requireRole(locals, url, ['superadmin']);
 		const supabase = locals.supabase!;
 
 		const orderId = parseOrderId(params.id);
@@ -1090,6 +1456,21 @@ export const actions: Actions = {
 				error: 'Order status changed before review could start. Please refresh.'
 			});
 		}
+
+		const actor = await resolveHistoryActor(supabase, user, role);
+		await recordOrderHistoryEvent(supabase, {
+			orderId,
+			eventType: 'review_started',
+			category: 'status',
+			severity: 'info',
+			title: 'Superadmin started review',
+			description: 'Status changed from For Review to Under Review',
+			actor,
+			metadata: {
+				previousStatus: 'For Review',
+				nextStatus: 'Under Review'
+			}
+		});
 
 		return { reviewStarted: true };
 	},

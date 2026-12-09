@@ -512,6 +512,69 @@ export type Database = {
           },
         ]
       }
+      order_history_logs: {
+        Row: {
+          actor_email: string | null
+          actor_name: string | null
+          actor_role: string | null
+          actor_type: string
+          actor_user_id: string | null
+          category: string
+          created_at: string
+          description: string | null
+          event_type: string
+          id: number
+          metadata: NonNullable<Json>
+          occurred_at: string
+          order_id: number
+          severity: string
+          title: string
+        }
+        ComputedFields: never
+        Insert: {
+          actor_email?: string | null
+          actor_name?: string | null
+          actor_role?: string | null
+          actor_type?: string
+          actor_user_id?: string | null
+          category: string
+          created_at?: string
+          description?: string | null
+          event_type: string
+          id?: never
+          metadata?: NonNullable<Json>
+          occurred_at?: string
+          order_id: number
+          severity?: string
+          title: string
+        }
+        Update: {
+          actor_email?: string | null
+          actor_name?: string | null
+          actor_role?: string | null
+          actor_type?: string
+          actor_user_id?: string | null
+          category?: string
+          created_at?: string
+          description?: string | null
+          event_type?: string
+          id?: never
+          metadata?: NonNullable<Json>
+          occurred_at?: string
+          order_id?: number
+          severity?: string
+          title?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "order_history_logs_order_id_fkey"
+            columns: ["order_id"]
+            isOneToOne: false
+            referencedRelation: "orders"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       order_lines: {
         Row: {
           bko: number

@@ -8,6 +8,7 @@ import {
 	uploadOrderLineImages
 } from '#lib/server/order-line-images.ts';
 import { getSupabaseAdminClient } from '#lib/server/supabase-admin.ts';
+import { recordOrderHistoryEvent, resolveHistoryActor } from '#lib/server/order-history.ts';
 import type { RequestHandler } from './$types';
 
 function readText(value: unknown): string {
@@ -48,7 +49,7 @@ function readOptionalPositiveInt(value: unknown): number | null {
 }
 
 export const POST: RequestHandler = async ({ request, locals, url, fetch }) => {
-	const { user } = await requireRole(locals, url, ['superadmin']);
+	const { user, role } = await requireRole(locals, url, ['superadmin']);
 	const readClient = locals.supabase!;
 	const writeClient = getSupabaseAdminClient() ?? readClient;
 
@@ -175,6 +176,26 @@ export const POST: RequestHandler = async ({ request, locals, url, fetch }) => {
 				},
 				{ status: result.status }
 			);
+		}
+
+		if (order_id) {
+			const actor = await resolveHistoryActor(readClient, user, role);
+			await recordOrderHistoryEvent(readClient, {
+				orderId: order_id,
+				eventType: 'maropost_product_created',
+				category: 'maropost',
+				severity: 'info',
+				title: 'Created product in Maropost',
+				description: `${sku} — ${name}`,
+				actor,
+				metadata: {
+					sku,
+					model: name,
+					brand,
+					supplierName: supplier_name || null,
+					maropostInventoryId: result.inventoryId ?? null
+				}
+			});
 		}
 
 		return json(result);

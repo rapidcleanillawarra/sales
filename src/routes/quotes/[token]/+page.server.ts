@@ -16,6 +16,10 @@ import {
 	type PublicQuoteApprovalLookupResult
 } from '#lib/server/customer-quote.ts';
 import { isEntraEmailConfigured, isValidEmailAddress, sendEmail } from '#lib/server/email.ts';
+import {
+	recordOrderHistoryEvents,
+	type RecordOrderHistoryInput
+} from '#lib/server/order-history.ts';
 import { loadOrderCreatorSummary } from '#lib/server/order-notifications.ts';
 import { getSupabaseAdminClient } from '#lib/server/supabase-admin.ts';
 import type { Actions, PageServerLoad } from './$types';
@@ -160,13 +164,33 @@ async function claimOpenQuoteApproval(
 	return { ok: true };
 }
 
+interface QuoteResponseEmailDispatchSummary {
+	configured: boolean;
+	repSent: boolean;
+	repRecipients: string[];
+	repError: string | null;
+	customerSent: boolean;
+	customerRecipients: string[];
+	customerError: string | null;
+}
+
 async function dispatchQuoteResponseEmails(params: {
 	adminClient: SupabaseClient<Database>;
 	lookup: Extract<PublicQuoteApprovalLookupResult, { found: true }>;
 	repEmail: { subject: string; html: string; text: string };
 	customerEmail: { subject: string; html: string; text: string };
-}): Promise<void> {
-	if (!isEntraEmailConfigured()) return;
+}): Promise<QuoteResponseEmailDispatchSummary> {
+	if (!isEntraEmailConfigured()) {
+		return {
+			configured: false,
+			repSent: false,
+			repRecipients: [],
+			repError: null,
+			customerSent: false,
+			customerRecipients: [],
+			customerError: null
+		};
+	}
 
 	const { adminClient, lookup, repEmail, customerEmail } = params;
 	const creatorSummary = lookup.orderCreatedBy
@@ -180,36 +204,105 @@ async function dispatchQuoteResponseEmails(params: {
 	]);
 	const customerRecipients = dedupeValidEmails(lookup.approval.sentToEmails);
 
+	let repSent = false;
+	let repError: string | null = null;
 	if (repRecipients.length > 0) {
-		await sendEmail(
-			{
-				to: repRecipients,
-				replyTo: customerRecipients[0] ?? null,
-				subject: repEmail.subject,
-				html: repEmail.html,
-				text: repEmail.text
-			},
-			{ supabase: adminClient }
-		).catch((err) => {
+		try {
+			await sendEmail(
+				{
+					to: repRecipients,
+					replyTo: customerRecipients[0] ?? null,
+					subject: repEmail.subject,
+					html: repEmail.html,
+					text: repEmail.text
+				},
+				{ supabase: adminClient }
+			);
+			repSent = true;
+		} catch (err) {
+			repError = err instanceof Error ? err.message : 'Failed to email sales rep.';
 			console.error('[quote-response] Failed to email sales rep:', err);
-		});
+		}
 	}
 
+	let customerSent = false;
+	let customerError: string | null = null;
 	if (customerRecipients.length > 0) {
-		await sendEmail(
-			{
-				from: lookup.approval.sentFromEmail,
-				replyTo: null,
-				to: customerRecipients,
-				subject: customerEmail.subject,
-				html: customerEmail.html,
-				text: customerEmail.text
-			},
-			{ supabase: adminClient }
-		).catch((err) => {
+		try {
+			await sendEmail(
+				{
+					from: lookup.approval.sentFromEmail,
+					replyTo: null,
+					to: customerRecipients,
+					subject: customerEmail.subject,
+					html: customerEmail.html,
+					text: customerEmail.text
+				},
+				{ supabase: adminClient }
+			);
+			customerSent = true;
+		} catch (err) {
+			customerError =
+				err instanceof Error ? err.message : 'Failed to email customer confirmation.';
 			console.error('[quote-response] Failed to email customer confirmation:', err);
-		});
+		}
 	}
+
+	return {
+		configured: true,
+		repSent,
+		repRecipients,
+		repError,
+		customerSent,
+		customerRecipients,
+		customerError
+	};
+}
+
+function buildQuoteResponseEmailHistoryEvent(params: {
+	orderId: number;
+	responseLabel: string;
+	dispatch: QuoteResponseEmailDispatchSummary;
+}): RecordOrderHistoryInput | null {
+	const { orderId, responseLabel, dispatch } = params;
+	if (!dispatch.configured) return null;
+
+	const allRecipients = [...dispatch.repRecipients, ...dispatch.customerRecipients];
+	if (allRecipients.length === 0) return null;
+
+	const errors = [
+		dispatch.repError ? `Sales rep email: ${dispatch.repError}` : null,
+		dispatch.customerError ? `Customer confirmation: ${dispatch.customerError}` : null
+	].filter((item): item is string => Boolean(item));
+
+	if (errors.length > 0) {
+		return {
+			orderId,
+			eventType: 'email_quote_response_failed',
+			category: 'email',
+			severity: 'warning',
+			title: `${responseLabel} notification email failed`,
+			description: errors.join('; '),
+			actor: { type: 'system', name: 'Email System', role: 'system' },
+			metadata: {
+				recipients: allRecipients,
+				warning: errors.join('; ')
+			}
+		};
+	}
+
+	return {
+		orderId,
+		eventType: 'email_quote_response_sent',
+		category: 'email',
+		severity: 'info',
+		title: `${responseLabel} notification emails sent`,
+		description: `Notified ${allRecipients.join(', ')}`,
+		actor: { type: 'system', name: 'Email System', role: 'system' },
+		metadata: {
+			recipients: allRecipients
+		}
+	};
 }
 
 export const actions: Actions = {
@@ -294,7 +387,7 @@ export const actions: Actions = {
 		const effectivePo =
 			purchaseOrderNumber || resolved.lookup.preview.purchaseOrderNumber || null;
 
-		await dispatchQuoteResponseEmails({
+		const emailDispatch = await dispatchQuoteResponseEmails({
 			adminClient,
 			lookup: resolved.lookup,
 			repEmail: buildQuoteApprovedRepEmail({
@@ -323,6 +416,39 @@ export const actions: Actions = {
 				senderEmail: resolved.lookup.approval.sentFromEmail
 			})
 		});
+
+		const approveHistoryEvents: RecordOrderHistoryInput[] = [
+			{
+				orderId: resolved.lookup.approval.orderId,
+				eventType: 'quote_approved',
+				category: 'quote',
+				severity: 'success',
+				title: 'Customer approved quote',
+				description: approvalNote || (purchaseOrderNumber ? `PO #: ${purchaseOrderNumber}` : null),
+				actor: {
+					type: 'customer',
+					name: approverName,
+					role: 'customer'
+				},
+				occurredAt: nowIso,
+				metadata: {
+					approvalId: resolved.lookup.approval.id,
+					quoteLogId: resolved.lookup.approval.quoteLogId,
+					responseAction: 'approve',
+					previousStatus: resolved.lookup.orderStatus,
+					nextStatus: 'Approved',
+					purchaseOrderNumber: purchaseOrderNumber || null,
+					note: approvalNote || null
+				}
+			}
+		];
+		const approveEmailEvent = buildQuoteResponseEmailHistoryEvent({
+			orderId: resolved.lookup.approval.orderId,
+			responseLabel: 'Quote approval',
+			dispatch: emailDispatch
+		});
+		if (approveEmailEvent) approveHistoryEvents.push(approveEmailEvent);
+		await recordOrderHistoryEvents(adminClient, approveHistoryEvents);
 
 		return {
 			approved: true,
@@ -390,7 +516,7 @@ export const actions: Actions = {
 			});
 		}
 
-		await dispatchQuoteResponseEmails({
+		const emailDispatch = await dispatchQuoteResponseEmails({
 			adminClient,
 			lookup: resolved.lookup,
 			repEmail: buildQuoteAdjustmentRepEmail({
@@ -417,6 +543,36 @@ export const actions: Actions = {
 				senderEmail: resolved.lookup.approval.sentFromEmail
 			})
 		});
+
+		const adjustHistoryEvents: RecordOrderHistoryInput[] = [
+			{
+				orderId: resolved.lookup.approval.orderId,
+				eventType: 'quote_adjustment_requested',
+				category: 'quote',
+				severity: 'warning',
+				title: 'Customer requested quote adjustment',
+				description: adjustmentDetails,
+				actor: {
+					type: 'customer',
+					name: responderName,
+					role: 'customer'
+				},
+				occurredAt: nowIso,
+				metadata: {
+					approvalId: resolved.lookup.approval.id,
+					quoteLogId: resolved.lookup.approval.quoteLogId,
+					responseAction: 'adjust',
+					note: adjustmentDetails
+				}
+			}
+		];
+		const adjustEmailEvent = buildQuoteResponseEmailHistoryEvent({
+			orderId: resolved.lookup.approval.orderId,
+			responseLabel: 'Quote adjustment',
+			dispatch: emailDispatch
+		});
+		if (adjustEmailEvent) adjustHistoryEvents.push(adjustEmailEvent);
+		await recordOrderHistoryEvents(adminClient, adjustHistoryEvents);
 
 		return {
 			success: true,
@@ -485,7 +641,7 @@ export const actions: Actions = {
 			});
 		}
 
-		await dispatchQuoteResponseEmails({
+		const emailDispatch = await dispatchQuoteResponseEmails({
 			adminClient,
 			lookup: resolved.lookup,
 			repEmail: buildQuoteCancellationRepEmail({
@@ -512,6 +668,36 @@ export const actions: Actions = {
 				senderEmail: resolved.lookup.approval.sentFromEmail
 			})
 		});
+
+		const cancelHistoryEvents: RecordOrderHistoryInput[] = [
+			{
+				orderId: resolved.lookup.approval.orderId,
+				eventType: 'quote_cancellation_requested',
+				category: 'quote',
+				severity: 'warning',
+				title: 'Customer requested quote cancellation',
+				description: cancellationReason,
+				actor: {
+					type: 'customer',
+					name: responderName,
+					role: 'customer'
+				},
+				occurredAt: nowIso,
+				metadata: {
+					approvalId: resolved.lookup.approval.id,
+					quoteLogId: resolved.lookup.approval.quoteLogId,
+					responseAction: 'cancel',
+					note: cancellationReason
+				}
+			}
+		];
+		const cancelEmailEvent = buildQuoteResponseEmailHistoryEvent({
+			orderId: resolved.lookup.approval.orderId,
+			responseLabel: 'Quote cancellation',
+			dispatch: emailDispatch
+		});
+		if (cancelEmailEvent) cancelHistoryEvents.push(cancelEmailEvent);
+		await recordOrderHistoryEvents(adminClient, cancelHistoryEvents);
 
 		return {
 			success: true,

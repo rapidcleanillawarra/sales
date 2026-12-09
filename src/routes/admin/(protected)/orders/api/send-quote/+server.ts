@@ -17,9 +17,10 @@ import {
 	normalizeQuoteApprovalExpiryDays
 } from '#lib/orders/quote-approval.ts';
 import { loadAuthoritativeCustomerQuotePreview } from '#lib/server/customer-quote.ts';
+import { recordOrderHistoryEvent, resolveHistoryActor } from '#lib/server/order-history.ts';
 
 export const POST: RequestHandler = async ({ locals, request, url }) => {
-	const { user } = await requireAdmin(locals, url);
+	const { user, role } = await requireAdmin(locals, url);
 	const supabase = locals.supabase!;
 
 	let body: {
@@ -125,6 +126,10 @@ export const POST: RequestHandler = async ({ locals, request, url }) => {
 		})
 	);
 
+	const allRecipients = [...toParsed.recipients, ...ccRecipients];
+	const recordedTo = allRecipients.join(', ');
+	const actor = await resolveHistoryActor(supabase, user, role);
+
 	try {
 		await sendEmail(
 			{
@@ -142,14 +147,28 @@ export const POST: RequestHandler = async ({ locals, request, url }) => {
 	} catch (err) {
 		const message =
 			err instanceof Error ? err.message : 'Failed to send customer quote email.';
+		await recordOrderHistoryEvent(supabase, {
+			orderId,
+			eventType: 'quote_send_failed',
+			category: 'quote',
+			severity: 'error',
+			title: 'Failed to send quote email',
+			description: message,
+			actor,
+			metadata: {
+				fromEmail: preview.sender.fromEmail,
+				toRecipients: toParsed.recipients,
+				ccRecipients,
+				subject: rendered.subject,
+				error: message
+			}
+		});
 		return json(
 			{ error: message },
 			{ status: err instanceof EmailSendError ? 502 : 500 }
 		);
 	}
 
-	const allRecipients = [...toParsed.recipients, ...ccRecipients];
-	const recordedTo = allRecipients.join(', ');
 	const writer = getSupabaseAdminClient() ?? supabase;
 
 	const [logResult, revokeResult, updateResult] = await Promise.all([
@@ -208,6 +227,27 @@ export const POST: RequestHandler = async ({ locals, request, url }) => {
 			: null,
 		updateResult.error ? `failed to update quote timestamp (${updateResult.error.message})` : null
 	].filter((item): item is string => Boolean(item));
+
+	await recordOrderHistoryEvent(supabase, {
+		orderId,
+		eventType: 'quote_sent',
+		category: 'quote',
+		severity: warnings.length > 0 ? 'warning' : 'success',
+		title: 'Quote sent to customer',
+		description: `Sent to ${toParsed.recipients.join(', ')}`,
+		actor,
+		occurredAt: sentAt,
+		metadata: {
+			quoteLogId: logResult.data?.id ?? null,
+			fromEmail: preview.sender.fromEmail,
+			toRecipients: toParsed.recipients,
+			ccRecipients,
+			subject: rendered.subject,
+			includedBackorders: includeBackorders,
+			expiresAt,
+			...(warnings.length > 0 ? { warnings } : {})
+		}
+	});
 
 	return json({
 		ok: true,

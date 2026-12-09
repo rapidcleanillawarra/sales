@@ -4,13 +4,9 @@
 	import { isSuperAdmin } from '#lib/auth/rbac.ts';
 	import OrderEmailConversationsSection from '#lib/components/orders/OrderEmailConversationsSection.svelte';
 	import OrderForm from '#lib/components/orders/OrderForm.svelte';
+	import OrderHistoryDrawer from '#lib/components/orders/OrderHistoryDrawer.svelte';
 	import SendQuoteDrawer from '#lib/components/orders/SendQuoteDrawer.svelte';
 	import { canSendQuoteToCustomer } from '#lib/orders/customer-quote-email.ts';
-	import {
-		evaluateQuoteApprovalState,
-		formatSydneyDateTime,
-		type OrderQuoteApprovalSummary
-	} from '#lib/orders/quote-approval.ts';
 	import {
 		formatCurrency,
 		getOrderDisplayNumber,
@@ -37,9 +33,10 @@
 	let emailDrawerOpen = $state(false);
 	let emailMessageCount = $state<number | null>(null);
 	let emailSyncNonce = $state(0);
+	let historyDrawerOpen = $state(false);
+	let historyEntryCount = $state<number | null>(null);
 	let sendQuoteDrawerOpen = $state(false);
 	let sendQuoteSending = $state(false);
-	let quoteLogExpanded = $state(false);
 
 	let maropostModalOpen = $state(false);
 	let maropostPreviewLoading = $state(false);
@@ -71,72 +68,6 @@
 		});
 		return responded[0] ?? null;
 	});
-	const quoteApprovalByLogId = $derived(
-		new Map(
-			data.quoteApprovals
-				.filter((entry): entry is OrderQuoteApprovalSummary & { quoteLogId: number } =>
-					entry.quoteLogId !== null
-				)
-				.map((entry) => [entry.quoteLogId, entry])
-		)
-	);
-
-	function resolveLogApprovalBadge(logId: number): { label: string; badgeClass: string } | null {
-		const approval = quoteApprovalByLogId.get(logId);
-		if (!approval) return null;
-		const snapshotHash = approval.includedBackorders
-			? data.quoteSnapshotHashes.withBackorders
-			: data.quoteSnapshotHashes.withoutBackorders;
-		const state = evaluateQuoteApprovalState({
-			approval: {
-				approvedAt: approval.approvedAt,
-				responseAction: approval.responseAction,
-				respondedAt: approval.respondedAt,
-				revokedAt: approval.revokedAt,
-				expiresAt: approval.expiresAt,
-				quoteSnapshotHash: approval.quoteSnapshotHash
-			},
-			currentOrderStatus: data.status,
-			currentSnapshotHash: snapshotHash
-		});
-		switch (state) {
-			case 'already_approved':
-				return {
-					label: 'Approved',
-					badgeClass: 'bg-emerald-50 text-emerald-800 ring-emerald-600/20'
-				};
-			case 'adjustment_requested':
-				return {
-					label: 'Adjustment Requested',
-					badgeClass: 'bg-amber-50 text-amber-800 ring-amber-600/20'
-				};
-			case 'cancellation_requested':
-				return {
-					label: 'Cancellation Requested',
-					badgeClass: 'bg-red-50 text-red-800 ring-red-600/20'
-				};
-			case 'valid':
-				return {
-					label: `Active · expires ${formatSydneyDateTime(approval.expiresAt)}`,
-					badgeClass: 'bg-sky-50 text-sky-800 ring-sky-600/20'
-				};
-			case 'expired':
-				return {
-					label: 'Expired',
-					badgeClass: 'bg-amber-50 text-amber-800 ring-amber-600/20'
-				};
-			case 'stale':
-				return {
-					label: 'Outdated',
-					badgeClass: 'bg-amber-50 text-amber-800 ring-amber-600/20'
-				};
-			case 'revoked':
-				return {
-					label: 'Superseded',
-					badgeClass: 'bg-slate-100 text-slate-600 ring-slate-300/80'
-				};
-		}
-	}
 	const canCreateMaropostOrder = $derived(
 		!isReadOnlyForSales &&
 			canSubmitOrderToMaropost({
@@ -480,6 +411,8 @@
 		if (e.key === 'Escape') {
 			if (sendQuoteDrawerOpen && !sendQuoteSending) {
 				sendQuoteDrawerOpen = false;
+			} else if (historyDrawerOpen) {
+				historyDrawerOpen = false;
 			} else if (emailDrawerOpen) {
 				emailDrawerOpen = false;
 			} else if (maropostModalOpen && !maropostSubmitting) {
@@ -528,6 +461,13 @@
 					class="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-medium text-slate-700 ring-1 ring-slate-300/70 ring-inset transition-colors hover:bg-slate-200/70"
 				>
 					Emails ({emailMessageCount ?? data.orderEmails.length})
+				</button>
+				<button
+					type="button"
+					onclick={() => (historyDrawerOpen = true)}
+					class="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-medium text-slate-700 ring-1 ring-slate-300/70 ring-inset transition-colors hover:bg-slate-200/70"
+				>
+					History ({historyEntryCount ?? data.orderHistory.length})
 				</button>
 			</div>
 			<p class="mt-1 text-sm text-slate-600">{data.displayName}</p>
@@ -1026,79 +966,21 @@
 		{/if}
 	{/if}
 
-	{#if data.quoteSendLogs.length > 0}
-		{@const latestQuoteLog = data.quoteSendLogs[0]}
-		{@const latestLogBadge = resolveLogApprovalBadge(latestQuoteLog.id)}
-		<div class="rounded-xl border border-slate-200 bg-white px-4 py-3 shadow-xs">
-			<div class="flex flex-wrap items-center justify-between gap-2">
-				<div class="flex flex-wrap items-center gap-2 text-xs text-slate-600">
-					<span class="inline-flex items-center gap-1.5 font-semibold text-slate-900">
-						<svg class="h-4 w-4 text-slate-500" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
-							<path stroke-linecap="round" stroke-linejoin="round" d="M12 6v6h4.5m4.5 0a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z" />
-						</svg>
-						Quote Sent Log ({data.quoteSendLogs.length})
-					</span>
-					{#if latestLogBadge}
-						<span class="inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-medium ring-1 ring-inset {latestLogBadge.badgeClass}">
-							{latestLogBadge.label}
-						</span>
-					{/if}
-					<span class="text-slate-400">·</span>
-					<span>
-						Sent <span class="font-medium text-slate-800">{formatQuoteLogTimestamp(latestQuoteLog.sentAt)}</span>
-						by <span class="font-medium text-slate-800">{latestQuoteLog.sentByName || latestQuoteLog.sentByEmail || latestQuoteLog.fromEmail}</span>
-						to <span class="font-medium text-slate-800">{latestQuoteLog.toRecipients.join(', ')}</span>
-					</span>
-				</div>
-				<button
-					type="button"
-					onclick={() => (quoteLogExpanded = !quoteLogExpanded)}
-					class="text-xs font-medium text-indigo-700 hover:text-indigo-900 hover:underline"
-				>
-					{quoteLogExpanded
-						? 'Hide log'
-						: data.quoteSendLogs.length > 1
-							? `Show all (${data.quoteSendLogs.length})`
-							: 'Show details'}
-				</button>
-			</div>
-
-			{#if quoteLogExpanded}
-				<div class="mt-3 divide-y divide-slate-100 border-t border-slate-100 pt-2">
-					{#each data.quoteSendLogs as entry (entry.id)}
-						{@const linkBadge = resolveLogApprovalBadge(entry.id)}
-						<div class="py-2 text-xs text-slate-600 first:pt-1 last:pb-0">
-							<div class="flex flex-wrap items-center justify-between gap-2">
-								<div class="font-medium text-slate-900">
-									{formatQuoteLogTimestamp(entry.sentAt)} — {entry.sentByName || entry.sentByEmail || entry.fromEmail}
-								</div>
-								<div class="flex flex-wrap items-center gap-1.5">
-									{#if linkBadge}
-										<span class="inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-medium ring-1 ring-inset {linkBadge.badgeClass}">
-											{linkBadge.label}
-										</span>
-									{/if}
-									{#if entry.includedBackorders}
-										<span class="inline-flex items-center rounded-full bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-800 ring-1 ring-amber-600/20 ring-inset">
-											Includes backorders
-										</span>
-									{/if}
-									<span class="font-mono text-[11px] text-slate-500">From: {entry.fromEmail}</span>
-								</div>
-							</div>
-							<div class="mt-0.5 flex flex-wrap gap-x-4 gap-y-0.5 text-[11px] text-slate-500">
-								<span><strong class="font-medium text-slate-700">To:</strong> {entry.toRecipients.join(', ')}</span>
-								{#if entry.ccRecipients.length > 0}
-									<span><strong class="font-medium text-slate-700">CC:</strong> {entry.ccRecipients.join(', ')}</span>
-								{/if}
-								<span><strong class="font-medium text-slate-700">Subject:</strong> {entry.subject}</span>
-							</div>
-						</div>
-					{/each}
-				</div>
-			{/if}
-		</div>
-	{/if}
+	<OrderHistoryDrawer
+		orderId={data.orderId}
+		orderDisplayNumber={displayOrderNumber}
+		orderStatus={data.status}
+		createdAt={data.createdAt}
+		creatorName={data.creatorSummary?.name ?? data.creatorSummary?.email ?? null}
+		maropostOrderId={data.maropostOrderId}
+		maropostSyncedAt={data.maropostSyncedAt}
+		maropostSyncError={data.maropostSyncError}
+		initialEntries={data.orderHistory}
+		quoteApprovals={data.quoteApprovals}
+		quoteSnapshotHashes={data.quoteSnapshotHashes}
+		bind:open={historyDrawerOpen}
+		bind:entryCount={historyEntryCount}
+	/>
 
 	<OrderForm
 		mode="edit"

@@ -3,11 +3,17 @@ import { calculateOrderTotals } from '#lib/orders/calculations.ts';
 import {
 	applyCustomerToOrderFormValues,
 	buildOrderCustomerDisplayName,
-	createEmptyOrderFormValues
+	createEmptyOrderFormValues,
+	formatCurrency
 } from '#lib/orders/constants.ts';
 import { parseAndValidateOrderForm } from '#lib/orders/validation.ts';
 import { requireAdmin } from '#lib/server/auth.ts';
 import { checkInlineCustomerUsernameConflict } from '#lib/server/customer-maropost.ts';
+import {
+	recordOrderHistoryEvents,
+	resolveHistoryActor,
+	type RecordOrderHistoryInput
+} from '#lib/server/order-history.ts';
 import { notifyOrderForReview } from '#lib/server/order-notifications.ts';
 import {
 	cleanupUploadedOrderLineImages,
@@ -60,7 +66,7 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 
 export const actions: Actions = {
 	default: async ({ request, locals, url, fetch }) => {
-		const { user } = await requireAdmin(locals, url);
+		const { user, role } = await requireAdmin(locals, url);
 		const supabase = locals.supabase!;
 
 		const [formData, shippingOptions] = await Promise.all([
@@ -202,6 +208,58 @@ export const actions: Actions = {
 			internalNotes: validated.data.internal_notes,
 			origin: url.origin
 		});
+
+		const actor = await resolveHistoryActor(supabase, user, role);
+		const historyEvents: RecordOrderHistoryInput[] = [
+			{
+				orderId: result.orderId,
+				eventType: 'order_created',
+				category: 'status',
+				severity: 'success',
+				title: `${validated.data.order_type} created`,
+				description: `Submitted as For Review (${validated.data.lines.length} item${validated.data.lines.length === 1 ? '' : 's'} · ${formatCurrency(grandTotal, 2)})`,
+				actor,
+				metadata: {
+					orderNumber: result.orderNumber ?? `#${result.orderId}`,
+					orderType: validated.data.order_type,
+					status: 'For Review',
+					lineCount: validated.data.lines.length,
+					grandTotal
+				}
+			}
+		];
+
+		if (reviewNotification.sent) {
+			historyEvents.push({
+				orderId: result.orderId,
+				eventType: 'email_for_review_sent',
+				category: 'email',
+				severity: 'info',
+				title: 'For Review email sent',
+				description: `Notified ${reviewNotification.recipients.join(', ')}`,
+				actor,
+				metadata: {
+					recipients: reviewNotification.recipients,
+					fromEmail: reviewNotification.fromEmail ?? null
+				}
+			});
+		} else {
+			historyEvents.push({
+				orderId: result.orderId,
+				eventType: 'email_for_review_failed',
+				category: 'email',
+				severity: 'warning',
+				title: 'For Review email not sent',
+				description: reviewNotification.warning ?? 'Notification email was not sent.',
+				actor,
+				metadata: {
+					recipients: reviewNotification.recipients,
+					warning: reviewNotification.warning ?? null
+				}
+			});
+		}
+
+		await recordOrderHistoryEvents(supabase, historyEvents);
 
 		const redirectParams = new URLSearchParams({ created: '1' });
 		if (reviewNotification.sent) {

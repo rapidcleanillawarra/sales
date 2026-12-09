@@ -15,6 +15,7 @@
 	import { buildOrderDraftStorageKey, clearOrderDraft } from '#lib/orders/draft-storage.ts';
 	import { clearLocalLineImagesForScope } from '#lib/orders/local-image-storage.ts';
 	import {
+		canConvertMaropostQuoteToNewOrder,
 		canSubmitOrderToMaropost,
 		recomputeMaropostSplitPreview,
 		type MaropostOrderSplitPreview
@@ -34,6 +35,9 @@
 	let historyEntryCount = $state<number | null>(null);
 	let sendQuoteDrawerOpen = $state(false);
 	let sendQuoteSending = $state(false);
+	let convertQuoteToNewModalOpen = $state(false);
+	let convertingQuoteToNew = $state(false);
+	let convertQuoteToNewError = $state<string | null>(null);
 
 	let maropostModalOpen = $state(false);
 	let maropostPreviewLoading = $state(false);
@@ -53,6 +57,13 @@
 	const isSuperadminUser = $derived(isSuperAdmin(data.role));
 	const isReadOnlyForSales = $derived(isOrderLockedForRole(data.status, data.role));
 	const canSendQuote = $derived(canSendQuoteToCustomer(data.status));
+	const canConvertQuoteToNew = $derived(
+		!isReadOnlyForSales &&
+			canConvertMaropostQuoteToNewOrder({
+				status: data.status,
+				maropostOrderId: data.maropostOrderId
+			})
+	);
 	const canCreateMaropostOrder = $derived(
 		!isReadOnlyForSales &&
 			data.status === 'Approved' &&
@@ -235,6 +246,18 @@
 
 	const updateSucceeded = $derived(Boolean(form && 'success' in form && form.success));
 	const reviewJustStarted = $derived(Boolean(form && 'reviewStarted' in form && form.reviewStarted));
+	const quoteConvertedToNew = $derived(
+		form &&
+			'quoteConvertedToNew' in form &&
+			form.quoteConvertedToNew &&
+			typeof form.quoteConvertedToNew === 'object'
+			? (form.quoteConvertedToNew as {
+					maropostOrderId: string;
+					alreadyNewInMaropost?: boolean;
+					warnings: string[];
+				})
+			: null
+	);
 	const reviewAction = $derived(
 		form && 'reviewAction' in form && typeof form.reviewAction === 'string'
 			? form.reviewAction
@@ -288,7 +311,10 @@
 			: null
 	);
 	const displayedMaropostError = $derived(
-		formMaropostError ?? (!updateSucceeded && !maropostActionResult ? data.maropostSyncError : null)
+		formMaropostError ??
+			(!updateSucceeded && !maropostActionResult && !quoteConvertedToNew
+				? data.maropostSyncError
+				: null)
 	);
 
 	$effect(() => {
@@ -388,6 +414,8 @@
 				historyDrawerOpen = false;
 			} else if (maropostModalOpen && !maropostSubmitting) {
 				closeMaropostModal();
+			} else if (convertQuoteToNewModalOpen && !convertingQuoteToNew) {
+				convertQuoteToNewModalOpen = false;
 			} else if (reviewModalOpen && !startingReview) {
 				dismissReviewModal();
 			} else if (deleteModalOpen && !deleting) {
@@ -438,6 +466,26 @@
 					class="inline-flex min-h-10 items-center justify-center rounded-lg bg-sky-600 px-3.5 py-2 text-sm font-semibold text-white transition-colors hover:bg-sky-700"
 				>
 					Start Review
+				</button>
+			{/if}
+
+			{#if canConvertQuoteToNew}
+				<button
+					type="button"
+					onclick={() => {
+						convertQuoteToNewError = null;
+						convertQuoteToNewModalOpen = true;
+					}}
+					class="inline-flex min-h-10 items-center justify-center gap-1.5 rounded-lg bg-green-700 px-3.5 py-2 text-sm font-semibold text-white transition-colors hover:bg-green-800"
+				>
+					<svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true">
+						<path
+							stroke-linecap="round"
+							stroke-linejoin="round"
+							d="M9 12.75 11.25 15 15 9.75M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z"
+						/>
+					</svg>
+					Change to New Order
 				</button>
 			{/if}
 
@@ -585,6 +633,21 @@
 	{#if reviewJustStarted}
 		<div class="rounded-lg border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-800" role="status">
 			Review started. This order is now <strong>Under Review</strong> and locked for sales users.
+		</div>
+	{:else if quoteConvertedToNew}
+		<div class="rounded-lg border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-800" role="status">
+			{#if quoteConvertedToNew.alreadyNewInMaropost}
+				Maropost order <strong class="font-mono">{quoteConvertedToNew.maropostOrderId}</strong> was already{' '}
+				<strong>New</strong> in Maropost. Local status updated to <strong>New</strong>.
+			{:else}
+				Changed Maropost order <strong class="font-mono">{quoteConvertedToNew.maropostOrderId}</strong> from{' '}
+				<strong>Quote</strong> to <strong>New</strong>.
+			{/if}
+			{#if quoteConvertedToNew.warnings.length > 0}
+				<p class="mt-1 text-xs text-amber-800">
+					Maropost warnings: {quoteConvertedToNew.warnings.join('; ')}
+				</p>
+			{/if}
 		</div>
 	{:else if updateSucceeded && formMaropostResult?.action === 'cancelled_to_backorder'}
 		<div class="space-y-2">
@@ -857,6 +920,126 @@
 	sendLogs={data.quoteSendLogs}
 	onSent={handleQuoteSent}
 />
+
+{#if convertQuoteToNewModalOpen}
+	<div class="fixed inset-0 z-50 flex items-center justify-center p-4">
+		<button
+			type="button"
+			aria-label="Close change to new order confirmation"
+			onclick={() => {
+				if (!convertingQuoteToNew) convertQuoteToNewModalOpen = false;
+			}}
+			class="fixed inset-0 bg-slate-900/50 backdrop-blur-[1px]"
+		></button>
+
+		<div
+			role="dialog"
+			aria-modal="true"
+			aria-labelledby="convert-quote-to-new-title"
+			class="relative z-10 w-full max-w-md rounded-xl border border-slate-200 bg-white p-6 shadow-xl"
+		>
+			<h2 id="convert-quote-to-new-title" class="text-lg font-semibold text-slate-900">
+				Change {displayOrderNumber} to New Order?
+			</h2>
+			<p class="mt-2 text-sm text-slate-600">
+				This will update Maropost order{' '}
+				<span class="font-mono font-semibold text-slate-900">{data.maropostOrderId}</span> from{' '}
+				<span class="font-semibold text-cyan-700">Quote</span> to{' '}
+				<span class="font-semibold text-indigo-700">New</span> in both Maropost and this app. Save
+				any unsaved form edits before continuing.
+			</p>
+
+			{#if convertQuoteToNewError}
+				<div class="mt-3 rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-700" role="alert">
+					{convertQuoteToNewError}
+				</div>
+			{/if}
+
+			<form
+				method="POST"
+				action="?/convertQuoteToNew"
+				class="mt-5 flex items-center justify-end gap-2"
+				use:enhance={() => {
+					convertingQuoteToNew = true;
+					convertQuoteToNewError = null;
+					return async ({ result, update }) => {
+						convertingQuoteToNew = false;
+						if (result.type === 'success') {
+							convertQuoteToNewModalOpen = false;
+							await update();
+							const converted =
+								result.data &&
+								typeof result.data === 'object' &&
+								'quoteConvertedToNew' in result.data &&
+								result.data.quoteConvertedToNew &&
+								typeof result.data.quoteConvertedToNew === 'object'
+									? (result.data.quoteConvertedToNew as {
+											maropostOrderId?: string;
+											alreadyNewInMaropost?: boolean;
+											warnings?: string[];
+										})
+									: null;
+							const mpId = converted?.maropostOrderId ?? data.maropostOrderId ?? displayOrderNumber;
+							const warnings = converted?.warnings ?? [];
+							if (warnings.length > 0) {
+								toast.warning('Order changed to New with warnings', {
+									message: `Maropost order ${mpId} is now New. ${warnings.join('; ')}`
+								});
+							} else {
+								toast.success('Order changed to New', {
+									message: converted?.alreadyNewInMaropost
+										? `Maropost order ${mpId} was already New; local status updated to New.`
+										: `Maropost order ${mpId} status updated from Quote to New.`
+								});
+							}
+							return;
+						}
+						if (result.type === 'failure') {
+							const errMsg =
+								result.data &&
+								typeof result.data === 'object' &&
+								'error' in result.data &&
+								typeof result.data.error === 'string'
+									? result.data.error
+									: 'Unable to change order status to New.';
+							convertQuoteToNewError = errMsg;
+							toast.error('Failed to change status to New', { message: errMsg });
+						} else if (result.type === 'error') {
+							const errMsg = 'An unexpected error occurred while changing order status to New.';
+							convertQuoteToNewError = errMsg;
+							toast.error('Failed to change status to New', { message: errMsg });
+						}
+						await update({ reset: false });
+					};
+				}}
+			>
+				<button
+					type="button"
+					disabled={convertingQuoteToNew}
+					onclick={() => (convertQuoteToNewModalOpen = false)}
+					class="min-h-10 rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-60"
+				>
+					Cancel
+				</button>
+				<button
+					type="submit"
+					disabled={convertingQuoteToNew}
+					class="inline-flex min-h-10 items-center justify-center gap-2 rounded-lg bg-green-700 px-4 py-2 text-sm font-semibold text-white hover:bg-green-800 disabled:opacity-60"
+				>
+					{#if convertingQuoteToNew}
+						<svg class="h-4 w-4 animate-spin" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+							<circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="3"></circle>
+							<path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v3a5 5 0 00-5 5H4z"></path>
+						</svg>
+						<span>Changing to New...</span>
+					{:else}
+						<span>Confirm Change to New</span>
+					{/if}
+				</button>
+			</form>
+		</div>
+	</div>
+{/if}
 
 {#if reviewModalOpen}
 	<div class="fixed inset-0 z-50 flex items-center justify-center p-4">

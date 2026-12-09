@@ -5,6 +5,7 @@ import { calculateOrderTotals, roundTo } from '#lib/orders/calculations.ts';
 import {
 	buildMaropostAddOrderPayload,
 	buildMaropostCancelOrderPayload,
+	buildMaropostChangeOrderStatusPayload,
 	buildMaropostUpdateOrderPayload,
 	buildNextBackorderNumber,
 	canSubmitOrderToMaropost,
@@ -76,6 +77,17 @@ export type SyncUpdatedQuoteResult =
 			warnings: string[];
 	  }
 	| { ok: false; status: number; error: string; fieldErrors?: Record<string, string> };
+
+export type ConvertMaropostQuoteToNewResult =
+	| {
+			ok: true;
+			orderId: number;
+			orderNumber: string;
+			maropostOrderId: string;
+			alreadyNewInMaropost: boolean;
+			warnings: string[];
+	  }
+	| { ok: false; status: number; error: string };
 
 function mapDbLineToSplitSource(row: OrderLineRow): SplitSourceOrderLine {
 	return {
@@ -1434,5 +1446,169 @@ export async function syncUpdatedQuoteToMaropost(params: {
 		fulfillGrandTotal: roundTo(parentTotals.grandTotal, 2),
 		childBackorder,
 		warnings: warningMessages
+	};
+}
+
+export async function convertMaropostQuoteToNewOrder(params: {
+	supabase: SupabaseClient<Database>;
+	writeClient: SupabaseClient<Database>;
+	fetch: typeof fetch;
+	orderId: number;
+}): Promise<ConvertMaropostQuoteToNewResult> {
+	const { data: order, error: orderError } = await params.supabase
+		.from('orders')
+		.select('id, order_number, status, maropost_order_id')
+		.eq('id', params.orderId)
+		.maybeSingle();
+
+	if (orderError) {
+		return { ok: false, status: 500, error: orderError.message };
+	}
+	if (!order) {
+		return { ok: false, status: 404, error: 'Order not found.' };
+	}
+
+	const existingMaropostId = order.maropost_order_id?.trim() || '';
+	if (!existingMaropostId) {
+		return {
+			ok: false,
+			status: 400,
+			error: `Order ${order.order_number} is not synced to Maropost yet.`
+		};
+	}
+
+	if (order.status.trim() !== 'Quote') {
+		return {
+			ok: false,
+			status: 409,
+			error: `Order ${order.order_number} currently has status "${order.status}" and can only be changed from Quote to New.`
+		};
+	}
+
+	if (!getMaropostConfig().isConfigured) {
+		return {
+			ok: false,
+			status: 503,
+			error: 'Maropost API is not configured.'
+		};
+	}
+
+	let remoteOrderRes: Awaited<ReturnType<typeof getMaropostOrders>>;
+	try {
+		remoteOrderRes = await getMaropostOrders(
+			{
+				OrderID: [existingMaropostId],
+				OutputSelector: ['OrderID', 'OrderStatus']
+			},
+			{ fetch: params.fetch }
+		);
+	} catch (err) {
+		const errorMsg =
+			err instanceof MaropostApiError || err instanceof Error
+				? err.message
+				: `Failed to fetch Maropost order ${existingMaropostId}.`;
+		const status =
+			err instanceof MaropostApiError && err.status && err.status >= 400 ? err.status : 502;
+		await persistMaropostSyncError(params.writeClient, order.id, {
+			maropost_sync_error: errorMsg
+		});
+		return { ok: false, status, error: errorMsg };
+	}
+
+	const remoteOrder = remoteOrderRes.Order[0];
+	if (!remoteOrder) {
+		const errorMsg = `Maropost order ${existingMaropostId} was not found in Maropost.`;
+		await persistMaropostSyncError(params.writeClient, order.id, {
+			maropost_sync_error: errorMsg
+		});
+		return { ok: false, status: 404, error: errorMsg };
+	}
+
+	const remoteStatus = (remoteOrder.OrderStatus ?? '').trim();
+	let alreadyNewInMaropost = false;
+	let warnings: string[] = [];
+	let updateRes: Awaited<ReturnType<typeof updateMaropostOrder>> | null = null;
+
+	if (remoteStatus.toLowerCase() === 'new') {
+		alreadyNewInMaropost = true;
+	} else if (remoteStatus.toLowerCase() === 'quote') {
+		const payload = buildMaropostChangeOrderStatusPayload({
+			maropostOrderId: existingMaropostId,
+			orderStatus: 'New'
+		});
+		try {
+			updateRes = await updateMaropostOrder(payload, { fetch: params.fetch });
+		} catch (err) {
+			const errorMsg =
+				err instanceof MaropostApiError || err instanceof Error
+					? err.message
+					: `Failed to update Maropost order ${existingMaropostId} to New.`;
+			const status =
+				err instanceof MaropostApiError && err.status && err.status >= 400 ? err.status : 502;
+			await persistMaropostSyncError(params.writeClient, order.id, {
+				maropost_sync_error: errorMsg
+			});
+			return { ok: false, status, error: errorMsg };
+		}
+
+		if (updateRes.Order.length === 0) {
+			const details = [...(updateRes.Errors ?? []), ...(updateRes.Warnings ?? [])];
+			const errorMsg =
+				details.length > 0
+					? formatMaropostErrorMessage('UpdateOrder', details)
+					: `Maropost UpdateOrder failed for ${existingMaropostId}.`;
+			await persistMaropostSyncError(params.writeClient, order.id, {
+				maropost_sync_error: errorMsg,
+				maropost_response: updateRes as unknown as NonNullable<Json>
+			});
+			return { ok: false, status: 502, error: errorMsg };
+		}
+
+		warnings = (updateRes.Warnings ?? [])
+			.map((entry) => entry.Description || entry.Message || '')
+			.filter(Boolean);
+	} else {
+		const errorMsg = `Maropost order ${existingMaropostId} currently has status "${remoteStatus || 'Unknown'}" and cannot be changed from Quote to New.`;
+		await persistMaropostSyncError(params.writeClient, order.id, {
+			maropost_sync_error: errorMsg
+		});
+		return { ok: false, status: 409, error: errorMsg };
+	}
+
+	const { data: updatedRow, error: localUpdErr } = await params.writeClient
+		.from('orders')
+		.update({
+			status: 'New',
+			maropost_synced_at: new Date().toISOString(),
+			maropost_sync_error: null,
+			...(updateRes ? { maropost_response: updateRes as unknown as NonNullable<Json> } : {})
+		})
+		.eq('id', order.id)
+		.eq('status', 'Quote')
+		.select('id')
+		.maybeSingle();
+
+	if (localUpdErr) {
+		return {
+			ok: false,
+			status: 500,
+			error: `Updated Maropost order ${existingMaropostId} to New, but failed to update local status: ${localUpdErr.message}`
+		};
+	}
+	if (!updatedRow) {
+		return {
+			ok: false,
+			status: 409,
+			error: 'Order status changed before it could be updated to New. Please refresh.'
+		};
+	}
+
+	return {
+		ok: true,
+		orderId: order.id,
+		orderNumber: order.order_number,
+		maropostOrderId: existingMaropostId,
+		alreadyNewInMaropost,
+		warnings
 	};
 }

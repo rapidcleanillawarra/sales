@@ -4,8 +4,10 @@ import { createEmptyOrderLine } from '../src/lib/orders/constants.ts';
 import {
 	buildMaropostAddOrderPayload,
 	buildMaropostCancelOrderPayload,
+	buildMaropostChangeOrderStatusPayload,
 	buildMaropostUpdateOrderPayload,
 	buildNextBackorderNumber,
+	canConvertMaropostQuoteToNewOrder,
 	canSubmitOrderToMaropost,
 	classifyMaropostQuoteSyncStrategy,
 	computeDraftBackorderItems,
@@ -83,6 +85,55 @@ describe('canSubmitOrderToMaropost', () => {
 		assert.equal(
 			canSubmitOrderToMaropost({ status: 'Quote Ready', maropostOrderId: 'SO-00001' }),
 			false
+		);
+	});
+});
+
+describe('canConvertMaropostQuoteToNewOrder and buildMaropostChangeOrderStatusPayload', () => {
+	it('allows converting only when already synced to Maropost and local status is Quote', () => {
+		assert.equal(
+			canConvertMaropostQuoteToNewOrder({ status: 'Quote', maropostOrderId: '26-0015643' }),
+			true
+		);
+		assert.equal(
+			canConvertMaropostQuoteToNewOrder({ status: ' Quote ', maropostOrderId: ' 26-0015643 ' }),
+			true
+		);
+	});
+
+	it('blocks converting un-synced orders or non-Quote statuses', () => {
+		for (const maropostOrderId of [null, undefined, '', '   ']) {
+			assert.equal(
+				canConvertMaropostQuoteToNewOrder({ status: 'Quote', maropostOrderId }),
+				false
+			);
+		}
+		for (const status of [
+			'New',
+			'Approved',
+			'Quote Ready',
+			'For Review',
+			'Under Review',
+			'Cancelled',
+			'Backorder'
+		]) {
+			assert.equal(
+				canConvertMaropostQuoteToNewOrder({ status, maropostOrderId: '26-0015643' }),
+				false
+			);
+		}
+	});
+
+	it('builds a minimal UpdateOrder status payload truncated to 15 chars for OrderID', () => {
+		assert.deepEqual(
+			buildMaropostChangeOrderStatusPayload({
+				maropostOrderId: ' 26-0015643-EXTRA ',
+				orderStatus: ' New '
+			}),
+			{
+				OrderID: '26-0015643-EXTR',
+				OrderStatus: 'New'
+			}
 		);
 	});
 });

@@ -324,6 +324,17 @@ export function canSubmitOrderToMaropost(params: {
 	return SUBMITTABLE_ORDER_STATUSES.has(params.status.trim());
 }
 
+export function canConvertMaropostQuoteToNewOrder(params: {
+	status: string;
+	maropostOrderId: string | null | undefined;
+}): boolean {
+	return (
+		typeof params.maropostOrderId === 'string' &&
+		params.maropostOrderId.trim().length > 0 &&
+		params.status.trim() === 'Quote'
+	);
+}
+
 export function isMaropostCustomerNotFoundMessage(text: string): boolean {
 	return /customer\s+does\s+not\s+exist|customer\s+not\s+found|username(?:\s+\S+)?\s+does\s+not\s+exist/i.test(
 		text
@@ -1099,5 +1110,18 @@ export function buildMaropostCancelOrderPayload(params: {
 		OrderID: params.maropostOrderId.trim().slice(0, 15),
 		OrderStatus: 'Cancelled',
 		...(combinedNotes ? { InternalOrderNotes: combinedNotes } : {})
+	};
+}
+
+export function buildMaropostChangeOrderStatusPayload(params: {
+	maropostOrderId: string;
+	orderStatus: string;
+}): {
+	OrderID: string;
+	OrderStatus: string;
+} {
+	return {
+		OrderID: params.maropostOrderId.trim().slice(0, 15),
+		OrderStatus: params.orderStatus.trim()
 	};
 }

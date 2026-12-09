@@ -41,6 +41,7 @@ import {
 import { computeQuoteSnapshotHash } from '#lib/orders/quote-approval.ts';
 import { getStoredEmailSettings, resolveTenantEmailDomains } from '#lib/server/email.ts';
 import {
+	convertMaropostQuoteToNewOrder,
 	executeOrderMaropostPush,
 	syncUpdatedQuoteToMaropost
 } from '#lib/server/maropost-orders.ts';
@@ -1479,6 +1480,88 @@ export const actions: Actions = {
 		});
 
 		return { reviewStarted: true };
+	},
+
+	convertQuoteToNew: async ({ locals, params, url, fetch }) => {
+		const { user, role } = await requireAdmin(locals, url);
+		const supabase = locals.supabase!;
+
+		const orderId = parseOrderId(params.id);
+		if (!orderId) {
+			return fail(404, { error: 'Order not found.' });
+		}
+
+		const writeClient = getSupabaseAdminClient() ?? supabase;
+		const result = await convertMaropostQuoteToNewOrder({
+			supabase,
+			writeClient,
+			fetch,
+			orderId
+		});
+
+		const actor = await resolveHistoryActor(supabase, user, role);
+
+		if (!result.ok) {
+			if (result.status !== 404 && result.status !== 400) {
+				await recordOrderHistoryEvent(supabase, {
+					orderId,
+					eventType: 'maropost_sync_failed',
+					category: 'maropost',
+					severity: 'error',
+					title: 'Failed to change Maropost Quote to New',
+					description: result.error,
+					actor,
+					metadata: { error: result.error }
+				});
+			}
+
+			return fail(result.status, {
+				error: result.error,
+				maropostError: result.error
+			});
+		}
+
+		await recordOrderHistoryEvents(supabase, [
+			{
+				orderId,
+				eventType: 'status_changed',
+				category: 'status',
+				severity: 'info',
+				title: 'Status changed to New',
+				description: 'Quote → New',
+				actor,
+				metadata: {
+					previousStatus: 'Quote',
+					nextStatus: 'New',
+					maropostOrderId: result.maropostOrderId
+				}
+			},
+			{
+				orderId,
+				eventType: 'maropost_quote_updated',
+				category: 'maropost',
+				severity: 'success',
+				title: 'Converted Maropost Quote to New order',
+				description: result.alreadyNewInMaropost
+					? `Maropost Order ID: ${result.maropostOrderId} (already New in Maropost)`
+					: `Maropost Order ID: ${result.maropostOrderId} (Quote → New)`,
+				actor,
+				metadata: {
+					previousStatus: 'Quote',
+					nextStatus: 'New',
+					maropostOrderId: result.maropostOrderId,
+					warnings: result.warnings
+				}
+			}
+		]);
+
+		return {
+			quoteConvertedToNew: {
+				maropostOrderId: result.maropostOrderId,
+				alreadyNewInMaropost: result.alreadyNewInMaropost,
+				warnings: result.warnings
+			}
+		};
 	},
 
 	delete: async ({ locals, params, url }) => {

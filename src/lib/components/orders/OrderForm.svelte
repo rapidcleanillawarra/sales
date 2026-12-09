@@ -73,9 +73,7 @@
 		cancelHref?: string;
 		draftStorageKey?: string | null;
 		creatorSummary?: { name: string | null; email: string } | null;
-		emailCount?: number | null;
 		historyCount?: number | null;
-		onOpenEmails?: (() => void) | null;
 		onOpenHistory?: (() => void) | null;
 		canCreateMaropostOrder?: boolean;
 		onCreateMaropostOrder?: (() => void) | null;
@@ -100,9 +98,7 @@
 		cancelHref = '/admin/orders',
 		draftStorageKey = null,
 		creatorSummary = null,
-		emailCount = null,
 		historyCount = null,
-		onOpenEmails = null,
 		onOpenHistory = null,
 		canCreateMaropostOrder = false,
 		onCreateMaropostOrder = null
@@ -1406,9 +1402,7 @@
 		bind:orderStatus
 		orderStatusOptions={availableOrderStatusOptions}
 		statusError={fieldErrors.status ?? null}
-		{emailCount}
 		{historyCount}
-		{onOpenEmails}
 		{onOpenHistory}
 		onSelectCustomer={handleSelectCustomer}
 		onClearCustomer={handleClearCustomer}

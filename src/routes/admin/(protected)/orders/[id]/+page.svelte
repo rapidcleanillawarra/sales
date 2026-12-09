@@ -2,11 +2,9 @@
 	import { enhance } from '$app/forms';
 	import { invalidateAll } from '$app/navigation';
 	import { isSuperAdmin } from '#lib/auth/rbac.ts';
-	import OrderEmailConversationsSection from '#lib/components/orders/OrderEmailConversationsSection.svelte';
 	import OrderForm from '#lib/components/orders/OrderForm.svelte';
 	import OrderHistoryDrawer from '#lib/components/orders/OrderHistoryDrawer.svelte';
 	import SendQuoteDrawer from '#lib/components/orders/SendQuoteDrawer.svelte';
-	import type { OrderEmailMessage } from '#lib/orders/order-emails.ts';
 	import { canSendQuoteToCustomer } from '#lib/orders/customer-quote-email.ts';
 	import {
 		formatCurrency,
@@ -31,16 +29,9 @@
 	let reviewModalOpen = $state(false);
 	let reviewModalDismissedForOrderId = $state<number | null>(null);
 	let startingReview = $state(false);
-	let emailDrawerOpen = $state(false);
-	let emailMessageCount = $state<number | null>(null);
 	let emailSyncNonce = $state(0);
-	let liveOrderEmails = $state<OrderEmailMessage[]>([]);
 	let historyDrawerOpen = $state(false);
 	let historyEntryCount = $state<number | null>(null);
-
-	$effect(() => {
-		liveOrderEmails = data.orderEmails;
-	});
 	let sendQuoteDrawerOpen = $state(false);
 	let sendQuoteSending = $state(false);
 
@@ -395,8 +386,6 @@
 				sendQuoteDrawerOpen = false;
 			} else if (historyDrawerOpen) {
 				historyDrawerOpen = false;
-			} else if (emailDrawerOpen) {
-				emailDrawerOpen = false;
 			} else if (maropostModalOpen && !maropostSubmitting) {
 				closeMaropostModal();
 			} else if (reviewModalOpen && !startingReview) {
@@ -491,8 +480,9 @@
 			{#if maropostActionResult.action === 'held_backorder'}
 				Order was held locally with status <strong>Backorder</strong> and was not sent to Maropost.
 			{:else if maropostActionResult.action === 'split_and_created'}
-				Saved as Quote in Maropost with Order ID{' '}
-				<strong class="font-mono">{maropostActionResult.maropostOrderId}</strong> for in-stock items.
+				Created order in Maropost with Order ID{' '}
+				<strong class="font-mono">{maropostActionResult.maropostOrderId}</strong> (status{' '}
+				<strong>New</strong>) for in-stock items.
 				{#if maropostActionResult.childBackorder}
 					Remaining items were placed on linked backorder{' '}
 					<a
@@ -503,8 +493,9 @@
 					</a>.
 				{/if}
 			{:else}
-				Saved as Quote in Maropost with Order ID{' '}
-				<strong class="font-mono">{maropostActionResult.maropostOrderId}</strong>.
+				Created order in Maropost with Order ID{' '}
+				<strong class="font-mono">{maropostActionResult.maropostOrderId}</strong> (status{' '}
+				<strong>New</strong>).
 			{/if}
 			{#if maropostActionResult.warnings.length > 0}
 				<p class="mt-1 text-xs text-amber-800">
@@ -823,17 +814,15 @@
 		maropostSyncedAt={data.maropostSyncedAt}
 		maropostSyncError={data.maropostSyncError}
 		initialEntries={data.orderHistory}
-		orderEmails={liveOrderEmails}
+		orderEmails={data.orderEmails}
+		initialEmailsLastSyncedAt={data.emailsLastSyncedAt}
+		emailRefreshNonce={emailSyncNonce}
 		currentUserEmail={data.user?.email ?? null}
 		tenantDomains={data.tenantDomains}
 		quoteApprovals={data.quoteApprovals}
 		quoteSnapshotHashes={data.quoteSnapshotHashes}
 		bind:open={historyDrawerOpen}
 		bind:entryCount={historyEntryCount}
-		onOpenEmailConversations={() => {
-			historyDrawerOpen = false;
-			emailDrawerOpen = true;
-		}}
 	/>
 
 	<OrderForm
@@ -854,26 +843,10 @@
 		{fieldErrors}
 		formError={formError && formError !== displayedMaropostError ? formError : null}
 		cancelHref="/admin/orders"
-		emailCount={emailMessageCount ?? data.orderEmails.length}
-		historyCount={historyEntryCount ?? data.orderHistory.length + liveOrderEmails.length}
-		onOpenEmails={() => (emailDrawerOpen = true)}
+		historyCount={historyEntryCount ?? data.orderHistory.length + data.orderEmails.length}
 		onOpenHistory={() => (historyDrawerOpen = true)}
 		{canCreateMaropostOrder}
 		onCreateMaropostOrder={() => void openMaropostModal()}
-	/>
-
-	<OrderEmailConversationsSection
-		orderId={data.orderId}
-		orderNumber={data.orderNumber}
-		currentUserEmail={data.user?.email ?? null}
-		initialMessages={data.orderEmails}
-		initialLastSyncedAt={data.emailsLastSyncedAt}
-		refreshNonce={emailSyncNonce}
-		onMessagesChange={(msgs) => {
-			liveOrderEmails = msgs;
-		}}
-		bind:open={emailDrawerOpen}
-		bind:messageCount={emailMessageCount}
 	/>
 </div>
 

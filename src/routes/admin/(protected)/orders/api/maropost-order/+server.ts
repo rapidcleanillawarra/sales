@@ -114,7 +114,7 @@ export const POST: RequestHandler = async ({ request, locals, url, fetch }) => {
 					eventType: 'maropost_order_split',
 					category: 'maropost',
 					severity: 'success',
-					title: 'Split & created Quote in Maropost',
+					title: 'Split & created order in Maropost',
 					description: result.childBackorder
 						? `Maropost ID ${result.maropostOrderId} · Backorder ${result.childBackorder.orderNumber} created`
 						: `Maropost ID ${result.maropostOrderId}`,
@@ -152,7 +152,7 @@ export const POST: RequestHandler = async ({ request, locals, url, fetch }) => {
 					eventType: 'maropost_order_created',
 					category: 'maropost',
 					severity: 'success',
-					title: 'Created Quote in Maropost',
+					title: 'Created order in Maropost',
 					description: `Maropost Order ID: ${result.maropostOrderId}`,
 					actor,
 					metadata: {

@@ -945,7 +945,7 @@ export const actions: Actions = {
 				writeClient,
 				fetch,
 				orderId,
-				targetStatus: 'Quote',
+				targetStatus: 'New',
 				allowAnyCurrentStatus: true,
 				newCustomerPassword: validated.data.create_new_customer
 					? validated.data.new_customer_password

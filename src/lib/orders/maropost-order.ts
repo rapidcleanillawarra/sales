@@ -1003,7 +1003,7 @@ export function buildMaropostAddOrderPayload(
 
 	return {
 		OrderType: 'sales' as const,
-		OrderStatus: (params.orderStatus?.trim() || 'Quote') as string,
+		OrderStatus: (params.orderStatus?.trim() || 'New') as string,
 		Email: header.email,
 		BillCompany: header.billCompany,
 		BillCountry: header.billCountry,

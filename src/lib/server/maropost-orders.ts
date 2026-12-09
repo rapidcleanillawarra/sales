@@ -804,6 +804,8 @@ export async function executeOrderMaropostPush(params: {
 		return preSync;
 	}
 
+	const resolvedTargetStatus: OrderStatus = params.targetStatus ?? 'New';
+
 	const addOrderPayload = buildMaropostAddOrderPayload({
 		orderNumber: order.order_number,
 		rootOrderNumber: bundle.rootOrderNumber,
@@ -839,6 +841,7 @@ export async function executeOrderMaropostPush(params: {
 		shippingCost: Number(order.shipping_cost ?? 0),
 		taxInclusive: order.tax_inclusive,
 		taxFreeShipping: order.tax_free_shipping,
+		orderStatus: mapLocalStatusToMaropostOrderStatus(resolvedTargetStatus) ?? 'New',
 		lines: split.fulfillLines
 	});
 
@@ -857,7 +860,6 @@ export async function executeOrderMaropostPush(params: {
 
 	const { maropostOrderId, maropostResponse, warningMessages } = submitted;
 	const syncedAt = new Date().toISOString();
-	const resolvedTargetStatus: OrderStatus = params.targetStatus ?? 'Quote';
 
 	const parentTotals = calculateOrderTotals(split.fulfillLines, {
 		taxInclusive: order.tax_inclusive,

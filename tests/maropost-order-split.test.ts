@@ -281,7 +281,7 @@ describe('buildNextBackorderNumber and buildMaropostAddOrderPayload', () => {
 		assert.ok(buildNextBackorderNumber('VERY-LONG-ORDER-NUMBER', []).length <= 15);
 	});
 
-	it('builds valid AddOrder payload without OrderID (auto-generated), OrderType sales, OrderStatus Quote, ISO2 countries, and CustomerRef1', () => {
+	it('builds valid AddOrder payload without OrderID (auto-generated), OrderType sales, OrderStatus New by default, ISO2 countries, and CustomerRef1', () => {
 		const payload = buildMaropostAddOrderPayload({
 			orderNumber: 'SO-00042-B1',
 			rootOrderNumber: 'SO-00042',
@@ -334,7 +334,7 @@ describe('buildNextBackorderNumber and buildMaropostAddOrderPayload', () => {
 
 		assert.equal('OrderID' in payload, false);
 		assert.equal(payload.OrderType, 'sales');
-		assert.equal(payload.OrderStatus, 'Quote');
+		assert.equal(payload.OrderStatus, 'New');
 		assert.equal(payload.BillCompany, 'Jane Doe');
 		assert.equal(payload.ShipCompany, 'Jane Doe');
 		assert.equal(payload.BillCountry, 'AU');
@@ -394,7 +394,7 @@ describe('buildNextBackorderNumber and buildMaropostAddOrderPayload', () => {
 
 		assert.equal('OrderID' in rootPayload, false);
 		assert.equal(rootPayload.OrderType, 'sales');
-		assert.equal(rootPayload.OrderStatus, 'Quote');
+		assert.equal(rootPayload.OrderStatus, 'New');
 		assert.equal((rootPayload as Record<string, unknown>).CustomerRef1, 'SO-00042');
 		assert.match(String((rootPayload as Record<string, unknown>).InternalOrderNotes), /Sales App Order: SO-00042/);
 	});

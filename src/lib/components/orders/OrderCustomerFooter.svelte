@@ -21,9 +21,7 @@
 		orderStatus?: OrderStatus;
 		orderStatusOptions?: readonly OrderStatus[];
 		statusError?: string | null;
-		emailCount?: number | null;
 		historyCount?: number | null;
-		onOpenEmails?: (() => void) | null;
 		onOpenHistory?: (() => void) | null;
 		onSelectCustomer: (customer: CustomerSearchOption) => void;
 		onClearCustomer: () => void;
@@ -50,9 +48,7 @@
 		orderStatus = $bindable<OrderStatus>('For Review'),
 		orderStatusOptions = [],
 		statusError = null,
-		emailCount = null,
 		historyCount = null,
-		onOpenEmails = null,
 		onOpenHistory = null,
 		onSelectCustomer,
 		onClearCustomer,
@@ -533,7 +529,7 @@
 			</div>
 		</div>
 
-		{#if showStatusControl || onOpenEmails || onOpenHistory}
+		{#if showStatusControl || onOpenHistory}
 			<div class="flex shrink-0 flex-wrap items-center gap-2">
 				{#if showStatusControl}
 					<div class="flex items-center gap-1.5">
@@ -556,52 +552,28 @@
 					</div>
 				{/if}
 
-				{#if showStatusControl && (onOpenEmails || onOpenHistory)}
+				{#if showStatusControl && onOpenHistory}
 					<span class="hidden h-5 w-px bg-slate-200 sm:block" aria-hidden="true"></span>
 				{/if}
 
-				{#if onOpenEmails || onOpenHistory}
-					<div class="flex items-center gap-1.5">
-						{#if onOpenEmails}
-							<button
-								type="button"
-								onclick={onOpenEmails}
-								class="inline-flex min-h-9.5 items-center justify-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50"
-							>
-								<svg class="h-3.5 w-3.5 text-slate-500" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-									<path
-										stroke-linecap="round"
-										stroke-linejoin="round"
-										d="M21.75 6.75v10.5a2.25 2.25 0 0 1-2.25 2.25h-15a2.25 2.25 0 0 1-2.25-2.25V6.75m19.5 0A2.25 2.25 0 0 0 19.5 4.5h-15a2.25 2.25 0 0 0-2.25 2.25m19.5 0v.243a2.25 2.25 0 0 1-1.07 1.916l-7.5 4.615a2.25 2.25 0 0 1-2.36 0L3.32 8.91a2.25 2.25 0 0 1-1.07-1.916V6.75"
-									/>
-								</svg>
-								<span>Emails</span>
-								<span class="inline-flex items-center rounded-full bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-700 tabular-nums">
-									{emailCount ?? 0}
-								</span>
-							</button>
-						{/if}
-
-						{#if onOpenHistory}
-							<button
-								type="button"
-								onclick={onOpenHistory}
-								class="inline-flex min-h-9.5 items-center justify-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50"
-							>
-								<svg class="h-3.5 w-3.5 text-slate-500" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-									<path
-										stroke-linecap="round"
-										stroke-linejoin="round"
-										d="M12 6v6h4.5m4.5 0a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z"
-									/>
-								</svg>
-								<span>History</span>
-								<span class="inline-flex items-center rounded-full bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-700 tabular-nums">
-									{historyCount ?? 0}
-								</span>
-							</button>
-						{/if}
-					</div>
+				{#if onOpenHistory}
+					<button
+						type="button"
+						onclick={onOpenHistory}
+						class="inline-flex min-h-9.5 items-center justify-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50"
+					>
+						<svg class="h-3.5 w-3.5 text-slate-500" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+							<path
+								stroke-linecap="round"
+								stroke-linejoin="round"
+								d="M12 6v6h4.5m4.5 0a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z"
+							/>
+						</svg>
+						<span>History</span>
+						<span class="inline-flex items-center rounded-full bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-700 tabular-nums">
+							{historyCount ?? 0}
+						</span>
+					</button>
 				{/if}
 			</div>
 		{/if}

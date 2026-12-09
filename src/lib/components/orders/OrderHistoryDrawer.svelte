@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { fade, fly } from 'svelte/transition';
 	import { formatCurrency } from '#lib/orders/constants.ts';
-	import type { OrderEmailMessage } from '#lib/orders/order-emails.ts';
+	import { splitQuotedEmailBody, type OrderEmailMessage } from '#lib/orders/order-emails.ts';
 	import {
 		ORDER_HISTORY_CATEGORY_LABELS,
 		countOrderHistoryByCategory,
@@ -32,6 +32,8 @@
 		maropostSyncError?: string | null;
 		initialEntries: OrderHistoryEntry[];
 		orderEmails?: OrderEmailMessage[];
+		initialEmailsLastSyncedAt?: string | null;
+		emailRefreshNonce?: number;
 		currentUserEmail?: string | null;
 		tenantDomains?: string[];
 		quoteApprovals: OrderQuoteApprovalSummary[];
@@ -41,7 +43,6 @@
 		};
 		open?: boolean;
 		entryCount?: number | null;
-		onOpenEmailConversations?: () => void;
 	}
 
 	let {
@@ -55,24 +56,34 @@
 		maropostSyncError = null,
 		initialEntries,
 		orderEmails = [],
+		initialEmailsLastSyncedAt = null,
+		emailRefreshNonce = 0,
 		currentUserEmail = null,
 		tenantDomains = [],
 		quoteApprovals,
 		quoteSnapshotHashes,
 		open = $bindable(false),
-		entryCount = $bindable<number | null>(null),
-		onOpenEmailConversations
+		entryCount = $bindable<number | null>(null)
 	}: Props = $props();
 
 	let entries = $state<OrderHistoryEntry[]>([]);
 	let localEmails = $state<OrderEmailMessage[]>([]);
+	let emailsLastSyncedAt = $state<string | null>(null);
+	let emailSyncing = $state(false);
+	let emailSyncError = $state<string | null>(null);
+	let emailSyncWarnings = $state<string[]>([]);
 	let activeFilter = $state<OrderHistoryFilter>('all');
 	let expandedEntryIds = $state<number[]>([]);
+	let expandedQuotedEntryIds = $state<number[]>([]);
 	let refreshing = $state(false);
 	let refreshError = $state<string | null>(null);
 	let noteInput = $state('');
 	let noteSubmitting = $state(false);
 	let noteError = $state<string | null>(null);
+
+	let hydratedOrderId: number | null = null;
+	let autoSyncedOrderId: number | null = null;
+	let lastEmailRefreshNonce = 0;
 
 	$effect(() => {
 		entries = initialEntries;
@@ -80,6 +91,34 @@
 
 	$effect(() => {
 		localEmails = orderEmails;
+	});
+
+	$effect(() => {
+		if (hydratedOrderId !== orderId) {
+			hydratedOrderId = orderId;
+			emailsLastSyncedAt = initialEmailsLastSyncedAt;
+			emailSyncError = null;
+			emailSyncWarnings = [];
+			expandedQuotedEntryIds = [];
+		}
+	});
+
+	$effect(() => {
+		if (autoSyncedOrderId === orderId) return;
+		autoSyncedOrderId = orderId;
+
+		const lastMs = initialEmailsLastSyncedAt ? Date.parse(initialEmailsLastSyncedAt) : NaN;
+		const isStale = !Number.isFinite(lastMs) || Date.now() - lastMs >= 60_000;
+		if (isStale) {
+			void syncOrderEmails(false);
+		}
+	});
+
+	$effect(() => {
+		if (emailRefreshNonce > lastEmailRefreshNonce) {
+			lastEmailRefreshNonce = emailRefreshNonce;
+			void syncOrderEmails(true);
+		}
 	});
 
 	const mergedEntries = $derived(
@@ -197,12 +236,57 @@
 		}
 	}
 
+	async function syncOrderEmails(force: boolean): Promise<OrderEmailMessage[] | null> {
+		if (emailSyncing) return null;
+		emailSyncing = true;
+		emailSyncError = null;
+
+		try {
+			const res = await fetch('/admin/orders/api/emails', {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({ orderId, force })
+			});
+
+			const payload = (await res.json().catch(() => ({}))) as {
+				ok?: boolean;
+				messages?: OrderEmailMessage[];
+				warnings?: string[];
+				lastSyncedAt?: string | null;
+				error?: string;
+			};
+
+			if (!res.ok) {
+				emailSyncError = payload.error || `Failed to sync emails (HTTP ${res.status}).`;
+				return null;
+			}
+
+			if (payload.lastSyncedAt !== undefined) {
+				emailsLastSyncedAt = payload.lastSyncedAt;
+			}
+			emailSyncWarnings = Array.isArray(payload.warnings) ? payload.warnings : [];
+
+			if (Array.isArray(payload.messages)) {
+				localEmails = payload.messages;
+				return payload.messages;
+			}
+			return null;
+		} catch (err) {
+			emailSyncError =
+				err instanceof Error ? err.message : 'Network error while syncing email conversations.';
+			return null;
+		} finally {
+			emailSyncing = false;
+		}
+	}
+
 	async function refreshHistory() {
 		if (refreshing) return;
 		refreshing = true;
 		refreshError = null;
 
 		try {
+			const syncedMessages = await syncOrderEmails(true);
 			const res = await fetch(`/admin/orders/api/history?orderId=${orderId}`);
 			const payload = (await res.json().catch(() => ({}))) as {
 				ok?: boolean;
@@ -217,7 +301,9 @@
 			}
 
 			entries = payload.entries;
-			if (Array.isArray(payload.orderEmails)) {
+			if (syncedMessages) {
+				localEmails = syncedMessages;
+			} else if (Array.isArray(payload.orderEmails)) {
 				localEmails = payload.orderEmails;
 			}
 		} catch (err) {
@@ -276,6 +362,14 @@
 			expandedEntryIds = expandedEntryIds.filter((item) => item !== id);
 		} else {
 			expandedEntryIds = [...expandedEntryIds, id];
+		}
+	}
+
+	function toggleQuotedEmail(entryId: number) {
+		if (expandedQuotedEntryIds.includes(entryId)) {
+			expandedQuotedEntryIds = expandedQuotedEntryIds.filter((item) => item !== entryId);
+		} else {
+			expandedQuotedEntryIds = [...expandedQuotedEntryIds, entryId];
 		}
 	}
 
@@ -430,17 +524,25 @@
 					</div>
 					<p class="mt-1 text-xs text-slate-500">
 						Chronological audit log of status updates, superadmin reviews, emails, quotes, Maropost syncs, edits, and notes (Sydney time).
+						{#if emailSyncing}
+							· <span class="font-medium text-slate-700">Syncing mailbox emails...</span>
+						{:else if emailsLastSyncedAt}
+							· Emails synced:{' '}
+							<span class="font-medium text-slate-700">
+								{formatHistorySydneyDateTime(emailsLastSyncedAt)}
+							</span>
+						{/if}
 					</p>
 				</div>
 
 				<div class="flex shrink-0 items-center gap-2">
 					<button
 						type="button"
-						disabled={refreshing}
+						disabled={refreshing || emailSyncing}
 						onclick={() => void refreshHistory()}
 						class="inline-flex min-h-9 items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-60"
 					>
-						{#if refreshing}
+						{#if refreshing || emailSyncing}
 							<span
 								class="inline-block h-3.5 w-3.5 animate-spin rounded-full border-2 border-slate-300 border-t-slate-700"
 								aria-hidden="true"
@@ -546,6 +648,24 @@
 				{#if refreshError}
 					<div class="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900" role="alert">
 						{refreshError}
+					</div>
+				{/if}
+
+				{#if emailSyncError}
+					<div class="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900" role="alert">
+						<p class="font-semibold">Unable to refresh email conversations</p>
+						<p class="mt-0.5">{emailSyncError}</p>
+					</div>
+				{/if}
+
+				{#if emailSyncWarnings.length > 0}
+					<div class="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900" role="status">
+						<p class="font-semibold">Some mailboxes reported email sync warnings</p>
+						<ul class="mt-1 list-disc space-y-0.5 pl-4">
+							{#each emailSyncWarnings as warning, idx (idx)}
+								<li>{warning}</li>
+							{/each}
+						</ul>
 					</div>
 				{/if}
 
@@ -797,35 +917,40 @@
 													{/if}
 
 													{#if entry.metadata.emailBodyText}
-														<div class="space-y-1">
+														{@const bodyParts = splitQuotedEmailBody(entry.metadata.emailBodyText)}
+														{@const isQuotedExpanded = expandedQuotedEntryIds.includes(entry.id)}
+														<div class="space-y-1.5">
 															<div class="font-semibold text-slate-800">Message</div>
 															<div class="max-h-60 overflow-y-auto whitespace-pre-line rounded border border-slate-200 bg-white p-2.5 text-xs leading-relaxed text-slate-800">
-																{entry.metadata.emailBodyText}
+																{bodyParts.latestText || entry.metadata.emailBodyText}
 															</div>
+															{#if bodyParts.quotedText}
+																<button
+																	type="button"
+																	onclick={() => toggleQuotedEmail(entry.id)}
+																	class="text-[11px] font-medium text-indigo-700 hover:text-indigo-900 hover:underline"
+																>
+																	{isQuotedExpanded ? 'Hide quoted text' : 'Show quoted text'}
+																</button>
+																{#if isQuotedExpanded}
+																	<div class="max-h-56 overflow-y-auto whitespace-pre-line rounded border border-slate-200/80 bg-white/80 p-2.5 text-[11px] leading-relaxed text-slate-600">
+																		{bodyParts.quotedText}
+																	</div>
+																{/if}
+															{/if}
 														</div>
 													{/if}
 
-													{#if entry.eventType === 'email_conversation' && (entry.metadata.outlookWebLink || onOpenEmailConversations)}
+													{#if entry.eventType === 'email_conversation' && entry.metadata.outlookWebLink}
 														<div class="flex flex-wrap items-center gap-3 pt-1">
-															{#if entry.metadata.outlookWebLink}
-																<a
-																	href={entry.metadata.outlookWebLink}
-																	target="_blank"
-																	rel="noopener noreferrer"
-																	class="inline-flex items-center gap-1 font-semibold text-indigo-700 underline hover:text-indigo-900"
-																>
-																	Open in Outlook
-																</a>
-															{/if}
-															{#if onOpenEmailConversations}
-																<button
-																	type="button"
-																	onclick={onOpenEmailConversations}
-																	class="font-semibold text-slate-700 underline hover:text-slate-900"
-																>
-																	Open Email Conversations
-																</button>
-															{/if}
+															<a
+																href={entry.metadata.outlookWebLink}
+																target="_blank"
+																rel="noopener noreferrer"
+																class="inline-flex items-center gap-1 font-semibold text-indigo-700 underline hover:text-indigo-900"
+															>
+																Open in Outlook
+															</a>
 														</div>
 													{/if}
 

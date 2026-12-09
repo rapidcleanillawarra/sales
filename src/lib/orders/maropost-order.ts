@@ -1,5 +1,10 @@
-import { countryNameToIso2 } from '#lib/customers/constants.ts';
-import type { OrderLineDraft } from './constants.ts';
+import { countryNameToIso2, iso2ToCountryName } from '#lib/customers/constants.ts';
+import {
+	ORDER_FIELD_LIMITS,
+	type OrderLineDraft,
+	type OrderLineStatus,
+	type OrderStatus
+} from './constants.ts';
 import {
 	calculateLineGrossProfit,
 	calculateLineMetrics,
@@ -333,6 +338,69 @@ export function canConvertMaropostQuoteToNewOrder(params: {
 		params.maropostOrderId.trim().length > 0 &&
 		params.status.trim() === 'Quote'
 	);
+}
+
+export const MAROPOST_SOURCE_OF_TRUTH_STATUSES = new Set<OrderStatus>([
+	'New',
+	'Pending',
+	'Pick',
+	'Pack',
+	'Dispatched',
+	'Completed',
+	'Cancelled'
+]);
+
+export function isOrderMaropostSourceOfTruth(params: {
+	status: string;
+	maropostOrderId: string | null | undefined;
+}): boolean {
+	return (
+		typeof params.maropostOrderId === 'string' &&
+		params.maropostOrderId.trim().length > 0 &&
+		MAROPOST_SOURCE_OF_TRUTH_STATUSES.has(params.status.trim() as OrderStatus)
+	);
+}
+
+const MAROPOST_TO_LOCAL_STATUS_MAP: Record<string, OrderStatus> = {
+	new: 'New',
+	pick: 'Pick',
+	pack: 'Pack',
+	dispatched: 'Dispatched',
+	completed: 'Completed',
+	cancelled: 'Cancelled',
+	canceled: 'Cancelled',
+	quote: 'Quote',
+	'on hold': 'Pending',
+	pending: 'Pending',
+	'pending pickup': 'Pending',
+	'pending dispatch': 'Pending',
+	uncommitted: 'Pending',
+	'new backorder': 'Pending',
+	'backorder approved': 'Pending'
+};
+
+export function mapMaropostOrderStatusToLocalStatus(
+	remoteStatus: string | null | undefined,
+	fallbackStatus: OrderStatus = 'New'
+): OrderStatus {
+	const normalized = (remoteStatus ?? '').trim().toLowerCase();
+	if (!normalized) return fallbackStatus;
+	return MAROPOST_TO_LOCAL_STATUS_MAP[normalized] ?? fallbackStatus;
+}
+
+export function extractRemoteMaropostStatusFromResponse(maropostResponse: unknown): string | null {
+	if (!maropostResponse || typeof maropostResponse !== 'object' || Array.isArray(maropostResponse)) {
+		return null;
+	}
+	const orderField = (maropostResponse as { Order?: unknown }).Order;
+	const firstOrder = Array.isArray(orderField) ? orderField[0] : orderField;
+	if (!firstOrder || typeof firstOrder !== 'object' || Array.isArray(firstOrder)) {
+		return null;
+	}
+	const rawStatus = (firstOrder as { OrderStatus?: unknown }).OrderStatus;
+	if (typeof rawStatus !== 'string') return null;
+	const trimmed = rawStatus.trim();
+	return trimmed || null;
 }
 
 export function isMaropostCustomerNotFoundMessage(text: string): boolean {
@@ -1123,5 +1191,678 @@ export function buildMaropostChangeOrderStatusPayload(params: {
 	return {
 		OrderID: params.maropostOrderId.trim().slice(0, 15),
 		OrderStatus: params.orderStatus.trim()
+	};
+}
+
+export interface RemoteMaropostFullOrderLineLike extends RemoteMaropostOrderLineLike {
+	BackorderQuantity?: string | number;
+	CouponDiscount?: string | number;
+	TaxFree?: string | boolean;
+	WarehouseName?: string;
+}
+
+export interface RemoteMaropostOrderAddressLike {
+	BillFirstName?: string;
+	BillLastName?: string;
+	BillCompany?: string;
+	BillStreet1?: string;
+	BillStreet2?: string;
+	BillStreetLine1?: string;
+	BillStreetLine2?: string;
+	BillCity?: string;
+	BillState?: string;
+	BillPostCode?: string;
+	BillCountry?: string;
+	BillContactPhone?: string;
+	BillPhone?: string;
+	BillFax?: string;
+	ShipFirstName?: string;
+	ShipLastName?: string;
+	ShipCompany?: string;
+	ShipStreet1?: string;
+	ShipStreet2?: string;
+	ShipStreetLine1?: string;
+	ShipStreetLine2?: string;
+	ShipCity?: string;
+	ShipState?: string;
+	ShipPostCode?: string;
+	ShipCountry?: string;
+	ShipContactPhone?: string;
+	ShipPhone?: string;
+	ShipFax?: string;
+	[key: string]: unknown;
+}
+
+export interface RemoteMaropostOrderPaymentLike {
+	Amount?: string | number;
+	PaymentAmount?: string | number;
+	[key: string]: unknown;
+}
+
+export interface RemoteMaropostFullOrderLike {
+	OrderID?: string;
+	OrderType?: string;
+	OrderStatus?: string;
+	Email?: string;
+	PurchaseOrderNumber?: string;
+	DateRequired?: string;
+	SalesChannel?: string;
+	ShippingOption?: string;
+	ShippingTotal?: string | number;
+	ShippingDiscount?: string | number;
+	TaxInclusive?: string | boolean;
+	TaxFreeShipping?: string | boolean;
+	SurchargeTotal?: string | number;
+	GrandTotal?: string | number;
+	InternalOrderNotes?: string;
+	DeliveryInstruction?: string;
+	BillFirstName?: string;
+	BillLastName?: string;
+	BillCompany?: string;
+	BillStreet1?: string;
+	BillStreet2?: string;
+	BillStreetLine1?: string;
+	BillStreetLine2?: string;
+	BillCity?: string;
+	BillState?: string;
+	BillPostCode?: string;
+	BillCountry?: string;
+	BillContactPhone?: string;
+	BillPhone?: string;
+	BillFax?: string;
+	ShipFirstName?: string;
+	ShipLastName?: string;
+	ShipCompany?: string;
+	ShipStreet1?: string;
+	ShipStreet2?: string;
+	ShipStreetLine1?: string;
+	ShipStreetLine2?: string;
+	ShipCity?: string;
+	ShipState?: string;
+	ShipPostCode?: string;
+	ShipCountry?: string;
+	ShipContactPhone?: string;
+	ShipPhone?: string;
+	ShipFax?: string;
+	BillAddress?: RemoteMaropostOrderAddressLike | RemoteMaropostOrderAddressLike[];
+	ShipAddress?: RemoteMaropostOrderAddressLike | RemoteMaropostOrderAddressLike[];
+	OrderPayment?: RemoteMaropostOrderPaymentLike | RemoteMaropostOrderPaymentLike[];
+	OrderLine?: RemoteMaropostFullOrderLineLike | RemoteMaropostFullOrderLineLike[];
+	[key: string]: unknown;
+}
+
+export interface MaropostPullSyncExistingOrder {
+	status: string;
+	sales_channel: string;
+	billing_first_name: string | null;
+	billing_last_name: string | null;
+	billing_company: string | null;
+	billing_street_address: string | null;
+	billing_street_address_2: string | null;
+	billing_country: string;
+	billing_postal_code: string | null;
+	billing_suburb_city: string | null;
+	billing_state: string | null;
+	billing_phone: string | null;
+	billing_fax: string | null;
+	billing_email: string | null;
+	purchase_order_number: string | null;
+	date_required: string | null;
+	shipping_first_name: string | null;
+	shipping_last_name: string | null;
+	shipping_company: string | null;
+	shipping_street_address: string | null;
+	shipping_street_address_2: string | null;
+	shipping_country: string;
+	shipping_postal_code: string | null;
+	shipping_suburb_city: string | null;
+	shipping_state: string | null;
+	shipping_phone: string | null;
+	shipping_fax: string | null;
+	customer_instructions: string | null;
+	internal_notes: string | null;
+	tax_inclusive: boolean;
+	tax_rate: number;
+	shipping_option: string;
+	shipping_discount_amount: number;
+	shipping_cost: number;
+	tax_free_shipping: boolean;
+	surcharge_percent: number;
+	amount_paid: number;
+}
+
+export interface MaropostPullSyncExistingLine {
+	id: number;
+	sku: string;
+	warehouse: string;
+	buy_price: number;
+	tax_free: boolean;
+	image_url: string | null;
+	ignore_backorder: boolean;
+}
+
+export interface MaropostSyncedOrderPatch {
+	status: OrderStatus;
+	sales_channel: string;
+	billing_first_name: string | null;
+	billing_last_name: string | null;
+	billing_company: string | null;
+	billing_street_address: string | null;
+	billing_street_address_2: string | null;
+	billing_country: string;
+	billing_postal_code: string | null;
+	billing_suburb_city: string | null;
+	billing_state: string | null;
+	billing_phone: string | null;
+	billing_fax: string | null;
+	billing_email: string | null;
+	purchase_order_number: string | null;
+	date_required: string | null;
+	shipping_first_name: string | null;
+	shipping_last_name: string | null;
+	shipping_company: string | null;
+	shipping_street_address: string | null;
+	shipping_street_address_2: string | null;
+	shipping_country: string;
+	shipping_postal_code: string | null;
+	shipping_suburb_city: string | null;
+	shipping_state: string | null;
+	shipping_phone: string | null;
+	shipping_fax: string | null;
+	customer_instructions: string | null;
+	internal_notes: string | null;
+	tax_inclusive: boolean;
+	tax_rate: number;
+	shipping_option: string;
+	shipping_discount_amount: number;
+	shipping_cost: number;
+	tax_free_shipping: boolean;
+	product_subtotal: number;
+	shipping_subtotal: number;
+	discount_subtotal: number;
+	surcharge_percent: number;
+	surcharge_amount: number;
+	tax_amount: number;
+	grand_total: number;
+	amount_paid: number;
+	amount_owed: number;
+}
+
+export interface MaropostSyncedOrderLine {
+	id: number | null;
+	sort_order: number;
+	status: OrderLineStatus;
+	qty: number;
+	bko: number;
+	sku: string;
+	name: string;
+	warehouse: string;
+	buy_price: number;
+	unit_price: number;
+	discount_type: 'percent' | 'amount';
+	discount_percent: number;
+	discount_amount: number;
+	coupon_discount: number;
+	line_total: number;
+	tax_free: boolean;
+	line_note: string | null;
+	image_url: string | null;
+	ignore_backorder: boolean;
+}
+
+export interface MaropostOrderPullSyncMapping {
+	orderPatch: MaropostSyncedOrderPatch;
+	lines: MaropostSyncedOrderLine[];
+	rawMaropostStatus: string | null;
+	mappedStatus: OrderStatus;
+}
+
+function firstAddressBlock(
+	raw: RemoteMaropostOrderAddressLike | RemoteMaropostOrderAddressLike[] | undefined
+): RemoteMaropostOrderAddressLike | null {
+	if (!raw) return null;
+	const item = Array.isArray(raw) ? raw[0] : raw;
+	return item && typeof item === 'object' ? item : null;
+}
+
+function readPresentField(
+	sources: Array<Record<string, unknown> | null | undefined>,
+	keys: readonly string[]
+): { present: boolean; value: string } {
+	let sawPresent = false;
+	for (const source of sources) {
+		if (!source) continue;
+		for (const key of keys) {
+			if (key in source && source[key] !== undefined && source[key] !== null) {
+				sawPresent = true;
+				const str = String(source[key]).trim();
+				if (str.length > 0) {
+					return { present: true, value: str };
+				}
+			}
+		}
+	}
+	return { present: sawPresent, value: '' };
+}
+
+function resolveNullableTextField(
+	sources: Array<Record<string, unknown> | null | undefined>,
+	keys: readonly string[],
+	maxLen: number,
+	fallback: string | null
+): string | null {
+	const found = readPresentField(sources, keys);
+	if (!found.present) return fallback;
+	if (!found.value) return null;
+	return found.value.slice(0, maxLen);
+}
+
+function parseMaropostDateRequired(raw: unknown, fallback: string | null): string | null {
+	if (raw === undefined || raw === null) return fallback;
+	const trimmed = String(raw).trim();
+	if (!trimmed || trimmed.startsWith('0000-00-00')) return null;
+	const match = /^(\d{4}-\d{2}-\d{2})/.exec(trimmed);
+	return match ? match[1] : null;
+}
+
+function parseOptionalFiniteNumber(raw: unknown): number | null {
+	if (raw === undefined || raw === null || raw === '') return null;
+	const num = Number(raw);
+	return Number.isFinite(num) ? num : null;
+}
+
+function lookupCatalogImage(
+	catalogImageBySku:
+		| ReadonlyMap<string, string | null>
+		| Record<string, string | null>
+		| undefined,
+	sku: string
+): string | null {
+	if (!catalogImageBySku) return null;
+	const key = sku.trim().toLowerCase();
+	if (!key) return null;
+	if (catalogImageBySku instanceof Map) {
+		return catalogImageBySku.get(key) ?? null;
+	}
+	return (catalogImageBySku as Record<string, string | null>)[key] ?? null;
+}
+
+export function mapMaropostOrderToLocalSyncPatch(params: {
+	remoteOrder: RemoteMaropostFullOrderLike;
+	existingOrder: MaropostPullSyncExistingOrder;
+	existingLines: readonly MaropostPullSyncExistingLine[];
+	catalogImageBySku?: ReadonlyMap<string, string | null> | Record<string, string | null>;
+}): MaropostOrderPullSyncMapping {
+	const { remoteOrder, existingOrder, existingLines, catalogImageBySku } = params;
+
+	const rawMaropostStatus =
+		typeof remoteOrder.OrderStatus === 'string' ? remoteOrder.OrderStatus.trim() || null : null;
+	const fallbackStatus = (existingOrder.status.trim() as OrderStatus) || 'New';
+	const mappedStatus = mapMaropostOrderStatusToLocalStatus(rawMaropostStatus, fallbackStatus);
+
+	const billBlock = firstAddressBlock(remoteOrder.BillAddress);
+	const shipBlock = firstAddressBlock(remoteOrder.ShipAddress);
+	const billSources: Array<Record<string, unknown> | null> = [billBlock, remoteOrder];
+	const shipSources: Array<Record<string, unknown> | null> = [shipBlock, remoteOrder];
+
+	const billCountryField = readPresentField(billSources, ['BillCountry']);
+	const billingCountry = billCountryField.present
+		? iso2ToCountryName(billCountryField.value || 'Australia')
+		: existingOrder.billing_country || 'Australia';
+
+	const shipCountryField = readPresentField(shipSources, ['ShipCountry']);
+	const shippingCountry = shipCountryField.present
+		? iso2ToCountryName(shipCountryField.value || 'Australia')
+		: existingOrder.shipping_country || 'Australia';
+
+	const salesChannelField = readPresentField([remoteOrder], ['SalesChannel']);
+	const salesChannel = salesChannelField.value || existingOrder.sales_channel;
+
+	const shippingOptionField = readPresentField([remoteOrder], ['ShippingOption']);
+	const shippingOption = shippingOptionField.value
+		? shippingOptionField.value.slice(0, ORDER_FIELD_LIMITS.shipping_option)
+		: existingOrder.shipping_option;
+
+	const parsedShippingCost = parseOptionalFiniteNumber(remoteOrder.ShippingTotal);
+	const shippingCost =
+		parsedShippingCost !== null
+			? roundTo(Math.max(0, parsedShippingCost), 2)
+			: roundTo(Math.max(0, Number(existingOrder.shipping_cost ?? 0)), 2);
+
+	const parsedShippingDiscount = parseOptionalFiniteNumber(remoteOrder.ShippingDiscount);
+	const shippingDiscountAmount =
+		parsedShippingDiscount !== null
+			? roundTo(Math.max(0, parsedShippingDiscount), 2)
+			: roundTo(Math.max(0, Number(existingOrder.shipping_discount_amount ?? 0)), 2);
+
+	const taxInclusive =
+		remoteOrder.TaxInclusive !== undefined && remoteOrder.TaxInclusive !== null
+			? parseMaropostBool(remoteOrder.TaxInclusive)
+			: Boolean(existingOrder.tax_inclusive);
+
+	const taxFreeShipping =
+		remoteOrder.TaxFreeShipping !== undefined && remoteOrder.TaxFreeShipping !== null
+			? parseMaropostBool(remoteOrder.TaxFreeShipping)
+			: Boolean(existingOrder.tax_free_shipping);
+
+	let amountPaid = roundTo(Math.max(0, Number(existingOrder.amount_paid ?? 0)), 2);
+	if (remoteOrder.OrderPayment !== undefined) {
+		const paymentList = Array.isArray(remoteOrder.OrderPayment)
+			? remoteOrder.OrderPayment
+			: remoteOrder.OrderPayment
+				? [remoteOrder.OrderPayment]
+				: [];
+		const sumPaid = paymentList.reduce((sum, payment) => {
+			if (!payment || typeof payment !== 'object') return sum;
+			const amount = parseOptionalFiniteNumber(payment.Amount ?? payment.PaymentAmount);
+			return amount !== null && amount > 0 ? sum + amount : sum;
+		}, 0);
+		amountPaid = roundTo(Math.max(0, sumPaid), 2);
+	}
+
+	const rawLines = Array.isArray(remoteOrder.OrderLine)
+		? remoteOrder.OrderLine
+		: remoteOrder.OrderLine
+			? [remoteOrder.OrderLine]
+			: [];
+
+	const usedExistingLineIds = new Set<number>();
+	const mappedLines: MaropostSyncedOrderLine[] = [];
+
+	for (const r of rawLines) {
+		if (!r || typeof r !== 'object') continue;
+		const sku = typeof r.SKU === 'string' ? r.SKU.trim().slice(0, ORDER_FIELD_LIMITS.sku) : '';
+		if (!sku) continue;
+
+		const skuLower = sku.toLowerCase();
+		const matched = existingLines.find(
+			(line) => !usedExistingLineIds.has(line.id) && line.sku.trim().toLowerCase() === skuLower
+		);
+		if (matched) {
+			usedExistingLineIds.add(matched.id);
+		}
+
+		const rawName = typeof r.ProductName === 'string' ? r.ProductName.trim() : '';
+		const name = (rawName || sku).slice(0, ORDER_FIELD_LIMITS.line_name);
+		const qty = Math.max(0, Math.trunc(parseOptionalFiniteNumber(r.Quantity) ?? 0));
+		const bko = Math.max(0, Math.trunc(parseOptionalFiniteNumber(r.BackorderQuantity) ?? 0));
+		const unitPrice = roundTo(Math.max(0, parseOptionalFiniteNumber(r.UnitPrice) ?? 0), 4);
+		const parsedCost = parseOptionalFiniteNumber(r.CostPrice);
+		const buyPrice =
+			parsedCost !== null && parsedCost > 0
+				? roundTo(parsedCost, 4)
+				: roundTo(Math.max(0, Number(matched?.buy_price ?? 0)), 4);
+
+		const pctDiscount = roundTo(
+			Math.min(100, Math.max(0, parseOptionalFiniteNumber(r.PercentDiscount) ?? 0)),
+			2
+		);
+		const prodDiscount = roundTo(Math.max(0, parseOptionalFiniteNumber(r.ProductDiscount) ?? 0), 2);
+
+		let discountType: 'percent' | 'amount' = 'percent';
+		let discountPercent = 0;
+		let discountAmount = 0;
+		if (pctDiscount > 0) {
+			discountType = 'percent';
+			discountPercent = pctDiscount;
+		} else if (prodDiscount > 0) {
+			discountType = 'amount';
+			discountAmount = prodDiscount;
+		}
+
+		const couponDiscount = roundTo(Math.max(0, parseOptionalFiniteNumber(r.CouponDiscount) ?? 0), 2);
+		const taxFree =
+			r.TaxFree !== undefined && r.TaxFree !== null
+				? parseMaropostBool(r.TaxFree)
+				: Boolean(matched?.tax_free ?? false);
+
+		const rawNote = typeof r.ItemNotes === 'string' ? r.ItemNotes.trim() : '';
+		const lineNote = rawNote ? rawNote.slice(0, ORDER_FIELD_LIMITS.line_note) : null;
+
+		const warehouse =
+			(typeof r.WarehouseName === 'string' ? r.WarehouseName.trim() : '') ||
+			matched?.warehouse ||
+			'Rapidclean';
+
+		const lineStatus: OrderLineStatus =
+			mappedStatus === 'Dispatched' || mappedStatus === 'Completed'
+				? 'Dispatched'
+				: mappedStatus === 'Cancelled'
+					? 'Cancelled'
+					: bko > 0 && qty === 0
+						? 'Backorder'
+						: 'New';
+
+		const metrics = calculateLineMetrics({
+			qty,
+			unit_price: unitPrice,
+			discount_type: discountType,
+			discount_percent: discountPercent,
+			discount_amount: discountAmount,
+			coupon_discount: couponDiscount,
+			tax_free: taxFree
+		});
+
+		const imageUrl = matched?.image_url ?? lookupCatalogImage(catalogImageBySku, sku) ?? null;
+
+		mappedLines.push({
+			id: matched?.id ?? null,
+			sort_order: mappedLines.length,
+			status: lineStatus,
+			qty,
+			bko,
+			sku,
+			name,
+			warehouse,
+			buy_price: buyPrice,
+			unit_price: unitPrice,
+			discount_type: discountType,
+			discount_percent: metrics.discountPercent,
+			discount_amount: metrics.discountAmount,
+			coupon_discount: metrics.couponDiscount,
+			line_total: metrics.lineTotal,
+			tax_free: taxFree,
+			line_note: lineNote,
+			image_url: imageUrl,
+			ignore_backorder: matched?.ignore_backorder ?? false
+		});
+	}
+
+	const totals = calculateOrderTotals(mappedLines, {
+		taxInclusive,
+		taxRate: existingOrder.tax_rate,
+		shippingCost,
+		shippingDiscountAmount,
+		taxFreeShipping,
+		surchargePercent: existingOrder.surcharge_percent,
+		amountPaid
+	});
+
+	const parsedSurchargeTotal = parseOptionalFiniteNumber(remoteOrder.SurchargeTotal);
+	const surchargeAmount =
+		parsedSurchargeTotal !== null && parsedSurchargeTotal >= 0
+			? roundTo(parsedSurchargeTotal, 2)
+			: totals.surchargeAmount;
+
+	const parsedGrandTotal = parseOptionalFiniteNumber(remoteOrder.GrandTotal);
+	const grandTotal =
+		parsedGrandTotal !== null && parsedGrandTotal >= 0
+			? roundTo(parsedGrandTotal, 2)
+			: totals.grandTotal;
+
+	const amountOwed = roundTo(Math.max(0, grandTotal - amountPaid), 2);
+
+	const orderPatch: MaropostSyncedOrderPatch = {
+		status: mappedStatus,
+		sales_channel: salesChannel,
+		billing_first_name: resolveNullableTextField(
+			billSources,
+			['BillFirstName'],
+			ORDER_FIELD_LIMITS.first_name,
+			existingOrder.billing_first_name
+		),
+		billing_last_name: resolveNullableTextField(
+			billSources,
+			['BillLastName'],
+			ORDER_FIELD_LIMITS.last_name,
+			existingOrder.billing_last_name
+		),
+		billing_company: resolveNullableTextField(
+			billSources,
+			['BillCompany'],
+			ORDER_FIELD_LIMITS.company,
+			existingOrder.billing_company
+		),
+		billing_street_address: resolveNullableTextField(
+			billSources,
+			['BillStreet1', 'BillStreetLine1'],
+			ORDER_FIELD_LIMITS.street_address,
+			existingOrder.billing_street_address
+		),
+		billing_street_address_2: resolveNullableTextField(
+			billSources,
+			['BillStreet2', 'BillStreetLine2'],
+			ORDER_FIELD_LIMITS.street_address_2,
+			existingOrder.billing_street_address_2
+		),
+		billing_country: billingCountry,
+		billing_postal_code: resolveNullableTextField(
+			billSources,
+			['BillPostCode'],
+			ORDER_FIELD_LIMITS.postal_code,
+			existingOrder.billing_postal_code
+		),
+		billing_suburb_city: resolveNullableTextField(
+			billSources,
+			['BillCity'],
+			ORDER_FIELD_LIMITS.suburb_city,
+			existingOrder.billing_suburb_city
+		),
+		billing_state: resolveNullableTextField(
+			billSources,
+			['BillState'],
+			ORDER_FIELD_LIMITS.state,
+			existingOrder.billing_state
+		),
+		billing_phone: resolveNullableTextField(
+			billSources,
+			['BillContactPhone', 'BillPhone'],
+			ORDER_FIELD_LIMITS.phone,
+			existingOrder.billing_phone
+		),
+		billing_fax: resolveNullableTextField(
+			billSources,
+			['BillFax'],
+			ORDER_FIELD_LIMITS.fax,
+			existingOrder.billing_fax
+		),
+		billing_email: resolveNullableTextField(
+			[remoteOrder],
+			['Email'],
+			ORDER_FIELD_LIMITS.email,
+			existingOrder.billing_email
+		),
+		purchase_order_number: resolveNullableTextField(
+			[remoteOrder],
+			['PurchaseOrderNumber'],
+			ORDER_FIELD_LIMITS.purchase_order_number,
+			existingOrder.purchase_order_number
+		),
+		date_required: parseMaropostDateRequired(remoteOrder.DateRequired, existingOrder.date_required),
+		shipping_first_name: resolveNullableTextField(
+			shipSources,
+			['ShipFirstName'],
+			ORDER_FIELD_LIMITS.first_name,
+			existingOrder.shipping_first_name
+		),
+		shipping_last_name: resolveNullableTextField(
+			shipSources,
+			['ShipLastName'],
+			ORDER_FIELD_LIMITS.last_name,
+			existingOrder.shipping_last_name
+		),
+		shipping_company: resolveNullableTextField(
+			shipSources,
+			['ShipCompany'],
+			ORDER_FIELD_LIMITS.company,
+			existingOrder.shipping_company
+		),
+		shipping_street_address: resolveNullableTextField(
+			shipSources,
+			['ShipStreet1', 'ShipStreetLine1'],
+			ORDER_FIELD_LIMITS.street_address,
+			existingOrder.shipping_street_address
+		),
+		shipping_street_address_2: resolveNullableTextField(
+			shipSources,
+			['ShipStreet2', 'ShipStreetLine2'],
+			ORDER_FIELD_LIMITS.street_address_2,
+			existingOrder.shipping_street_address_2
+		),
+		shipping_country: shippingCountry,
+		shipping_postal_code: resolveNullableTextField(
+			shipSources,
+			['ShipPostCode'],
+			ORDER_FIELD_LIMITS.postal_code,
+			existingOrder.shipping_postal_code
+		),
+		shipping_suburb_city: resolveNullableTextField(
+			shipSources,
+			['ShipCity'],
+			ORDER_FIELD_LIMITS.suburb_city,
+			existingOrder.shipping_suburb_city
+		),
+		shipping_state: resolveNullableTextField(
+			shipSources,
+			['ShipState'],
+			ORDER_FIELD_LIMITS.state,
+			existingOrder.shipping_state
+		),
+		shipping_phone: resolveNullableTextField(
+			shipSources,
+			['ShipContactPhone', 'ShipPhone'],
+			ORDER_FIELD_LIMITS.phone,
+			existingOrder.shipping_phone
+		),
+		shipping_fax: resolveNullableTextField(
+			shipSources,
+			['ShipFax'],
+			ORDER_FIELD_LIMITS.fax,
+			existingOrder.shipping_fax
+		),
+		customer_instructions: resolveNullableTextField(
+			[remoteOrder],
+			['DeliveryInstruction'],
+			ORDER_FIELD_LIMITS.customer_instructions,
+			existingOrder.customer_instructions
+		),
+		internal_notes: resolveNullableTextField(
+			[remoteOrder],
+			['InternalOrderNotes'],
+			ORDER_FIELD_LIMITS.internal_notes,
+			existingOrder.internal_notes
+		),
+		tax_inclusive: taxInclusive,
+		tax_rate: totals.taxRate,
+		shipping_option: shippingOption,
+		shipping_discount_amount: totals.shippingDiscountAmount,
+		shipping_cost: totals.shippingCost,
+		tax_free_shipping: taxFreeShipping,
+		product_subtotal: totals.productSubtotal,
+		shipping_subtotal: totals.shippingSubtotal,
+		discount_subtotal: totals.discountSubtotal,
+		surcharge_percent: totals.surchargePercent,
+		surcharge_amount: surchargeAmount,
+		tax_amount: totals.taxAmount,
+		grand_total: grandTotal,
+		amount_paid: amountPaid,
+		amount_owed: amountOwed
+	};
+
+	return {
+		orderPatch,
+		lines: mappedLines,
+		rawMaropostStatus,
+		mappedStatus
 	};
 }

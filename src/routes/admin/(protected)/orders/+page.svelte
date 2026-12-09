@@ -27,6 +27,7 @@
 		type OrderListFilters
 	} from '#lib/orders/list-filters-storage.ts';
 	import { clearLocalLineImagesForScope } from '#lib/orders/local-image-storage.ts';
+	import { isOrderMaropostSourceOfTruth } from '#lib/orders/maropost-order.ts';
 	import { toast } from '#lib/toast.svelte.ts';
 	import type { PageProps } from './$types';
 
@@ -563,7 +564,12 @@
 		{:else}
 			{#each data.orders as order (order.id)}
 				{@const customerName = buildOrderCustomerDisplayName(order)}
-				{@const lockedForSales = isOrderLockedForRole(order.status, data.role)}
+				{@const lockedForSales =
+					isOrderLockedForRole(order.status, data.role) ||
+					isOrderMaropostSourceOfTruth({
+						status: order.status,
+						maropostOrderId: order.maropost_order_id
+					})}
 				{@const collapsed = isParentCollapsed(order.id)}
 				<div class="space-y-2">
 					<div class="rounded-xl border border-slate-200 bg-white p-4 shadow-xs">
@@ -655,7 +661,12 @@
 						<div class="ml-4 space-y-2 border-l-2 border-orange-300 pl-3">
 							{#each order.backorders as backorder (backorder.id)}
 								{@const boCustomerName = buildOrderCustomerDisplayName(backorder)}
-								{@const boLockedForSales = isOrderLockedForRole(backorder.status, data.role)}
+								{@const boLockedForSales =
+									isOrderLockedForRole(backorder.status, data.role) ||
+									isOrderMaropostSourceOfTruth({
+										status: backorder.status,
+										maropostOrderId: backorder.maropost_order_id
+									})}
 								<div class="rounded-xl border border-slate-200 bg-slate-50/80 p-3.5 shadow-xs">
 									<div class="flex items-start justify-between gap-3">
 										<div class="min-w-0">
@@ -751,7 +762,12 @@
 					{:else}
 						{#each data.orders as order (order.id)}
 							{@const customerName = buildOrderCustomerDisplayName(order)}
-							{@const lockedForSales = isOrderLockedForRole(order.status, data.role)}
+							{@const lockedForSales =
+								isOrderLockedForRole(order.status, data.role) ||
+								isOrderMaropostSourceOfTruth({
+									status: order.status,
+									maropostOrderId: order.maropost_order_id
+								})}
 							{@const createdTime = formatTime(order.created_at)}
 							{@const collapsed = isParentCollapsed(order.id)}
 							<tr class="hover:bg-slate-50/60">
@@ -863,7 +879,12 @@
 							{#if order.backorders.length > 0 && !collapsed}
 								{#each order.backorders as backorder (backorder.id)}
 									{@const boCustomerName = buildOrderCustomerDisplayName(backorder)}
-									{@const boLockedForSales = isOrderLockedForRole(backorder.status, data.role)}
+									{@const boLockedForSales =
+										isOrderLockedForRole(backorder.status, data.role) ||
+										isOrderMaropostSourceOfTruth({
+											status: backorder.status,
+											maropostOrderId: backorder.maropost_order_id
+										})}
 									{@const boCreatedTime = formatTime(backorder.created_at)}
 									<tr class="bg-slate-50/70 hover:bg-slate-100/70">
 										<td class="border-l-2 border-l-orange-300 py-3.5 pr-6 pl-10 whitespace-nowrap">

@@ -2,6 +2,7 @@ import { fail } from '@sveltejs/kit';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { Database } from '#lib/database.types.ts';
 import { isOrderLockedForRole, normalizeShippingOption } from '#lib/orders/constants.ts';
+import { isOrderMaropostSourceOfTruth } from '#lib/orders/maropost-order.ts';
 import { normalizeOrderCreatorFilter } from '#lib/orders/list-filters-storage.ts';
 import { requireAdmin } from '#lib/server/auth.ts';
 import { loadAccountManagers, sanitizeSearchQuery } from '#lib/server/customers.ts';
@@ -402,12 +403,23 @@ export const actions: Actions = {
 
 		const { data: existing, error: lookupError } = await supabase
 			.from('orders')
-			.select('status')
+			.select('status, maropost_order_id')
 			.eq('id', orderId)
 			.maybeSingle();
 
 		if (lookupError) {
 			return fail(500, { error: lookupError.message });
+		}
+		if (
+			existing &&
+			isOrderMaropostSourceOfTruth({
+				status: existing.status,
+				maropostOrderId: existing.maropost_order_id
+			})
+		) {
+			return fail(403, {
+				error: 'This order is managed in Maropost and cannot be deleted from this app.'
+			});
 		}
 		if (existing && isOrderLockedForRole(existing.status, role)) {
 			return fail(403, {

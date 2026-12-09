@@ -1,6 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { Database, Json } from '#lib/database.types.ts';
-import type { OrderStatus } from '#lib/orders/constants.ts';
+import { formatCurrency, type OrderStatus } from '#lib/orders/constants.ts';
 import { calculateOrderTotals, roundTo } from '#lib/orders/calculations.ts';
 import {
 	buildMaropostAddOrderPayload,
@@ -12,17 +12,21 @@ import {
 	classifyMaropostQuoteSyncStrategy,
 	computeOrderStockSplit,
 	isMaropostCustomerNotFoundMessage,
+	isOrderMaropostSourceOfTruth,
 	mapLocalStatusToMaropostOrderStatus,
+	mapMaropostOrderToLocalSyncPatch,
 	type MaropostOrderSplitPreview,
 	type OrderStockSplitMode,
 	type SplitLineAllocation,
 	type SplitSourceOrderLine
 } from '#lib/orders/maropost-order.ts';
+import { computeOrderEditDiff, type OrderEditSnapshot } from '#lib/orders/order-history.ts';
 import { findUnresolvedRequestedSkus } from '#lib/orders/quote-ready-email.ts';
 import {
 	ensureCustomerExistsInMaropost,
 	isMaropostCustomerNotFoundError
 } from './customer-maropost.ts';
+import { lookupCatalogImagesBySkus } from './customer-quote.ts';
 import {
 	MaropostApiError,
 	addMaropostOrder,
@@ -32,6 +36,11 @@ import {
 	updateMaropostOrder
 } from './maropost.ts';
 import { fetchMaropostProductStock } from './maropost-products.ts';
+import {
+	buildSnapshotFromDbOrder,
+	recordOrderHistoryEvents,
+	type RecordOrderHistoryInput
+} from './order-history.ts';
 import { lookupActiveProductsBySkus } from './products.ts';
 
 type OrderRow = Database['public']['Tables']['orders']['Row'];
@@ -88,6 +97,60 @@ export type ConvertMaropostQuoteToNewResult =
 			warnings: string[];
 	  }
 	| { ok: false; status: number; error: string };
+
+export const MAROPOST_FULL_GET_ORDER_OUTPUT_SELECTOR = [
+	'OrderID',
+	'OrderType',
+	'OrderStatus',
+	'Username',
+	'Email',
+	'PurchaseOrderNumber',
+	'DateRequired',
+	'SalesChannel',
+	'DeliveryInstruction',
+	'InternalOrderNotes',
+	'ShippingOption',
+	'ShippingTotal',
+	'ShippingDiscount',
+	'TaxInclusive',
+	'TaxFreeShipping',
+	'SurchargeTotal',
+	'GrandTotal',
+	'BillAddress',
+	'ShipAddress',
+	'OrderPayment',
+	'OrderLine',
+	'OrderLine.OrderLineID',
+	'OrderLine.SKU',
+	'OrderLine.ProductName',
+	'OrderLine.Quantity',
+	'OrderLine.BackorderQuantity',
+	'OrderLine.UnitPrice',
+	'OrderLine.CostPrice',
+	'OrderLine.PercentDiscount',
+	'OrderLine.ProductDiscount',
+	'OrderLine.CouponDiscount',
+	'OrderLine.TaxFree',
+	'OrderLine.ItemNotes',
+	'OrderLine.WarehouseName'
+];
+
+export type SyncOrderFromMaropostResult =
+	| { ok: true; skipped: true }
+	| {
+			ok: true;
+			skipped: false;
+			changed: boolean;
+			statusChanged: boolean;
+			previousStatus: string;
+			nextStatus: string;
+			rawMaropostStatus: string | null;
+			changeSummary: string | null;
+			syncedAt: string;
+			updatedOrder: OrderRow;
+			updatedLines: OrderLineRow[];
+	  }
+	| { ok: false; skipped: false; error: string };
 
 function mapDbLineToSplitSource(row: OrderLineRow): SplitSourceOrderLine {
 	return {
@@ -1610,5 +1673,388 @@ export async function convertMaropostQuoteToNewOrder(params: {
 		maropostOrderId: existingMaropostId,
 		alreadyNewInMaropost,
 		warnings
+	};
+}
+
+export async function syncOrderFromMaropost(params: {
+	supabase: SupabaseClient<Database>;
+	writeClient: SupabaseClient<Database>;
+	fetch: typeof fetch;
+	order: OrderRow;
+	existingLines: readonly OrderLineRow[];
+}): Promise<SyncOrderFromMaropostResult> {
+	const { supabase, writeClient, order, existingLines } = params;
+
+	if (
+		!isOrderMaropostSourceOfTruth({
+			status: order.status,
+			maropostOrderId: order.maropost_order_id
+		})
+	) {
+		return { ok: true, skipped: true };
+	}
+
+	const maropostOrderId = order.maropost_order_id!.trim();
+
+	if (!getMaropostConfig().isConfigured) {
+		return {
+			ok: false,
+			skipped: false,
+			error: 'Maropost API is not configured.'
+		};
+	}
+
+	let remoteOrderRes: Awaited<ReturnType<typeof getMaropostOrders>>;
+	try {
+		remoteOrderRes = await getMaropostOrders(
+			{
+				OrderID: [maropostOrderId],
+				OutputSelector: MAROPOST_FULL_GET_ORDER_OUTPUT_SELECTOR
+			},
+			{ fetch: params.fetch }
+		);
+	} catch (err) {
+		const errorMsg =
+			err instanceof MaropostApiError || err instanceof Error
+				? err.message
+				: `Failed to fetch Maropost order ${maropostOrderId}.`;
+		await persistMaropostSyncError(writeClient, order.id, {
+			maropost_sync_error: errorMsg
+		}).catch(() => undefined);
+		return { ok: false, skipped: false, error: errorMsg };
+	}
+
+	const remoteOrder = remoteOrderRes.Order[0];
+	if (!remoteOrder) {
+		const errorMsg = `Maropost order ${maropostOrderId} was not found in Maropost.`;
+		await persistMaropostSyncError(writeClient, order.id, {
+			maropost_sync_error: errorMsg
+		}).catch(() => undefined);
+		return { ok: false, skipped: false, error: errorMsg };
+	}
+
+	const existingImageBySku = new Set(
+		existingLines
+			.filter((line) => Boolean(line.image_url?.trim()))
+			.map((line) => line.sku.trim().toLowerCase())
+	);
+	const rawRemoteLines = Array.isArray(remoteOrder.OrderLine)
+		? remoteOrder.OrderLine
+		: remoteOrder.OrderLine
+			? [remoteOrder.OrderLine]
+			: [];
+	const missingImageSkus = [
+		...new Set(
+			rawRemoteLines
+				.map((line) => (typeof line.SKU === 'string' ? line.SKU.trim() : ''))
+				.filter((sku) => sku.length > 0 && !existingImageBySku.has(sku.toLowerCase()))
+		)
+	];
+	const catalogImageBySku =
+		missingImageSkus.length > 0
+			? await lookupCatalogImagesBySkus(supabase, missingImageSkus).catch(
+					() => new Map<string, string | null>()
+				)
+			: new Map<string, string | null>();
+
+	const mapped = mapMaropostOrderToLocalSyncPatch({
+		remoteOrder,
+		existingOrder: order,
+		existingLines,
+		catalogImageBySku
+	});
+
+	const beforeSnapshot = buildSnapshotFromDbOrder(order, existingLines);
+	const afterSnapshot: OrderEditSnapshot = {
+		order_type: order.order_type,
+		sales_channel: mapped.orderPatch.sales_channel,
+		doc_template: order.doc_template,
+		purchase_order_number: mapped.orderPatch.purchase_order_number,
+		date_required: mapped.orderPatch.date_required,
+		tax_reference: order.tax_reference,
+		billing_first_name: mapped.orderPatch.billing_first_name,
+		billing_last_name: mapped.orderPatch.billing_last_name,
+		billing_company: mapped.orderPatch.billing_company,
+		billing_email: mapped.orderPatch.billing_email,
+		billing_phone: mapped.orderPatch.billing_phone,
+		billing_street_address: mapped.orderPatch.billing_street_address,
+		billing_street_address_2: mapped.orderPatch.billing_street_address_2,
+		billing_suburb_city: mapped.orderPatch.billing_suburb_city,
+		billing_state: mapped.orderPatch.billing_state,
+		billing_postal_code: mapped.orderPatch.billing_postal_code,
+		billing_country: mapped.orderPatch.billing_country,
+		shipping_first_name: mapped.orderPatch.shipping_first_name,
+		shipping_last_name: mapped.orderPatch.shipping_last_name,
+		shipping_company: mapped.orderPatch.shipping_company,
+		shipping_phone: mapped.orderPatch.shipping_phone,
+		shipping_street_address: mapped.orderPatch.shipping_street_address,
+		shipping_street_address_2: mapped.orderPatch.shipping_street_address_2,
+		shipping_suburb_city: mapped.orderPatch.shipping_suburb_city,
+		shipping_state: mapped.orderPatch.shipping_state,
+		shipping_postal_code: mapped.orderPatch.shipping_postal_code,
+		shipping_country: mapped.orderPatch.shipping_country,
+		customer_instructions: mapped.orderPatch.customer_instructions,
+		internal_notes: mapped.orderPatch.internal_notes,
+		shipping_option: mapped.orderPatch.shipping_option,
+		shipping_cost: mapped.orderPatch.shipping_cost,
+		tax_inclusive: mapped.orderPatch.tax_inclusive,
+		tax_rate: mapped.orderPatch.tax_rate,
+		surcharge_percent: mapped.orderPatch.surcharge_percent,
+		grand_total: mapped.orderPatch.grand_total,
+		lines: mapped.lines.map((line) => ({
+			id: line.id,
+			sku: line.sku,
+			name: line.name,
+			status: line.status,
+			qty: line.qty,
+			unit_price: line.unit_price,
+			buy_price: line.buy_price,
+			discount_type: line.discount_type,
+			discount_percent: line.discount_percent,
+			discount_amount: line.discount_amount,
+			coupon_discount: line.coupon_discount,
+			tax_free: line.tax_free,
+			line_note: line.line_note,
+			ignore_backorder: line.ignore_backorder
+		}))
+	};
+
+	const editDiff = computeOrderEditDiff(beforeSnapshot, afterSnapshot);
+	const existingLineById = new Map(existingLines.map((line) => [line.id, line]));
+	const lineBkoOrTotalChanged = mapped.lines.some((line) => {
+		if (line.id === null) return true;
+		const prev = existingLineById.get(line.id);
+		if (!prev) return true;
+		return (
+			Number(prev.bko ?? 0) !== line.bko ||
+			roundTo(Number(prev.line_total ?? 0), 2) !== roundTo(line.line_total, 2)
+		);
+	});
+
+	const statusChanged = order.status !== mapped.mappedStatus;
+	const amountPaidBefore = roundTo(Number(order.amount_paid ?? 0), 2);
+	const amountPaidAfter = roundTo(mapped.orderPatch.amount_paid, 2);
+	const amountPaidChanged = amountPaidBefore !== amountPaidAfter;
+	const shippingDiscountChanged =
+		roundTo(Number(order.shipping_discount_amount ?? 0), 2) !==
+		roundTo(mapped.orderPatch.shipping_discount_amount, 2);
+	const grandTotalChanged =
+		roundTo(Number(order.grand_total ?? 0), 2) !== roundTo(mapped.orderPatch.grand_total, 2);
+	const linesChanged =
+		editDiff.lineChanges.length > 0 ||
+		existingLines.length !== mapped.lines.length ||
+		lineBkoOrTotalChanged;
+
+	const anyChange =
+		statusChanged ||
+		editDiff.hasChanges ||
+		amountPaidChanged ||
+		shippingDiscountChanged ||
+		grandTotalChanged ||
+		linesChanged;
+
+	const syncedAt = new Date().toISOString();
+	const serializedResponse = remoteOrderRes as unknown as NonNullable<Json>;
+
+	if (!anyChange) {
+		await writeClient
+			.from('orders')
+			.update({
+				maropost_synced_at: syncedAt,
+				maropost_sync_error: null,
+				maropost_response: serializedResponse
+			})
+			.eq('id', order.id);
+
+		return {
+			ok: true,
+			skipped: false,
+			changed: false,
+			statusChanged: false,
+			previousStatus: order.status,
+			nextStatus: order.status,
+			rawMaropostStatus: mapped.rawMaropostStatus,
+			changeSummary: null,
+			syncedAt,
+			updatedOrder: {
+				...order,
+				maropost_synced_at: syncedAt,
+				maropost_sync_error: null,
+				maropost_response: serializedResponse
+			},
+			updatedLines: [...existingLines]
+		};
+	}
+
+	const { data: updatedOrder, error: orderUpdateError } = await writeClient
+		.from('orders')
+		.update({
+			...mapped.orderPatch,
+			maropost_synced_at: syncedAt,
+			maropost_sync_error: null,
+			maropost_response: serializedResponse
+		})
+		.eq('id', order.id)
+		.select('*')
+		.single();
+
+	if (orderUpdateError || !updatedOrder) {
+		return {
+			ok: false,
+			skipped: false,
+			error: orderUpdateError?.message ?? 'Failed to save synced Maropost order updates.'
+		};
+	}
+
+	let updatedLines: OrderLineRow[] = [...existingLines];
+	if (linesChanged) {
+		const { error: deleteLinesError } = await writeClient
+			.from('order_lines')
+			.delete()
+			.eq('order_id', order.id);
+
+		if (deleteLinesError) {
+			return {
+				ok: false,
+				skipped: false,
+				error: `Synced order header from Maropost, but failed to update order lines: ${deleteLinesError.message}`
+			};
+		}
+
+		if (mapped.lines.length > 0) {
+			const { data: insertedLines, error: insertLinesError } = await writeClient
+				.from('order_lines')
+				.insert(
+					mapped.lines.map((line) => ({
+						order_id: order.id,
+						sort_order: line.sort_order,
+						status: line.status,
+						qty: line.qty,
+						bko: line.bko,
+						sku: line.sku,
+						name: line.name,
+						warehouse: line.warehouse,
+						buy_price: line.buy_price,
+						unit_price: line.unit_price,
+						discount_type: line.discount_type,
+						discount_percent: line.discount_percent,
+						discount_amount: line.discount_amount,
+						coupon_discount: line.coupon_discount,
+						line_total: line.line_total,
+						tax_free: line.tax_free,
+						line_note: line.line_note,
+						image_url: line.image_url,
+						ignore_backorder: line.ignore_backorder
+					}))
+				)
+				.select('*')
+				.order('sort_order', { ascending: true })
+				.order('id', { ascending: true });
+
+			if (insertLinesError) {
+				return {
+					ok: false,
+					skipped: false,
+					error: `Synced order header from Maropost, but failed to insert order lines: ${insertLinesError.message}`
+				};
+			}
+			updatedLines = insertedLines ?? [];
+		} else {
+			updatedLines = [];
+		}
+	}
+
+	const actor = {
+		type: 'system' as const,
+		name: 'Maropost Sync',
+		role: 'system'
+	};
+	const historyEvents: RecordOrderHistoryInput[] = [];
+	const summaryParts: string[] = [];
+
+	if (statusChanged) {
+		const statusDetail =
+			mapped.rawMaropostStatus &&
+			mapped.rawMaropostStatus.toLowerCase() !== mapped.mappedStatus.toLowerCase()
+				? `${order.status} → ${mapped.mappedStatus} (Maropost: ${mapped.rawMaropostStatus})`
+				: `${order.status} → ${mapped.mappedStatus} (from Maropost ${maropostOrderId})`;
+
+		summaryParts.push(`Status ${order.status} → ${mapped.mappedStatus}`);
+		historyEvents.push({
+			orderId: order.id,
+			eventType: 'status_changed',
+			category: 'status',
+			severity: mapped.mappedStatus === 'Cancelled' ? 'warning' : 'info',
+			title: `Status synced to ${mapped.mappedStatus}`,
+			description: statusDetail,
+			actor,
+			metadata: {
+				previousStatus: order.status,
+				nextStatus: mapped.mappedStatus,
+				maropostOrderId
+			}
+		});
+	}
+
+	if (editDiff.hasChanges || amountPaidChanged || shippingDiscountChanged || grandTotalChanged) {
+		const fieldChanges = [...editDiff.fieldChanges];
+		if (amountPaidChanged) {
+			fieldChanges.push({
+				field: 'amount_paid',
+				label: 'Amount Paid',
+				before: formatCurrency(amountPaidBefore, 2),
+				after: formatCurrency(amountPaidAfter, 2)
+			});
+		}
+
+		const detailParts: string[] = [];
+		if (editDiff.summary) detailParts.push(editDiff.summary);
+		if (amountPaidChanged) {
+			detailParts.push(
+				`Paid ${formatCurrency(amountPaidBefore, 2)} → ${formatCurrency(amountPaidAfter, 2)}`
+			);
+		}
+		if (!editDiff.summary && grandTotalChanged) {
+			detailParts.push(
+				`Total ${formatCurrency(Number(order.grand_total ?? 0), 2)} → ${formatCurrency(mapped.orderPatch.grand_total, 2)}`
+			);
+		}
+
+		const updateDescription =
+			detailParts.join(' · ') || `Synced changes from Maropost order ${maropostOrderId}`;
+		summaryParts.push(updateDescription);
+
+		historyEvents.push({
+			orderId: order.id,
+			eventType: 'order_updated',
+			category: 'maropost',
+			severity: 'info',
+			title: 'Synced updates from Maropost',
+			description: updateDescription,
+			actor,
+			metadata: {
+				maropostOrderId,
+				fieldChanges,
+				lineChanges: editDiff.lineChanges,
+				totalBefore: roundTo(Number(order.grand_total ?? 0), 2),
+				totalAfter: mapped.orderPatch.grand_total
+			}
+		});
+	}
+
+	await recordOrderHistoryEvents(supabase, historyEvents);
+
+	return {
+		ok: true,
+		skipped: false,
+		changed: true,
+		statusChanged,
+		previousStatus: order.status,
+		nextStatus: mapped.mappedStatus,
+		rawMaropostStatus: mapped.rawMaropostStatus,
+		changeSummary: summaryParts.join(' · ') || 'Order synced from Maropost.',
+		syncedAt,
+		updatedOrder,
+		updatedLines
 	};
 }

@@ -17,6 +17,8 @@ import {
 } from '#lib/orders/constants.ts';
 import { shouldNotifyOrderForReview } from '#lib/orders/for-review-email.ts';
 import {
+	extractRemoteMaropostStatusFromResponse,
+	isOrderMaropostSourceOfTruth,
 	shouldCreateMaropostOrderOnSave,
 	shouldSyncExistingMaropostQuoteOnSave
 } from '#lib/orders/maropost-order.ts';
@@ -43,7 +45,9 @@ import { getStoredEmailSettings, resolveTenantEmailDomains } from '#lib/server/e
 import {
 	convertMaropostQuoteToNewOrder,
 	executeOrderMaropostPush,
-	syncUpdatedQuoteToMaropost
+	syncOrderFromMaropost,
+	syncUpdatedQuoteToMaropost,
+	type SyncOrderFromMaropostResult
 } from '#lib/server/maropost-orders.ts';
 import {
 	buildSnapshotFromDbOrder,
@@ -88,7 +92,7 @@ function parseOrderId(raw: string): number | null {
 	return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
 }
 
-export const load: PageServerLoad = async ({ locals, params, url, parent }) => {
+export const load: PageServerLoad = async ({ locals, params, url, parent, fetch }) => {
 	const { user, role } = await requireAdmin(locals, url);
 	const supabase = locals.supabase!;
 
@@ -119,8 +123,38 @@ export const load: PageServerLoad = async ({ locals, params, url, parent }) => {
 		error(500, linesRes.error.message);
 	}
 
-	const order = orderRes.data;
-	const dbLines = linesRes.data ?? [];
+	let order = orderRes.data;
+	let dbLines = linesRes.data ?? [];
+
+	const shouldPullFromMaropost = isOrderMaropostSourceOfTruth({
+		status: order.status,
+		maropostOrderId: order.maropost_order_id
+	});
+	let pullResult: SyncOrderFromMaropostResult | null = null;
+	if (shouldPullFromMaropost) {
+		const writeClient = getSupabaseAdminClient() ?? supabase;
+		pullResult = await syncOrderFromMaropost({
+			supabase,
+			writeClient,
+			fetch,
+			order,
+			existingLines: dbLines
+		});
+		if (pullResult.ok && !pullResult.skipped) {
+			order = pullResult.updatedOrder;
+			dbLines = pullResult.updatedLines;
+		}
+	}
+
+	const isSourceOfTruth = isOrderMaropostSourceOfTruth({
+		status: order.status,
+		maropostOrderId: order.maropost_order_id
+	});
+	const rawMaropostStatus =
+		pullResult && pullResult.ok && !pullResult.skipped
+			? pullResult.rawMaropostStatus
+			: extractRemoteMaropostStatusFromResponse(order.maropost_response);
+
 	const lineSkus = dbLines.map((line) => line.sku).filter(Boolean);
 
 	const rootOrderId = order.parent_order_id ?? order.id;
@@ -478,6 +512,17 @@ export const load: PageServerLoad = async ({ locals, params, url, parent }) => {
 		maropostOrderId: order.maropost_order_id,
 		maropostSyncedAt: order.maropost_synced_at,
 		maropostSyncError: order.maropost_sync_error ?? null,
+		maropostPullSync: {
+			isSourceOfTruth,
+			attempted: shouldPullFromMaropost,
+			ok: pullResult ? pullResult.ok : true,
+			changed: pullResult && pullResult.ok && !pullResult.skipped ? pullResult.changed : false,
+			rawMaropostStatus,
+			changeSummary:
+				pullResult && pullResult.ok && !pullResult.skipped ? pullResult.changeSummary : null,
+			syncedAt: order.maropost_synced_at,
+			error: pullResult && !pullResult.ok ? pullResult.error : null
+		},
 		parentOrder,
 		childBackorders,
 		initialCustomer,
@@ -573,6 +618,19 @@ export const actions: Actions = {
 			existingOrder.status === 'Under Review'
 				? { ...validated.values, status: 'Under Review' }
 				: validated.values;
+
+		if (
+			isOrderMaropostSourceOfTruth({
+				status: existingOrder.status,
+				maropostOrderId: existingOrder.maropost_order_id
+			})
+		) {
+			return fail(403, {
+				error: 'This order is managed in Maropost and is read-only in this app.',
+				fieldErrors: {},
+				values: failureValues()
+			});
+		}
 
 		if (isOrderLockedForRole(existingOrder.status, role)) {
 			return fail(403, {
@@ -1575,12 +1633,23 @@ export const actions: Actions = {
 
 		const { data: existing, error: lookupError } = await supabase
 			.from('orders')
-			.select('status')
+			.select('status, maropost_order_id')
 			.eq('id', orderId)
 			.maybeSingle();
 
 		if (lookupError) {
 			return fail(500, { error: lookupError.message });
+		}
+		if (
+			existing &&
+			isOrderMaropostSourceOfTruth({
+				status: existing.status,
+				maropostOrderId: existing.maropost_order_id
+			})
+		) {
+			return fail(403, {
+				error: 'This order is managed in Maropost and cannot be deleted from this app.'
+			});
 		}
 		if (existing && isOrderLockedForRole(existing.status, role)) {
 			return fail(403, {

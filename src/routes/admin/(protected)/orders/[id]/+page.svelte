@@ -20,6 +20,7 @@
 		recomputeMaropostSplitPreview,
 		type MaropostOrderSplitPreview
 	} from '#lib/orders/maropost-order.ts';
+	import { formatSydneyDateTime } from '#lib/orders/quote-approval.ts';
 	import { toast } from '#lib/toast.svelte.ts';
 	import type { PageProps } from './$types';
 
@@ -38,6 +39,7 @@
 	let convertQuoteToNewModalOpen = $state(false);
 	let convertingQuoteToNew = $state(false);
 	let convertQuoteToNewError = $state<string | null>(null);
+	let refreshingFromMaropost = $state(false);
 
 	let maropostModalOpen = $state(false);
 	let maropostPreviewLoading = $state(false);
@@ -56,16 +58,25 @@
 	const canManageShipping = $derived(isSuperAdmin(data.role));
 	const isSuperadminUser = $derived(isSuperAdmin(data.role));
 	const isReadOnlyForSales = $derived(isOrderLockedForRole(data.status, data.role));
+	const isMaropostSourceOfTruth = $derived(data.maropostPullSync.isSourceOfTruth);
+	const isOrderReadOnly = $derived(isReadOnlyForSales || isMaropostSourceOfTruth);
+	const showRawMaropostStatusBadge = $derived(
+		Boolean(
+			data.maropostPullSync.rawMaropostStatus &&
+				data.maropostPullSync.rawMaropostStatus.trim().toLowerCase() !==
+					data.status.trim().toLowerCase()
+		)
+	);
 	const canSendQuote = $derived(canSendQuoteToCustomer(data.status));
 	const canConvertQuoteToNew = $derived(
-		!isReadOnlyForSales &&
+		!isOrderReadOnly &&
 			canConvertMaropostQuoteToNewOrder({
 				status: data.status,
 				maropostOrderId: data.maropostOrderId
 			})
 	);
 	const canCreateMaropostOrder = $derived(
-		!isReadOnlyForSales &&
+		!isOrderReadOnly &&
 			data.status === 'Approved' &&
 			canSubmitOrderToMaropost({
 				status: data.status,
@@ -312,7 +323,10 @@
 	);
 	const displayedMaropostError = $derived(
 		formMaropostError ??
-			(!updateSucceeded && !maropostActionResult && !quoteConvertedToNew
+			(!updateSucceeded &&
+			!maropostActionResult &&
+			!quoteConvertedToNew &&
+			!(isMaropostSourceOfTruth && data.maropostPullSync.attempted && !data.maropostPullSync.ok)
 				? data.maropostSyncError
 				: null)
 	);
@@ -399,6 +413,34 @@
 		await invalidateAll();
 		emailSyncNonce += 1;
 	}
+
+	async function handleRefreshFromMaropost() {
+		if (refreshingFromMaropost) return;
+		refreshingFromMaropost = true;
+		try {
+			await invalidateAll();
+			if (!data.maropostPullSync.ok) {
+				toast.error('Maropost refresh failed', {
+					message: data.maropostPullSync.error ?? 'Unable to sync from Maropost.'
+				});
+			} else if (data.maropostPullSync.changed) {
+				toast.success('Synced updates from Maropost', {
+					message:
+						data.maropostPullSync.changeSummary ?? 'Order updated with latest Maropost data.'
+				});
+			} else {
+				toast.info('Already up to date', {
+					message: `No changes found in Maropost for ${displayOrderNumber}.`
+				});
+			}
+		} catch (err) {
+			toast.error('Maropost refresh failed', {
+				message: err instanceof Error ? err.message : 'Unable to refresh order from Maropost.'
+			});
+		} finally {
+			refreshingFromMaropost = false;
+		}
+	}
 </script>
 
 <svelte:head>
@@ -447,6 +489,14 @@
 				{#if data.maropostOrderId}
 					<span class="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-medium text-emerald-700 ring-1 ring-emerald-600/20 ring-inset">
 						Maropost Synced
+					</span>
+				{/if}
+				{#if showRawMaropostStatusBadge && data.maropostPullSync.rawMaropostStatus}
+					<span
+						title={`Live Maropost status: ${data.maropostPullSync.rawMaropostStatus}`}
+						class="inline-flex items-center rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-medium text-slate-700 ring-1 ring-slate-300/70 ring-inset"
+					>
+						Maropost: {data.maropostPullSync.rawMaropostStatus}
 					</span>
 				{/if}
 				{#if showLocalOrderRef}
@@ -506,7 +556,32 @@
 				</button>
 			{/if}
 
-			{#if !isReadOnlyForSales}
+			{#if isMaropostSourceOfTruth}
+				<button
+					type="button"
+					disabled={refreshingFromMaropost}
+					onclick={() => void handleRefreshFromMaropost()}
+					class="inline-flex min-h-10 items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm font-semibold text-slate-700 transition-colors hover:bg-slate-50 disabled:opacity-60"
+				>
+					<svg
+						class="h-4 w-4 {refreshingFromMaropost ? 'animate-spin text-emerald-700' : 'text-slate-500'}"
+						fill="none"
+						viewBox="0 0 24 24"
+						stroke="currentColor"
+						stroke-width="2"
+						aria-hidden="true"
+					>
+						<path
+							stroke-linecap="round"
+							stroke-linejoin="round"
+							d="M16.023 9.348h4.992v-.001M2.985 19.644v-4.992m0 0h4.992m-4.993 0 3.181 3.183a8.25 8.25 0 0 0 13.803-3.7M4.031 9.865a8.25 8.25 0 0 1 13.803-3.7l3.181 3.182m0-4.991v4.99"
+						/>
+					</svg>
+					{refreshingFromMaropost ? 'Refreshing...' : 'Refresh from Maropost'}
+				</button>
+			{/if}
+
+			{#if !isOrderReadOnly}
 				<button
 					type="button"
 					onclick={() => (deleteModalOpen = true)}
@@ -605,6 +680,57 @@
 		<div class="rounded-lg border border-sky-200 bg-sky-50 p-4 text-sm text-sky-900" role="status">
 			This order is currently <strong>Under Review</strong> by an administrator. Editing is locked for sales users.
 		</div>
+	{/if}
+
+	{#if isMaropostSourceOfTruth}
+		{#if data.maropostPullSync.attempted && !data.maropostPullSync.ok}
+			<div
+				class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950 shadow-xs"
+				role="alert"
+			>
+				<div class="min-w-0 flex-1 space-y-1">
+					<p class="font-semibold">
+						Showing cached order data — could not refresh from Maropost
+					</p>
+					<p class="text-xs text-amber-900">
+						{data.maropostPullSync.error || 'Unknown error while fetching order from Maropost.'}
+						{#if data.maropostPullSync.syncedAt}
+							{' '}Last synced: {formatSydneyDateTime(data.maropostPullSync.syncedAt)}.
+						{/if}
+					</p>
+				</div>
+				<button
+					type="button"
+					disabled={refreshingFromMaropost}
+					onclick={() => void handleRefreshFromMaropost()}
+					class="inline-flex min-h-9 shrink-0 items-center justify-center rounded-lg border border-amber-400 bg-white px-3 py-1.5 text-xs font-semibold text-amber-900 transition-colors hover:bg-amber-100 disabled:opacity-60"
+				>
+					{refreshingFromMaropost ? 'Retrying...' : 'Retry'}
+				</button>
+			</div>
+		{:else}
+			<div
+				class="rounded-xl border border-emerald-200 bg-emerald-50/70 px-4 py-3 text-sm text-emerald-950"
+				role="status"
+			>
+				<div class="flex flex-wrap items-center justify-between gap-2">
+					<p>
+						This order is managed in <strong>Maropost</strong> and is read-only in this app.
+						Updates made in Maropost are synced automatically on page load.
+					</p>
+					{#if data.maropostPullSync.syncedAt}
+						<span class="text-xs font-medium text-emerald-800">
+							Last synced: {formatSydneyDateTime(data.maropostPullSync.syncedAt)}
+						</span>
+					{/if}
+				</div>
+				{#if data.maropostPullSync.changed && data.maropostPullSync.changeSummary}
+					<p class="mt-1.5 text-xs font-medium text-emerald-900">
+						Updated from Maropost: {data.maropostPullSync.changeSummary}
+					</p>
+				{/if}
+			</div>
+		{/if}
 	{/if}
 
 	{#if displayedMaropostError}
@@ -901,7 +1027,7 @@
 		creatorSummary={data.creatorSummary}
 		shippingOptions={data.shippingOptions}
 		{canManageShipping}
-		readOnly={isReadOnlyForSales}
+		readOnly={isOrderReadOnly}
 		canSetUnderReview={isSuperadminUser}
 		{fieldErrors}
 		formError={formError && formError !== displayedMaropostError ? formError : null}

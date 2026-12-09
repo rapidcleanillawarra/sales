@@ -12,8 +12,12 @@ import {
 	classifyMaropostQuoteSyncStrategy,
 	computeDraftBackorderItems,
 	computeOrderStockSplit,
+	extractRemoteMaropostStatusFromResponse,
 	isMaropostCustomerNotFoundMessage,
+	isOrderMaropostSourceOfTruth,
 	mapLocalStatusToMaropostOrderStatus,
+	mapMaropostOrderStatusToLocalStatus,
+	mapMaropostOrderToLocalSyncPatch,
 	parseMaropostOrderLineNumericId,
 	recomputeMaropostSplitPreview,
 	shouldCreateMaropostOrderOnSave,
@@ -21,6 +25,7 @@ import {
 	type MaropostOrderSplitPreview,
 	type SplitSourceOrderLine
 } from '../src/lib/orders/maropost-order.ts';
+import { computeOrderEditDiff, type OrderEditSnapshot } from '../src/lib/orders/order-history.ts';
 import type { ProductStockInfo } from '../src/lib/orders/product-stock.ts';
 
 function makeLine(overrides: Partial<SplitSourceOrderLine> = {}): SplitSourceOrderLine {
@@ -818,5 +823,309 @@ describe('synced Maropost Quote classification and UpdateOrder builders', () => 
 			String((addPayload as Record<string, unknown>).InternalOrderNotes),
 			/Supersedes Maropost Quote: 26-0015643/
 		);
+	});
+});
+
+describe('Maropost source-of-truth pull-sync helpers and mappers', () => {
+	it('treats synced orders in New and downstream statuses as Maropost source of truth', () => {
+		for (const status of ['New', 'Pending', 'Pick', 'Pack', 'Dispatched', 'Completed', 'Cancelled']) {
+			assert.equal(
+				isOrderMaropostSourceOfTruth({ status, maropostOrderId: '26-0015643' }),
+				true
+			);
+			assert.equal(isOrderMaropostSourceOfTruth({ status, maropostOrderId: null }), false);
+			assert.equal(isOrderMaropostSourceOfTruth({ status, maropostOrderId: '   ' }), false);
+		}
+		for (const status of ['Quote', 'Quote Ready', 'Approved', 'Backorder', 'For Review', 'Under Review']) {
+			assert.equal(
+				isOrderMaropostSourceOfTruth({ status, maropostOrderId: '26-0015643' }),
+				false
+			);
+		}
+	});
+
+	it('maps Maropost statuses to valid local statuses and extracts raw OrderStatus from stored responses', () => {
+		assert.equal(mapMaropostOrderStatusToLocalStatus('New'), 'New');
+		assert.equal(mapMaropostOrderStatusToLocalStatus('Pick'), 'Pick');
+		assert.equal(mapMaropostOrderStatusToLocalStatus('Pack'), 'Pack');
+		assert.equal(mapMaropostOrderStatusToLocalStatus('Dispatched'), 'Dispatched');
+		assert.equal(mapMaropostOrderStatusToLocalStatus('Completed'), 'Completed');
+		assert.equal(mapMaropostOrderStatusToLocalStatus('Cancelled'), 'Cancelled');
+		assert.equal(mapMaropostOrderStatusToLocalStatus('Canceled'), 'Cancelled');
+		assert.equal(mapMaropostOrderStatusToLocalStatus('Quote'), 'Quote');
+
+		for (const holdStatus of [
+			'On Hold',
+			'Pending',
+			'Pending Pickup',
+			'Pending Dispatch',
+			'Uncommitted',
+			'New Backorder',
+			'Backorder Approved'
+		]) {
+			assert.equal(mapMaropostOrderStatusToLocalStatus(holdStatus), 'Pending');
+		}
+
+		assert.equal(mapMaropostOrderStatusToLocalStatus('Custom Unknown', 'Pick'), 'Pick');
+		assert.equal(mapMaropostOrderStatusToLocalStatus('', 'New'), 'New');
+
+		assert.equal(
+			extractRemoteMaropostStatusFromResponse({ Order: [{ OrderStatus: ' On Hold ' }] }),
+			'On Hold'
+		);
+		assert.equal(
+			extractRemoteMaropostStatusFromResponse({ Order: { OrderStatus: 'Pick' } }),
+			'Pick'
+		);
+		assert.equal(extractRemoteMaropostStatusFromResponse(null), null);
+		assert.equal(extractRemoteMaropostStatusFromResponse({ Order: [] }), null);
+	});
+
+	it('maps full Maropost GetOrder responses (nested/flat addresses, payments, lines, notes, thumbnails) and computes clean diffs', () => {
+		const existingOrder = {
+			status: 'New',
+			sales_channel: 'Control Panel',
+			billing_first_name: 'Alex',
+			billing_last_name: 'Smith',
+			billing_company: 'Acme Pty Ltd',
+			billing_street_address: '10 Main St',
+			billing_street_address_2: null,
+			billing_country: 'Australia',
+			billing_postal_code: '2000',
+			billing_suburb_city: 'Sydney',
+			billing_state: 'NSW',
+			billing_phone: '0290001111',
+			billing_fax: null,
+			billing_email: 'buyer@example.com',
+			purchase_order_number: 'PO-55',
+			date_required: '2026-12-20',
+			shipping_first_name: 'Alex',
+			shipping_last_name: 'Smith',
+			shipping_company: 'Acme Pty Ltd',
+			shipping_street_address: '10 Main St',
+			shipping_street_address_2: null,
+			shipping_country: 'Australia',
+			shipping_postal_code: '2000',
+			shipping_suburb_city: 'Sydney',
+			shipping_state: 'NSW',
+			shipping_phone: '0290001111',
+			shipping_fax: null,
+			customer_instructions: 'Leave at dock',
+			internal_notes: 'Old note',
+			tax_inclusive: false,
+			tax_rate: 10,
+			shipping_option: 'North',
+			shipping_discount_amount: 0,
+			shipping_cost: 12,
+			tax_free_shipping: false,
+			surcharge_percent: 0,
+			amount_paid: 0
+		};
+
+		const existingLines = [
+			{
+				id: 101,
+				sku: '140030',
+				warehouse: 'Rapidclean',
+				buy_price: 11.63,
+				tax_free: false,
+				image_url: 'https://cdn.example.com/140030.png',
+				ignore_backorder: false
+			}
+		];
+
+		// 1. Unchanged remote order -> diff hasChanges: false
+		const unchangedMapping = mapMaropostOrderToLocalSyncPatch({
+			remoteOrder: {
+				OrderStatus: 'New',
+				SalesChannel: 'Control Panel',
+				Email: 'buyer@example.com',
+				PurchaseOrderNumber: 'PO-55',
+				DateRequired: '2026-12-20 00:00:00',
+				DeliveryInstruction: 'Leave at dock',
+				InternalOrderNotes: 'Old note',
+				ShippingOption: 'North',
+				ShippingTotal: '12.00',
+				ShippingDiscount: '0.00',
+				TaxInclusive: 'False',
+				TaxFreeShipping: 'False',
+				GrandTotal: '66.51',
+				BillAddress: {
+					BillFirstName: 'Alex',
+					BillLastName: 'Smith',
+					BillCompany: 'Acme Pty Ltd',
+					BillStreet1: '10 Main St',
+					BillStreet2: '',
+					BillCity: 'Sydney',
+					BillState: 'NSW',
+					BillPostCode: '2000',
+					BillCountry: 'AU',
+					BillContactPhone: '0290001111'
+				},
+				ShipAddress: {
+					ShipFirstName: 'Alex',
+					ShipLastName: 'Smith',
+					ShipCompany: 'Acme Pty Ltd',
+					ShipStreetLine1: '10 Main St',
+					ShipCity: 'Sydney',
+					ShipState: 'NSW',
+					ShipPostCode: '2000',
+					ShipCountry: 'AU',
+					ShipPhone: '0290001111'
+				},
+				OrderPayment: [],
+				OrderLine: [
+					{
+						SKU: '140030',
+						ProductName: 'Trojan - 5L',
+						Quantity: '2',
+						BackorderQuantity: '0',
+						UnitPrice: '24.23',
+						CostPrice: '11.63',
+						PercentDiscount: '0',
+						ProductDiscount: '0',
+						CouponDiscount: '0',
+						TaxFree: 'False',
+						ItemNotes: '\n',
+						WarehouseName: 'Rapidclean'
+					}
+				]
+			},
+			existingOrder,
+			existingLines
+		});
+
+		assert.equal(unchangedMapping.mappedStatus, 'New');
+		assert.equal(unchangedMapping.orderPatch.billing_country, 'Australia');
+		assert.equal(unchangedMapping.orderPatch.shipping_country, 'Australia');
+		assert.equal(unchangedMapping.orderPatch.date_required, '2026-12-20');
+		assert.equal(unchangedMapping.orderPatch.amount_paid, 0);
+		assert.equal(unchangedMapping.lines.length, 1);
+		assert.equal(unchangedMapping.lines[0].id, 101);
+		assert.equal(unchangedMapping.lines[0].line_note, null);
+		assert.equal(unchangedMapping.lines[0].image_url, 'https://cdn.example.com/140030.png');
+
+		const toSnapshot = (
+			patch: typeof unchangedMapping.orderPatch,
+			lines: typeof unchangedMapping.lines
+		): OrderEditSnapshot => ({
+			order_type: 'Sales Order',
+			sales_channel: patch.sales_channel,
+			doc_template: 'Default',
+			purchase_order_number: patch.purchase_order_number,
+			date_required: patch.date_required,
+			tax_reference: null,
+			billing_first_name: patch.billing_first_name,
+			billing_last_name: patch.billing_last_name,
+			billing_company: patch.billing_company,
+			billing_email: patch.billing_email,
+			billing_phone: patch.billing_phone,
+			billing_street_address: patch.billing_street_address,
+			billing_street_address_2: patch.billing_street_address_2,
+			billing_suburb_city: patch.billing_suburb_city,
+			billing_state: patch.billing_state,
+			billing_postal_code: patch.billing_postal_code,
+			billing_country: patch.billing_country,
+			shipping_first_name: patch.shipping_first_name,
+			shipping_last_name: patch.shipping_last_name,
+			shipping_company: patch.shipping_company,
+			shipping_phone: patch.shipping_phone,
+			shipping_street_address: patch.shipping_street_address,
+			shipping_street_address_2: patch.shipping_street_address_2,
+			shipping_suburb_city: patch.shipping_suburb_city,
+			shipping_state: patch.shipping_state,
+			shipping_postal_code: patch.shipping_postal_code,
+			shipping_country: patch.shipping_country,
+			customer_instructions: patch.customer_instructions,
+			internal_notes: patch.internal_notes,
+			shipping_option: patch.shipping_option,
+			shipping_cost: patch.shipping_cost,
+			tax_inclusive: patch.tax_inclusive,
+			tax_rate: patch.tax_rate,
+			surcharge_percent: patch.surcharge_percent,
+			grand_total: patch.grand_total,
+			lines: lines.map((line) => ({
+				id: line.id,
+				sku: line.sku,
+				name: line.name,
+				status: line.status,
+				qty: line.qty,
+				unit_price: line.unit_price,
+				buy_price: line.buy_price,
+				discount_type: line.discount_type,
+				discount_percent: line.discount_percent,
+				discount_amount: line.discount_amount,
+				coupon_discount: line.coupon_discount,
+				tax_free: line.tax_free,
+				line_note: line.line_note,
+				ignore_backorder: line.ignore_backorder
+			}))
+		});
+
+		const baseSnap = toSnapshot(unchangedMapping.orderPatch, unchangedMapping.lines);
+		assert.equal(computeOrderEditDiff(baseSnap, baseSnap).hasChanges, false);
+
+		// 2. Modified in Maropost (On Hold, added SKU with catalog thumbnail, zero date, partial payment)
+		const modifiedMapping = mapMaropostOrderToLocalSyncPatch({
+			remoteOrder: {
+				OrderStatus: 'On Hold',
+				DateRequired: '0000-00-00',
+				PurchaseOrderNumber: 'PO-88',
+				ShippingOption: 'Local',
+				ShippingTotal: '0.00',
+				TaxInclusive: 'False',
+				GrandTotal: '100.00',
+				ShipCountry: 'NZ',
+				OrderPayment: [{ Amount: '40.00' }, { PaymentAmount: '25.50' }],
+				OrderLine: [
+					{
+						SKU: '140030',
+						ProductName: 'Trojan - 5L',
+						Quantity: '3',
+						UnitPrice: '24.23',
+						PercentDiscount: '10',
+						ItemNotes: 'Updated note'
+					},
+					{
+						SKU: 'NEW-SKU',
+						ProductName: 'Added In Maropost',
+						Quantity: '1',
+						UnitPrice: '20.00',
+						ProductDiscount: '2.50',
+						TaxFree: 'True'
+					}
+				]
+			},
+			existingOrder,
+			existingLines,
+			catalogImageBySku: new Map([['new-sku', 'https://cdn.example.com/new.png']])
+		});
+
+		assert.equal(modifiedMapping.rawMaropostStatus, 'On Hold');
+		assert.equal(modifiedMapping.mappedStatus, 'Pending');
+		assert.equal(modifiedMapping.orderPatch.date_required, null);
+		assert.equal(modifiedMapping.orderPatch.shipping_country, 'New Zealand');
+		assert.equal(modifiedMapping.orderPatch.amount_paid, 65.5);
+		assert.equal(modifiedMapping.orderPatch.grand_total, 100);
+		assert.equal(modifiedMapping.orderPatch.amount_owed, 34.5);
+		assert.equal(modifiedMapping.lines.length, 2);
+		assert.equal(modifiedMapping.lines[0].id, 101);
+		assert.equal(modifiedMapping.lines[0].discount_type, 'percent');
+		assert.equal(modifiedMapping.lines[0].discount_percent, 10);
+		assert.equal(modifiedMapping.lines[0].line_note, 'Updated note');
+		assert.equal(modifiedMapping.lines[1].id, null);
+		assert.equal(modifiedMapping.lines[1].discount_type, 'amount');
+		assert.equal(modifiedMapping.lines[1].discount_amount, 2.5);
+		assert.equal(modifiedMapping.lines[1].tax_free, true);
+		assert.equal(modifiedMapping.lines[1].image_url, 'https://cdn.example.com/new.png');
+
+		const diff = computeOrderEditDiff(
+			baseSnap,
+			toSnapshot(modifiedMapping.orderPatch, modifiedMapping.lines)
+		);
+		assert.equal(diff.hasChanges, true);
+		assert.ok(diff.fieldChanges.some((c) => c.field === 'purchase_order_number'));
+		assert.ok(diff.lineChanges.some((c) => c.action === 'updated' && c.sku === '140030'));
+		assert.ok(diff.lineChanges.some((c) => c.action === 'added' && c.sku === 'NEW-SKU'));
 	});
 });

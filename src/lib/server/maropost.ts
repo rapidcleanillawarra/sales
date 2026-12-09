@@ -362,10 +362,52 @@ export interface MaropostGetOrderLine {
 	CostPrice?: string | number;
 	PercentDiscount?: string | number;
 	ProductDiscount?: string | number;
+	CouponDiscount?: string | number;
 	TaxFree?: string | boolean;
 	ItemNotes?: string;
 	WarehouseID?: string | number;
 	WarehouseName?: string;
+	[key: string]: unknown;
+}
+
+export interface MaropostGetOrderAddress {
+	BillFirstName?: string;
+	BillLastName?: string;
+	BillCompany?: string;
+	BillStreet1?: string;
+	BillStreet2?: string;
+	BillStreetLine1?: string;
+	BillStreetLine2?: string;
+	BillCity?: string;
+	BillState?: string;
+	BillPostCode?: string;
+	BillCountry?: string;
+	BillContactPhone?: string;
+	BillPhone?: string;
+	BillFax?: string;
+	ShipFirstName?: string;
+	ShipLastName?: string;
+	ShipCompany?: string;
+	ShipStreet1?: string;
+	ShipStreet2?: string;
+	ShipStreetLine1?: string;
+	ShipStreetLine2?: string;
+	ShipCity?: string;
+	ShipState?: string;
+	ShipPostCode?: string;
+	ShipCountry?: string;
+	ShipContactPhone?: string;
+	ShipPhone?: string;
+	ShipFax?: string;
+	[key: string]: unknown;
+}
+
+export interface MaropostGetOrderPayment {
+	PaymentID?: string | number;
+	PaymentType?: string;
+	Amount?: string | number;
+	PaymentAmount?: string | number;
+	DatePaid?: string;
 	[key: string]: unknown;
 }
 
@@ -375,14 +417,50 @@ export interface MaropostGetOrderRecord {
 	OrderStatus?: string;
 	Username?: string;
 	Email?: string;
+	PurchaseOrderNumber?: string;
+	DateRequired?: string;
+	SalesChannel?: string;
 	ShippingOption?: string;
 	ShippingTotal?: string | number;
 	ShippingDiscount?: string | number;
 	TaxInclusive?: string | boolean;
+	TaxFreeShipping?: string | boolean;
+	SurchargeTotal?: string | number;
 	GrandTotal?: string | number;
 	InternalOrderNotes?: string;
 	DeliveryInstruction?: string;
 	DateUpdated?: string;
+	BillFirstName?: string;
+	BillLastName?: string;
+	BillCompany?: string;
+	BillStreet1?: string;
+	BillStreet2?: string;
+	BillStreetLine1?: string;
+	BillStreetLine2?: string;
+	BillCity?: string;
+	BillState?: string;
+	BillPostCode?: string;
+	BillCountry?: string;
+	BillContactPhone?: string;
+	BillPhone?: string;
+	BillFax?: string;
+	ShipFirstName?: string;
+	ShipLastName?: string;
+	ShipCompany?: string;
+	ShipStreet1?: string;
+	ShipStreet2?: string;
+	ShipStreetLine1?: string;
+	ShipStreetLine2?: string;
+	ShipCity?: string;
+	ShipState?: string;
+	ShipPostCode?: string;
+	ShipCountry?: string;
+	ShipContactPhone?: string;
+	ShipPhone?: string;
+	ShipFax?: string;
+	BillAddress?: MaropostGetOrderAddress | MaropostGetOrderAddress[];
+	ShipAddress?: MaropostGetOrderAddress | MaropostGetOrderAddress[];
+	OrderPayment?: MaropostGetOrderPayment | MaropostGetOrderPayment[];
 	OrderLine?: MaropostGetOrderLine | MaropostGetOrderLine[];
 	[key: string]: unknown;
 }
@@ -807,7 +885,8 @@ export async function getMaropostOrders(
 		...response,
 		Order: toArray(response.Order).map((record) => ({
 			...record,
-			OrderLine: toArray(record.OrderLine)
+			OrderLine: toArray(record.OrderLine),
+			OrderPayment: toArray(record.OrderPayment)
 		}))
 	};
 }

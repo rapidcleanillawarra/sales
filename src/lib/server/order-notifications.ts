@@ -16,6 +16,7 @@ import {
 	resolveTenantEmailDomains,
 	sendEmail
 } from '#lib/server/email.ts';
+import { loadCompanyEmailBranding } from '#lib/server/email-branding.ts';
 import { lookupActiveProductsBySkus } from '#lib/server/products.ts';
 import { getSupabaseAdminClient } from '#lib/server/supabase-admin.ts';
 
@@ -97,9 +98,10 @@ export async function notifyOrderCreatorQuoteReady(params: {
 	}
 
 	try {
-		const [emailConfig, reviewerSummary] = await Promise.all([
+		const [emailConfig, reviewerSummary, companyEmailBranding] = await Promise.all([
 			getEmailConfig(params.supabase),
-			loadOrderCreatorSummary(params.supabase, params.reviewerUserId)
+			loadOrderCreatorSummary(params.supabase, params.reviewerUserId),
+			loadCompanyEmailBranding(params.supabase, { inlineLogo: true })
 		]);
 		const reviewerName = reviewerSummary?.name ?? null;
 		const reviewerEmail = reviewerSummary?.email ?? (params.reviewerEmail?.trim() || null);
@@ -130,7 +132,8 @@ export async function notifyOrderCreatorQuoteReady(params: {
 			lineCount: params.lineCount,
 			grandTotal: params.grandTotal,
 			taxInclusive: params.taxInclusive,
-			orderUrl
+			orderUrl,
+			companyBranding: companyEmailBranding.branding
 		});
 
 		await sendEmail(
@@ -139,7 +142,10 @@ export async function notifyOrderCreatorQuoteReady(params: {
 				to: creator.name ? { address: creator.email, name: creator.name } : creator.email,
 				subject: emailContent.subject,
 				html: emailContent.html,
-				text: emailContent.text
+				text: emailContent.text,
+				...(companyEmailBranding.attachment
+					? { attachments: [companyEmailBranding.attachment] }
+					: {})
 			},
 			{
 				supabase: params.supabase
@@ -201,12 +207,14 @@ export async function notifyOrderForReview(params: {
 	let recipients: string[] = [];
 
 	try {
-		const [emailConfig, storedSettings, actorSummary, tenantDomainsRes] = await Promise.all([
-			getEmailConfig(params.supabase),
-			getStoredEmailSettings(params.supabase),
-			loadOrderCreatorSummary(params.supabase, params.actorUserId),
-			resolveTenantEmailDomains(params.supabase).catch(() => null)
-		]);
+		const [emailConfig, storedSettings, actorSummary, tenantDomainsRes, companyEmailBranding] =
+			await Promise.all([
+				getEmailConfig(params.supabase),
+				getStoredEmailSettings(params.supabase),
+				loadOrderCreatorSummary(params.supabase, params.actorUserId),
+				resolveTenantEmailDomains(params.supabase).catch(() => null),
+				loadCompanyEmailBranding(params.supabase, { inlineLogo: true })
+			]);
 
 		recipients = storedSettings.forReviewRecipients;
 
@@ -286,8 +294,13 @@ export async function notifyOrderForReview(params: {
 			taxInclusive: params.taxInclusive,
 			customerInstructions: params.customerInstructions ?? null,
 			internalNotes: params.internalNotes ?? null,
-			orderUrl
+			orderUrl,
+			companyBranding: companyEmailBranding.branding
 		});
+
+		const logoAttachments = companyEmailBranding.attachment
+			? { attachments: [companyEmailBranding.attachment] }
+			: {};
 
 		const submitterReplyTo =
 			submitterEmail && isValidEmailAddress(submitterEmail)
@@ -307,7 +320,8 @@ export async function notifyOrderForReview(params: {
 						to: recipients,
 						subject: emailContent.subject,
 						html: emailContent.html,
-						text: emailContent.text
+						text: emailContent.text,
+						...logoAttachments
 					},
 					{
 						supabase: params.supabase
@@ -325,7 +339,8 @@ export async function notifyOrderForReview(params: {
 							to: recipients,
 							subject: emailContent.subject,
 							html: emailContent.html,
-							text: emailContent.text
+							text: emailContent.text,
+							...logoAttachments
 						},
 						{
 							supabase: params.supabase
@@ -344,7 +359,8 @@ export async function notifyOrderForReview(params: {
 					to: recipients,
 					subject: emailContent.subject,
 					html: emailContent.html,
-					text: emailContent.text
+					text: emailContent.text,
+					...logoAttachments
 				},
 				{
 					supabase: params.supabase

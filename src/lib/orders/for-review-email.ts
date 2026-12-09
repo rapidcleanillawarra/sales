@@ -1,4 +1,5 @@
 import { getOrderDisplayNumber, type OrderType } from './constants.ts';
+import { renderEmailBrandBarDiv, type EmailCompanyBranding } from './email-branding.ts';
 
 export const DEFAULT_FOR_REVIEW_RECIPIENTS = [
 	'marketing@rapidcleanillawarra.com.au',
@@ -54,6 +55,7 @@ export interface ForReviewEmailContext {
 	customerInstructions?: string | null;
 	internalNotes?: string | null;
 	orderUrl: string;
+	companyBranding?: EmailCompanyBranding | null;
 }
 
 function isSimpleValidEmail(value: string): boolean {
@@ -436,12 +438,15 @@ export function buildOrderForReviewEmail(ctx: ForReviewEmailContext): {
 		);
 	}
 
+	const brandBarHtml = renderEmailBrandBarDiv(ctx.companyBranding);
+
 	const html = [
 		'<!DOCTYPE html>',
 		'<html lang="en">',
 		'<head><meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1.0" /></head>',
 		'<body style="margin:0;padding:24px;background-color:#f8fafc;font-family:-apple-system,BlinkMacSystemFont,\'Segoe UI\',Roboto,sans-serif;color:#0f172a;">',
 		'  <div style="max-width:680px;margin:0 auto;background-color:#ffffff;border:1px solid #e2e8f0;border-radius:12px;overflow:hidden;">',
+		...(brandBarHtml ? [brandBarHtml] : []),
 		'    <div style="background-color:#b45309;padding:20px 24px;color:#ffffff;">',
 		`      <p style="margin:0;font-size:12px;font-weight:600;letter-spacing:0.05em;text-transform:uppercase;color:#fde68a;">${escapeHtml(eyebrow)}</p>`,
 		`      <h1 style="margin:6px 0 0;font-size:20px;font-weight:700;color:#ffffff;">${escapeHtml(primaryOrderNumber)} is ready for review</h1>`,

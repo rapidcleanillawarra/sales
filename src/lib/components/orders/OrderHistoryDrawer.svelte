@@ -1,5 +1,4 @@
 <script lang="ts">
-	import { tick } from 'svelte';
 	import { fade, fly } from 'svelte/transition';
 	import { formatCurrency } from '#lib/orders/constants.ts';
 	import type { OrderEmailMessage } from '#lib/orders/order-emails.ts';
@@ -74,7 +73,6 @@
 	let noteInput = $state('');
 	let noteSubmitting = $state(false);
 	let noteError = $state<string | null>(null);
-	let noteTextareaEl = $state<HTMLTextAreaElement | null>(null);
 
 	$effect(() => {
 		entries = initialEntries;
@@ -113,7 +111,6 @@
 
 	const categoryCounts = $derived(countOrderHistoryByCategory(mergedEntries));
 	const filteredEntries = $derived(filterOrderHistoryEntries(mergedEntries, activeFilter));
-	const latestEntry = $derived(mergedEntries[0] ?? null);
 	const milestones = $derived(
 		deriveOrderMilestones({
 			status: orderStatus,
@@ -136,15 +133,6 @@
 				)
 				.map((entry) => [entry.quoteLogId, entry])
 		)
-	);
-
-	const latestQuoteSentEntry = $derived(
-		mergedEntries.find((entry) => entry.eventType === 'quote_sent') ?? null
-	);
-	const latestQuoteBadge = $derived(
-		latestQuoteSentEntry?.metadata.quoteLogId
-			? resolveLogApprovalBadge(latestQuoteSentEntry.metadata.quoteLogId)
-			: null
 	);
 
 	function resolveLogApprovalBadge(
@@ -207,12 +195,6 @@
 					badgeClass: 'bg-slate-100 text-slate-600 ring-slate-300/80'
 				};
 		}
-	}
-
-	async function openForNote() {
-		open = true;
-		await tick();
-		noteTextareaEl?.focus();
 	}
 
 	async function refreshHistory() {
@@ -410,71 +392,6 @@
 	}
 </script>
 
-<!-- Inline Compact Latest-Event Summary Bar -->
-<div class="rounded-xl border border-slate-200 bg-white px-4 py-3 shadow-xs">
-	<div class="flex flex-wrap items-center justify-between gap-2.5">
-		<div class="flex min-w-0 flex-1 flex-wrap items-center gap-2 text-xs text-slate-600">
-			<span class="inline-flex items-center gap-1.5 font-semibold text-slate-900">
-				<svg
-					class="h-4 w-4 text-slate-500"
-					fill="none"
-					viewBox="0 0 24 24"
-					stroke="currentColor"
-					stroke-width="2"
-					aria-hidden="true"
-				>
-					<path
-						stroke-linecap="round"
-						stroke-linejoin="round"
-						d="M12 6v6h4.5m4.5 0a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z"
-					/>
-				</svg>
-				Order History ({mergedEntries.length})
-			</span>
-
-			{#if latestQuoteBadge}
-				<span
-					class="inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-medium ring-1 ring-inset {latestQuoteBadge.badgeClass}"
-				>
-					Quote: {latestQuoteBadge.label}
-				</span>
-			{/if}
-
-			{#if latestEntry}
-				<span class="text-slate-300" aria-hidden="true">·</span>
-				<span class="truncate">
-					<span class="font-medium text-slate-900">{latestEntry.title}</span>
-					{#if latestEntry.description}
-						<span class="text-slate-500"> — {latestEntry.description}</span>
-					{/if}
-					<span class="text-slate-400">
-						{' '}by {formatActorDisplay(latestEntry)} · {formatHistorySydneyDateTime(latestEntry.occurredAt)}
-					</span>
-				</span>
-			{:else}
-				<span class="text-slate-400">· No history events recorded yet.</span>
-			{/if}
-		</div>
-
-		<div class="flex shrink-0 items-center gap-2">
-			<button
-				type="button"
-				onclick={() => void openForNote()}
-				class="rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 hover:text-slate-900"
-			>
-				+ Add Note
-			</button>
-			<button
-				type="button"
-				onclick={() => (open = true)}
-				class="text-xs font-semibold text-indigo-700 hover:text-indigo-900 hover:underline"
-			>
-				View History
-			</button>
-		</div>
-	</div>
-</div>
-
 <!-- Slide-Over Order History Drawer -->
 {#if open}
 	<div class="fixed inset-0 z-40 flex justify-end">
@@ -602,7 +519,6 @@
 					</div>
 					<textarea
 						id="order-history-note-input"
-						bind:this={noteTextareaEl}
 						bind:value={noteInput}
 						rows="2"
 						maxlength="2000"

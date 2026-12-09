@@ -1,6 +1,7 @@
 import { fail } from '@sveltejs/kit';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { Database } from '#lib/database.types.ts';
+import type { EmailCompanyBranding } from '#lib/orders/email-branding.ts';
 import {
 	buildQuoteAdjustmentCustomerEmail,
 	buildQuoteAdjustmentRepEmail,
@@ -15,7 +16,13 @@ import {
 	loadPublicQuoteApprovalByToken,
 	type PublicQuoteApprovalLookupResult
 } from '#lib/server/customer-quote.ts';
-import { isEntraEmailConfigured, isValidEmailAddress, sendEmail } from '#lib/server/email.ts';
+import {
+	isEntraEmailConfigured,
+	isValidEmailAddress,
+	sendEmail,
+	type EmailAttachment
+} from '#lib/server/email.ts';
+import { buildInlineCompanyLogoImage } from '#lib/server/email-inline-images.ts';
 import {
 	recordOrderHistoryEvents,
 	type RecordOrderHistoryInput
@@ -174,11 +181,24 @@ interface QuoteResponseEmailDispatchSummary {
 	customerError: string | null;
 }
 
+async function resolveQuoteResponseBranding(
+	baseBranding: EmailCompanyBranding | null | undefined
+): Promise<{ branding: EmailCompanyBranding | undefined; attachments: EmailAttachment[] }> {
+	if (!baseBranding) return { branding: undefined, attachments: [] };
+	if (!isEntraEmailConfigured()) return { branding: baseBranding, attachments: [] };
+	const inlineLogo = await buildInlineCompanyLogoImage(baseBranding.logoUrl);
+	return {
+		branding: inlineLogo.logoCid ? { ...baseBranding, logoCid: inlineLogo.logoCid } : baseBranding,
+		attachments: inlineLogo.attachment ? [inlineLogo.attachment] : []
+	};
+}
+
 async function dispatchQuoteResponseEmails(params: {
 	adminClient: SupabaseClient<Database>;
 	lookup: Extract<PublicQuoteApprovalLookupResult, { found: true }>;
 	repEmail: { subject: string; html: string; text: string };
 	customerEmail: { subject: string; html: string; text: string };
+	attachments?: EmailAttachment[];
 }): Promise<QuoteResponseEmailDispatchSummary> {
 	if (!isEntraEmailConfigured()) {
 		return {
@@ -192,7 +212,9 @@ async function dispatchQuoteResponseEmails(params: {
 		};
 	}
 
-	const { adminClient, lookup, repEmail, customerEmail } = params;
+	const { adminClient, lookup, repEmail, customerEmail, attachments } = params;
+	const attachmentPayload =
+		attachments && attachments.length > 0 ? { attachments } : {};
 	const creatorSummary = lookup.orderCreatedBy
 		? await loadOrderCreatorSummary(adminClient, lookup.orderCreatedBy).catch(() => null)
 		: null;
@@ -214,7 +236,8 @@ async function dispatchQuoteResponseEmails(params: {
 					replyTo: customerRecipients[0] ?? null,
 					subject: repEmail.subject,
 					html: repEmail.html,
-					text: repEmail.text
+					text: repEmail.text,
+					...attachmentPayload
 				},
 				{ supabase: adminClient }
 			);
@@ -236,7 +259,8 @@ async function dispatchQuoteResponseEmails(params: {
 					to: customerRecipients,
 					subject: customerEmail.subject,
 					html: customerEmail.html,
-					text: customerEmail.text
+					text: customerEmail.text,
+					...attachmentPayload
 				},
 				{ supabase: adminClient }
 			);
@@ -387,9 +411,13 @@ export const actions: Actions = {
 		const effectivePo =
 			purchaseOrderNumber || resolved.lookup.preview.purchaseOrderNumber || null;
 
+		const { branding: companyBranding, attachments: emailAttachments } =
+			await resolveQuoteResponseBranding(resolved.lookup.preview.companyBranding);
+
 		const emailDispatch = await dispatchQuoteResponseEmails({
 			adminClient,
 			lookup: resolved.lookup,
+			attachments: emailAttachments,
 			repEmail: buildQuoteApprovedRepEmail({
 				orderId: resolved.lookup.preview.orderId,
 				orderNumber: resolved.lookup.preview.orderNumber,
@@ -401,7 +429,8 @@ export const actions: Actions = {
 				approvedAt: nowIso,
 				grandTotal: resolved.lookup.preview.grandTotal,
 				taxInclusive: resolved.lookup.preview.taxInclusive,
-				orderUrl: `${url.origin}/admin/orders/${resolved.lookup.preview.orderId}`
+				orderUrl: `${url.origin}/admin/orders/${resolved.lookup.preview.orderId}`,
+				companyBranding
 			}),
 			customerEmail: buildQuoteApprovedCustomerEmail({
 				orderNumber: resolved.lookup.preview.orderNumber,
@@ -413,7 +442,8 @@ export const actions: Actions = {
 				grandTotal: resolved.lookup.preview.grandTotal,
 				taxInclusive: resolved.lookup.preview.taxInclusive,
 				senderName: resolved.lookup.approval.sentByName,
-				senderEmail: resolved.lookup.approval.sentFromEmail
+				senderEmail: resolved.lookup.approval.sentFromEmail,
+				companyBranding
 			})
 		});
 
@@ -516,9 +546,13 @@ export const actions: Actions = {
 			});
 		}
 
+		const { branding: companyBranding, attachments: emailAttachments } =
+			await resolveQuoteResponseBranding(resolved.lookup.preview.companyBranding);
+
 		const emailDispatch = await dispatchQuoteResponseEmails({
 			adminClient,
 			lookup: resolved.lookup,
+			attachments: emailAttachments,
 			repEmail: buildQuoteAdjustmentRepEmail({
 				orderId: resolved.lookup.preview.orderId,
 				orderNumber: resolved.lookup.preview.orderNumber,
@@ -529,7 +563,8 @@ export const actions: Actions = {
 				respondedAt: nowIso,
 				grandTotal: resolved.lookup.preview.grandTotal,
 				taxInclusive: resolved.lookup.preview.taxInclusive,
-				orderUrl: `${url.origin}/admin/orders/${resolved.lookup.preview.orderId}`
+				orderUrl: `${url.origin}/admin/orders/${resolved.lookup.preview.orderId}`,
+				companyBranding
 			}),
 			customerEmail: buildQuoteAdjustmentCustomerEmail({
 				orderNumber: resolved.lookup.preview.orderNumber,
@@ -540,7 +575,8 @@ export const actions: Actions = {
 				grandTotal: resolved.lookup.preview.grandTotal,
 				taxInclusive: resolved.lookup.preview.taxInclusive,
 				senderName: resolved.lookup.approval.sentByName,
-				senderEmail: resolved.lookup.approval.sentFromEmail
+				senderEmail: resolved.lookup.approval.sentFromEmail,
+				companyBranding
 			})
 		});
 
@@ -641,9 +677,13 @@ export const actions: Actions = {
 			});
 		}
 
+		const { branding: companyBranding, attachments: emailAttachments } =
+			await resolveQuoteResponseBranding(resolved.lookup.preview.companyBranding);
+
 		const emailDispatch = await dispatchQuoteResponseEmails({
 			adminClient,
 			lookup: resolved.lookup,
+			attachments: emailAttachments,
 			repEmail: buildQuoteCancellationRepEmail({
 				orderId: resolved.lookup.preview.orderId,
 				orderNumber: resolved.lookup.preview.orderNumber,
@@ -654,7 +694,8 @@ export const actions: Actions = {
 				respondedAt: nowIso,
 				grandTotal: resolved.lookup.preview.grandTotal,
 				taxInclusive: resolved.lookup.preview.taxInclusive,
-				orderUrl: `${url.origin}/admin/orders/${resolved.lookup.preview.orderId}`
+				orderUrl: `${url.origin}/admin/orders/${resolved.lookup.preview.orderId}`,
+				companyBranding
 			}),
 			customerEmail: buildQuoteCancellationCustomerEmail({
 				orderNumber: resolved.lookup.preview.orderNumber,
@@ -665,7 +706,8 @@ export const actions: Actions = {
 				grandTotal: resolved.lookup.preview.grandTotal,
 				taxInclusive: resolved.lookup.preview.taxInclusive,
 				senderName: resolved.lookup.approval.sentByName,
-				senderEmail: resolved.lookup.approval.sentFromEmail
+				senderEmail: resolved.lookup.approval.sentFromEmail,
+				companyBranding
 			})
 		});
 

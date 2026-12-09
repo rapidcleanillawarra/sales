@@ -87,7 +87,7 @@ function parseOrderId(raw: string): number | null {
 	return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
 }
 
-export const load: PageServerLoad = async ({ locals, params, url }) => {
+export const load: PageServerLoad = async ({ locals, params, url, parent }) => {
 	const { user, role } = await requireAdmin(locals, url);
 	const supabase = locals.supabase!;
 
@@ -96,7 +96,7 @@ export const load: PageServerLoad = async ({ locals, params, url }) => {
 		error(404, 'Order not found.');
 	}
 
-	const [orderRes, linesRes, activeShippingOptions] = await Promise.all([
+	const [orderRes, linesRes, activeShippingOptions, parentData] = await Promise.all([
 		supabase.from('orders').select('*').eq('id', orderId).maybeSingle(),
 		supabase
 			.from('order_lines')
@@ -104,7 +104,8 @@ export const load: PageServerLoad = async ({ locals, params, url }) => {
 			.eq('order_id', orderId)
 			.order('sort_order', { ascending: true })
 			.order('id', { ascending: true }),
-		loadActiveShippingOptions(supabase)
+		loadActiveShippingOptions(supabase),
+		parent()
 	]);
 
 	if (orderRes.error) {
@@ -456,7 +457,8 @@ export const load: PageServerLoad = async ({ locals, params, url }) => {
 		defaultSenderEmail: storedEmailSettings.senderEmail,
 		currentUserName: currentUserSummary?.name ?? null,
 		currentUserEmail: currentUserSummary?.email ?? user.email ?? null,
-		tenantDomains: tenantDomainsRes?.domains
+		tenantDomains: tenantDomainsRes?.domains,
+		companyProfile: parentData.companyProfile
 	});
 
 	const [withoutBackordersHash, withBackordersHash] = await Promise.all([

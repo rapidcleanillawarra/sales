@@ -1,5 +1,10 @@
 import type { CustomerQuotePreviewData } from './customer-quote-email.ts';
 import type { OrderType } from './constants.ts';
+import {
+	renderEmailBrandBarTableRow,
+	resolveEmailCompanyName,
+	type EmailCompanyBranding
+} from './email-branding.ts';
 
 export const QUOTE_APPROVAL_EXPIRY_OPTIONS = [7, 14, 30] as const;
 export type QuoteApprovalExpiryDays = (typeof QUOTE_APPROVAL_EXPIRY_OPTIONS)[number];
@@ -52,6 +57,7 @@ export interface QuoteApprovedRepEmailContext {
 	grandTotal: number;
 	taxInclusive: boolean;
 	orderUrl: string;
+	companyBranding?: EmailCompanyBranding | null;
 }
 
 export interface QuoteApprovedCustomerEmailContext {
@@ -65,6 +71,7 @@ export interface QuoteApprovedCustomerEmailContext {
 	taxInclusive: boolean;
 	senderName?: string | null;
 	senderEmail?: string | null;
+	companyBranding?: EmailCompanyBranding | null;
 }
 
 export function normalizeQuoteApprovalExpiryDays(raw: unknown): QuoteApprovalExpiryDays {
@@ -288,6 +295,7 @@ export function buildQuoteApprovedRepEmail(ctx: QuoteApprovedRepEmailContext): {
 	const po = ctx.purchaseOrderNumber?.trim() || '';
 	const note = ctx.approvalNote?.trim() || '';
 	const totalFormatted = `${formatCurrency(ctx.grandTotal)} AUD (${taxLabel})`;
+	const brandBarHtml = renderEmailBrandBarTableRow(ctx.companyBranding, { padding: '16px 24px' });
 
 	const html = `<!DOCTYPE html>
 <html lang="en">
@@ -301,6 +309,7 @@ export function buildQuoteApprovedRepEmail(ctx: QuoteApprovedRepEmailContext): {
 <tr>
 <td align="center">
 <table role="presentation" cellpadding="0" cellspacing="0" width="600" style="max-width:600px;width:100%;background-color:#ffffff;border:1px solid #e2e8f0;border-radius:10px;overflow:hidden;">
+${brandBarHtml}
 <tr>
 <td style="background-color:#047857;padding:20px 24px;color:#ffffff;">
 <div style="font-size:11px;letter-spacing:0.08em;text-transform:uppercase;color:#a7f3d0;font-weight:700;">Customer Approval Received</div>
@@ -389,13 +398,15 @@ export function buildQuoteApprovedCustomerEmail(ctx: QuoteApprovedCustomerEmailC
 	text: string;
 } {
 	const cleanOrderNumber = ctx.orderNumber.trim() || 'Quote';
-	const subject = `Quote Approved: ${cleanOrderNumber} — Rapid Clean Illawarra`;
+	const companyName = resolveEmailCompanyName(ctx.companyBranding?.companyName);
+	const brandBarHtml = renderEmailBrandBarTableRow(ctx.companyBranding, { padding: '16px 24px' });
+	const subject = `Quote Approved: ${cleanOrderNumber} — ${companyName}`;
 	const taxLabel = ctx.taxInclusive ? 'incl. GST' : 'excl. GST';
 	const approvedDisplay = formatSydneyDateTime(ctx.approvedAt);
 	const po = ctx.purchaseOrderNumber?.trim() || '';
 	const note = ctx.approvalNote?.trim() || '';
 	const totalFormatted = `${formatCurrency(ctx.grandTotal)} AUD (${taxLabel})`;
-	const senderDisplay = ctx.senderName?.trim() || 'Rapid Clean Illawarra Sales Team';
+	const senderDisplay = ctx.senderName?.trim() || `${companyName} Sales Team`;
 	const senderEmail = ctx.senderEmail?.trim() || null;
 
 	const html = `<!DOCTYPE html>
@@ -410,9 +421,10 @@ export function buildQuoteApprovedCustomerEmail(ctx: QuoteApprovedCustomerEmailC
 <tr>
 <td align="center">
 <table role="presentation" cellpadding="0" cellspacing="0" width="600" style="max-width:600px;width:100%;background-color:#ffffff;border:1px solid #e2e8f0;border-radius:10px;overflow:hidden;">
+${brandBarHtml}
 <tr>
 <td style="background-color:#047857;padding:20px 24px;color:#ffffff;">
-<div style="font-size:11px;letter-spacing:0.08em;text-transform:uppercase;color:#a7f3d0;font-weight:700;">Rapid Clean Illawarra</div>
+<div style="font-size:11px;letter-spacing:0.08em;text-transform:uppercase;color:#a7f3d0;font-weight:700;">${escapeHtml(companyName)}</div>
 <h1 style="margin:6px 0 0 0;font-size:20px;line-height:1.3;font-weight:700;color:#ffffff;">Quote Approval Confirmed</h1>
 <div style="margin-top:4px;font-size:13px;color:#d1fae5;">Quote ${escapeHtml(cleanOrderNumber)} · ${escapeHtml(ctx.customerDisplayName)}</div>
 </td>
@@ -463,7 +475,7 @@ ${
 <p style="margin:0;font-size:13px;line-height:1.5;color:#1e293b;">
 Kind regards,<br />
 <strong>${escapeHtml(senderDisplay)}</strong><br />
-<span style="color:#64748b;">Rapid Clean Illawarra${senderEmail ? ` · ${escapeHtml(senderEmail)}` : ''}</span>
+<span style="color:#64748b;">${escapeHtml(companyName)}${senderEmail ? ` · ${escapeHtml(senderEmail)}` : ''}</span>
 </p>
 </div>
 </td>
@@ -491,7 +503,7 @@ Kind regards,<br />
 		'',
 		'Kind regards,',
 		senderDisplay,
-		`Rapid Clean Illawarra${senderEmail ? ` (${senderEmail})` : ''}`
+		`${companyName}${senderEmail ? ` (${senderEmail})` : ''}`
 	];
 
 	return {
@@ -512,6 +524,7 @@ export interface QuoteAdjustmentRepEmailContext {
 	grandTotal: number;
 	taxInclusive: boolean;
 	orderUrl: string;
+	companyBranding?: EmailCompanyBranding | null;
 }
 
 export interface QuoteAdjustmentCustomerEmailContext {
@@ -524,6 +537,7 @@ export interface QuoteAdjustmentCustomerEmailContext {
 	taxInclusive: boolean;
 	senderName?: string | null;
 	senderEmail?: string | null;
+	companyBranding?: EmailCompanyBranding | null;
 }
 
 export interface QuoteCancellationRepEmailContext {
@@ -537,6 +551,7 @@ export interface QuoteCancellationRepEmailContext {
 	grandTotal: number;
 	taxInclusive: boolean;
 	orderUrl: string;
+	companyBranding?: EmailCompanyBranding | null;
 }
 
 export interface QuoteCancellationCustomerEmailContext {
@@ -549,6 +564,7 @@ export interface QuoteCancellationCustomerEmailContext {
 	taxInclusive: boolean;
 	senderName?: string | null;
 	senderEmail?: string | null;
+	companyBranding?: EmailCompanyBranding | null;
 }
 
 function renderQuoteResponseRepEmail(params: {
@@ -575,8 +591,10 @@ function renderQuoteResponseRepEmail(params: {
 	accentColor: string;
 	noteBorderColor: string;
 	noteBgColor: string;
+	companyBranding?: EmailCompanyBranding | null;
 }): { subject: string; html: string; text: string } {
 	const cleanOrderNumber = params.orderNumber.trim() || `#${params.orderId}`;
+	const brandBarHtml = renderEmailBrandBarTableRow(params.companyBranding, { padding: '16px 24px' });
 	const subject = `${params.subjectPrefix}: ${cleanOrderNumber} — ${params.customerDisplayName}`;
 	const taxLabel = params.taxInclusive ? 'incl. GST' : 'excl. GST';
 	const respondedDisplay = formatSydneyDateTime(params.respondedAt);
@@ -595,6 +613,7 @@ function renderQuoteResponseRepEmail(params: {
 <tr>
 <td align="center">
 <table role="presentation" cellpadding="0" cellspacing="0" width="600" style="max-width:600px;width:100%;background-color:#ffffff;border:1px solid #e2e8f0;border-radius:10px;overflow:hidden;">
+${brandBarHtml}
 <tr>
 <td style="background-color:${params.headerBg};padding:20px 24px;color:#ffffff;">
 <div style="font-size:11px;letter-spacing:0.08em;text-transform:uppercase;color:${params.eyebrowColor};font-weight:700;">${escapeHtml(params.eyebrow)}</div>
@@ -684,13 +703,16 @@ function renderQuoteResponseCustomerEmail(params: {
 	eyebrowColor: string;
 	subColor: string;
 	accentColor: string;
+	companyBranding?: EmailCompanyBranding | null;
 }): { subject: string; html: string; text: string } {
 	const cleanOrderNumber = params.orderNumber.trim();
-	const subject = `${params.subjectPrefix}: ${cleanOrderNumber} — Rapid Clean Illawarra`;
+	const companyName = resolveEmailCompanyName(params.companyBranding?.companyName);
+	const brandBarHtml = renderEmailBrandBarTableRow(params.companyBranding, { padding: '16px 24px' });
+	const subject = `${params.subjectPrefix}: ${cleanOrderNumber} — ${companyName}`;
 	const taxLabel = params.taxInclusive ? 'incl. GST' : 'excl. GST';
 	const respondedDisplay = formatSydneyDateTime(params.respondedAt);
 	const note = params.noteBody.trim();
-	const senderDisplay = params.senderName?.trim() || 'Rapid Clean Illawarra Sales';
+	const senderDisplay = params.senderName?.trim() || `${companyName} Sales`;
 	const senderEmail = params.senderEmail?.trim() || '';
 	const totalFormatted = `${formatCurrency(params.grandTotal)} AUD (${taxLabel})`;
 
@@ -706,9 +728,10 @@ function renderQuoteResponseCustomerEmail(params: {
 <tr>
 <td align="center">
 <table role="presentation" cellpadding="0" cellspacing="0" width="600" style="max-width:600px;width:100%;background-color:#ffffff;border:1px solid #e2e8f0;border-radius:10px;overflow:hidden;">
+${brandBarHtml}
 <tr>
 <td style="background-color:${params.headerBg};padding:20px 24px;color:#ffffff;">
-<div style="font-size:11px;letter-spacing:0.08em;text-transform:uppercase;color:${params.eyebrowColor};font-weight:700;">Rapid Clean Illawarra</div>
+<div style="font-size:11px;letter-spacing:0.08em;text-transform:uppercase;color:${params.eyebrowColor};font-weight:700;">${escapeHtml(companyName)}</div>
 <h1 style="margin:6px 0 0 0;font-size:20px;line-height:1.3;font-weight:700;color:#ffffff;">${escapeHtml(params.headingPrefix)} — ${escapeHtml(cleanOrderNumber)}</h1>
 <div style="margin-top:4px;font-size:13px;color:${params.subColor};">${escapeHtml(params.eyebrow)}</div>
 </td>
@@ -745,7 +768,7 @@ ${escapeHtml(params.bodyParagraph)}
 <p style="margin:0;font-size:13px;line-height:1.5;color:#1e293b;">
 Kind regards,<br />
 <strong>${escapeHtml(senderDisplay)}</strong><br />
-<span style="color:#64748b;">Rapid Clean Illawarra${senderEmail ? ` · ${escapeHtml(senderEmail)}` : ''}</span>
+<span style="color:#64748b;">${escapeHtml(companyName)}${senderEmail ? ` · ${escapeHtml(senderEmail)}` : ''}</span>
 </p>
 </div>
 </td>
@@ -774,7 +797,7 @@ Kind regards,<br />
 		'',
 		'Kind regards,',
 		senderDisplay,
-		`Rapid Clean Illawarra${senderEmail ? ` (${senderEmail})` : ''}`
+		`${companyName}${senderEmail ? ` (${senderEmail})` : ''}`
 	];
 
 	return {

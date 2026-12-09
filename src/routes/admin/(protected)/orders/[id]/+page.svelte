@@ -62,20 +62,9 @@
 	const isSuperadminUser = $derived(isSuperAdmin(data.role));
 	const isReadOnlyForSales = $derived(isOrderLockedForRole(data.status, data.role));
 	const canSendQuote = $derived(canSendQuoteToCustomer(data.status));
-	const latestCustomerResponse = $derived.by(() => {
-		const responded = data.quoteApprovals.filter(
-			(entry) => Boolean(entry.responseAction || entry.approvedAt)
-		);
-		if (responded.length === 0) return null;
-		responded.sort((a, b) => {
-			const tsA = Date.parse(a.respondedAt ?? a.approvedAt ?? a.createdAt) || 0;
-			const tsB = Date.parse(b.respondedAt ?? b.approvedAt ?? b.createdAt) || 0;
-			return tsB - tsA;
-		});
-		return responded[0] ?? null;
-	});
 	const canCreateMaropostOrder = $derived(
 		!isReadOnlyForSales &&
+			data.status === 'Approved' &&
 			canSubmitOrderToMaropost({
 				status: data.status,
 				maropostOrderId: data.maropostOrderId
@@ -380,19 +369,6 @@
 				return 'bg-indigo-50 text-indigo-700 ring-indigo-600/20';
 		}
 	}
-	function formatQuoteLogTimestamp(iso: string): string {
-		const date = new Date(iso);
-		if (Number.isNaN(date.getTime())) return iso;
-		return date.toLocaleString('en-AU', {
-			day: '2-digit',
-			month: 'short',
-			year: 'numeric',
-			hour: '2-digit',
-			minute: '2-digit',
-			timeZone: 'Australia/Sydney'
-		});
-	}
-
 	async function handleQuoteSent(result: {
 		sentAt: string;
 		sentTo: string;
@@ -461,20 +437,6 @@
 						Ref: {data.orderNumber}
 					</span>
 				{/if}
-				<button
-					type="button"
-					onclick={() => (emailDrawerOpen = true)}
-					class="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-medium text-slate-700 ring-1 ring-slate-300/70 ring-inset transition-colors hover:bg-slate-200/70"
-				>
-					Emails ({emailMessageCount ?? data.orderEmails.length})
-				</button>
-				<button
-					type="button"
-					onclick={() => (historyDrawerOpen = true)}
-					class="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-medium text-slate-700 ring-1 ring-slate-300/70 ring-inset transition-colors hover:bg-slate-200/70"
-				>
-					History ({historyEntryCount ?? data.orderHistory.length + liveOrderEmails.length})
-				</button>
 			</div>
 			<p class="mt-1 text-sm text-slate-600">{data.displayName}</p>
 		</div>
@@ -504,16 +466,6 @@
 						/>
 					</svg>
 					Send Quote to Customer
-				</button>
-			{/if}
-
-			{#if canCreateMaropostOrder}
-				<button
-					type="button"
-					onclick={() => void openMaropostModal()}
-					class="inline-flex min-h-10 items-center justify-center gap-1.5 rounded-lg bg-green-700 px-3.5 py-2 text-sm font-semibold text-white transition-colors hover:bg-green-800"
-				>
-					Create Order in Maropost
 				</button>
 			{/if}
 
@@ -861,117 +813,6 @@
 		</div>
 	{/if}
 
-	{#if latestCustomerResponse}
-		{@const responseType =
-			latestCustomerResponse.responseAction ??
-			(latestCustomerResponse.approvedAt ? 'approve' : null)}
-		{#if responseType === 'approve'}
-			<div
-				class="rounded-xl border border-emerald-200 bg-emerald-50/90 px-4 py-3.5 text-sm text-emerald-950 shadow-xs"
-				role="status"
-			>
-				<div class="flex flex-wrap items-start justify-between gap-3">
-					<div class="space-y-1">
-						<div class="flex flex-wrap items-center gap-2">
-							<span class="inline-flex items-center rounded-full bg-emerald-700 px-2.5 py-0.5 text-xs font-semibold text-white">
-								Customer Approved Quote
-							</span>
-							<span class="text-xs font-medium text-emerald-900">
-								Approved by <strong>{latestCustomerResponse.approvedByName || 'Customer'}</strong> on{' '}
-								<strong>{formatQuoteLogTimestamp(latestCustomerResponse.approvedAt ?? latestCustomerResponse.createdAt)}</strong>
-							</span>
-						</div>
-						{#if latestCustomerResponse.approvedPoNumber}
-							<p class="text-xs text-emerald-900">
-								Customer PO #: <strong class="font-mono">{latestCustomerResponse.approvedPoNumber}</strong>
-							</p>
-						{/if}
-						{#if latestCustomerResponse.approvalNote}
-							<p class="text-xs text-emerald-900">
-								Customer note: <span class="italic">{latestCustomerResponse.approvalNote}</span>
-							</p>
-						{/if}
-						{#if !data.maropostOrderId && canCreateMaropostOrder}
-							<p class="text-xs text-emerald-800">
-								Review the approval details and click <strong>Create Order in Maropost</strong> when ready.
-							</p>
-						{/if}
-					</div>
-					{#if !data.maropostOrderId && canCreateMaropostOrder}
-						<button
-							type="button"
-							onclick={() => void openMaropostModal()}
-							class="inline-flex min-h-9 shrink-0 items-center justify-center rounded-lg bg-emerald-700 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-emerald-800"
-						>
-							Create Order in Maropost
-						</button>
-					{/if}
-				</div>
-			</div>
-		{:else if responseType === 'adjust'}
-			<div
-				class="rounded-xl border border-amber-200 bg-amber-50/90 px-4 py-3.5 text-sm text-amber-950 shadow-xs"
-				role="status"
-			>
-				<div class="flex flex-wrap items-start justify-between gap-3">
-					<div class="space-y-1">
-						<div class="flex flex-wrap items-center gap-2">
-							<span class="inline-flex items-center rounded-full bg-amber-700 px-2.5 py-0.5 text-xs font-semibold text-white">
-								Customer Requested Adjustment
-							</span>
-							<span class="text-xs font-medium text-amber-900">
-								Submitted by <strong>{latestCustomerResponse.respondedByName || 'Customer'}</strong> on{' '}
-								<strong>{formatQuoteLogTimestamp(latestCustomerResponse.respondedAt ?? latestCustomerResponse.createdAt)}</strong>
-							</span>
-						</div>
-						{#if latestCustomerResponse.responseNote}
-							<p class="whitespace-pre-line text-xs text-amber-950">
-								Requested changes: <span class="font-medium">{latestCustomerResponse.responseNote}</span>
-							</p>
-						{/if}
-						<p class="text-xs text-amber-800">
-							Quote status remains unchanged. Update the quote details below and send a revised quote when ready.
-						</p>
-					</div>
-					{#if canSendQuote}
-						<button
-							type="button"
-							onclick={() => (sendQuoteDrawerOpen = true)}
-							class="inline-flex min-h-9 shrink-0 items-center justify-center rounded-lg bg-amber-700 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-amber-800"
-						>
-							Send Revised Quote
-						</button>
-					{/if}
-				</div>
-			</div>
-		{:else if responseType === 'cancel'}
-			<div
-				class="rounded-xl border border-red-200 bg-red-50/90 px-4 py-3.5 text-sm text-red-950 shadow-xs"
-				role="status"
-			>
-				<div class="space-y-1">
-					<div class="flex flex-wrap items-center gap-2">
-						<span class="inline-flex items-center rounded-full bg-red-700 px-2.5 py-0.5 text-xs font-semibold text-white">
-							Customer Requested Cancellation
-						</span>
-						<span class="text-xs font-medium text-red-900">
-							Submitted by <strong>{latestCustomerResponse.respondedByName || 'Customer'}</strong> on{' '}
-							<strong>{formatQuoteLogTimestamp(latestCustomerResponse.respondedAt ?? latestCustomerResponse.createdAt)}</strong>
-						</span>
-					</div>
-					{#if latestCustomerResponse.responseNote}
-						<p class="whitespace-pre-line text-xs text-red-950">
-							Cancellation reason: <span class="font-medium">{latestCustomerResponse.responseNote}</span>
-						</p>
-					{/if}
-					<p class="text-xs text-red-800">
-						Order status was kept unchanged so you can review this request and update status to <strong>Cancelled</strong> manually if confirmed.
-					</p>
-				</div>
-			</div>
-		{/if}
-	{/if}
-
 	<OrderHistoryDrawer
 		orderId={data.orderId}
 		orderDisplayNumber={displayOrderNumber}
@@ -1013,6 +854,12 @@
 		{fieldErrors}
 		formError={formError && formError !== displayedMaropostError ? formError : null}
 		cancelHref="/admin/orders"
+		emailCount={emailMessageCount ?? data.orderEmails.length}
+		historyCount={historyEntryCount ?? data.orderHistory.length + liveOrderEmails.length}
+		onOpenEmails={() => (emailDrawerOpen = true)}
+		onOpenHistory={() => (historyDrawerOpen = true)}
+		{canCreateMaropostOrder}
+		onCreateMaropostOrder={() => void openMaropostModal()}
 	/>
 
 	<OrderEmailConversationsSection

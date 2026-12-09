@@ -1,4 +1,9 @@
 import type { OrderType } from './constants.ts';
+import {
+	renderEmailBrandBarTableRow,
+	resolveEmailCompanyName,
+	type EmailCompanyBranding
+} from './email-branding.ts';
 
 export const DEFAULT_TENANT_EMAIL_DOMAINS = ['rapidcleanillawarra.com.au'] as const;
 
@@ -84,6 +89,7 @@ export interface CustomerQuoteEmailContext {
 	lines: CustomerQuoteLineItem[];
 	includeBackorders: boolean;
 	backorders: CustomerQuoteBackorderGroup[];
+	companyBranding?: EmailCompanyBranding | null;
 }
 
 export interface CustomerQuotePreviewData {
@@ -115,6 +121,7 @@ export interface CustomerQuotePreviewData {
 	grandTotal: number;
 	lines: CustomerQuoteLineItem[];
 	backorders: CustomerQuoteBackorderGroup[];
+	companyBranding?: EmailCompanyBranding | null;
 }
 
 export function canSendQuoteToCustomer(status: string | null | undefined): boolean {
@@ -123,9 +130,13 @@ export function canSendQuoteToCustomer(status: string | null | undefined): boole
 	return trimmed === 'Quote Ready' || trimmed === 'Quote';
 }
 
-export function buildDefaultCustomerQuoteSubject(orderNumber: string): string {
+export function buildDefaultCustomerQuoteSubject(
+	orderNumber: string,
+	companyName?: string | null
+): string {
 	const cleanNumber = orderNumber.trim() || 'Draft';
-	return `Quote ${cleanNumber} — Rapid Clean Illawarra`;
+	const brandName = resolveEmailCompanyName(companyName);
+	return `Quote ${cleanNumber} — ${brandName}`;
 }
 
 export function resolveCustomerQuoteSender(params: {
@@ -336,8 +347,10 @@ export function buildCustomerQuoteEmail(ctx: CustomerQuoteEmailContext): {
 	text: string;
 } {
 	const cleanOrderNumber = ctx.orderNumber.trim() || `#${ctx.orderId}`;
+	const companyName = resolveEmailCompanyName(ctx.companyBranding?.companyName);
+	const brandBarHtml = renderEmailBrandBarTableRow(ctx.companyBranding, { padding: '16px 28px' });
 	const subject =
-		ctx.subject?.trim() || buildDefaultCustomerQuoteSubject(cleanOrderNumber);
+		ctx.subject?.trim() || buildDefaultCustomerQuoteSubject(cleanOrderNumber, companyName);
 	const taxLabel = ctx.taxInclusive ? 'incl. GST' : 'excl. GST';
 	const greetingName =
 		ctx.billingName?.trim() || ctx.customerDisplayName.trim() || 'there';
@@ -351,7 +364,7 @@ export function buildCustomerQuoteEmail(ctx: CustomerQuoteEmailContext): {
 	const backorderGroups = ctx.includeBackorders
 		? ctx.backorders.filter((group) => group.lines.length > 0)
 		: [];
-	const senderDisplay = ctx.senderName?.trim() || 'Rapid Clean Illawarra Sales Team';
+	const senderDisplay = ctx.senderName?.trim() || `${companyName} Sales Team`;
 	const senderEmail = ctx.senderEmail?.trim() || null;
 	const safeApprovalUrl = sanitizeApprovalUrl(ctx.approvalUrl);
 	const approveUrl = safeApprovalUrl ? appendQueryParam(safeApprovalUrl, 'action', 'approve') : null;
@@ -595,9 +608,10 @@ export function buildCustomerQuoteEmail(ctx: CustomerQuoteEmailContext): {
 <tr>
 <td align="center">
 <table role="presentation" cellpadding="0" cellspacing="0" width="660" style="max-width:660px;width:100%;background-color:#ffffff;border:1px solid #e2e8f0;border-radius:10px;overflow:hidden;">
+${brandBarHtml}
 <tr>
 <td style="background-color:#047857;padding:20px 28px;color:#ffffff;">
-<div style="font-size:11px;letter-spacing:0.08em;text-transform:uppercase;color:#a7f3d0;font-weight:700;">Rapid Clean Illawarra</div>
+<div style="font-size:11px;letter-spacing:0.08em;text-transform:uppercase;color:#a7f3d0;font-weight:700;">${escapeHtml(companyName)}</div>
 <h1 style="margin:6px 0 0 0;font-size:21px;line-height:1.3;font-weight:700;color:#ffffff;">Quote ${escapeHtml(cleanOrderNumber)}</h1>
 <div style="margin-top:4px;font-size:13px;color:#d1fae5;">Prepared for ${escapeHtml(ctx.customerDisplayName)}</div>
 </td>
@@ -607,7 +621,7 @@ export function buildCustomerQuoteEmail(ctx: CustomerQuoteEmailContext): {
 <p style="margin:0 0 14px 0;font-size:15px;line-height:1.5;color:#1e293b;">Hi ${escapeHtml(greetingName)},</p>
 ${personalMessageHtml}
 <p style="margin:0 0 18px 0;font-size:14px;line-height:1.6;color:#334155;">
-Thank you for your enquiry. Please find your quote details below from Rapid Clean Illawarra.
+Thank you for your enquiry. Please find your quote details below from ${escapeHtml(companyName)}.
 </p>
 
 <table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:12px 16px;border-collapse:separate;">
@@ -661,7 +675,7 @@ ${
 <p style="margin:0;font-size:13px;line-height:1.5;color:#1e293b;">
 Kind regards,<br />
 <strong>${escapeHtml(senderDisplay)}</strong><br />
-<span style="color:#64748b;">Rapid Clean Illawarra${senderEmail ? ` · ${escapeHtml(senderEmail)}` : ''}</span>
+<span style="color:#64748b;">${escapeHtml(companyName)}${senderEmail ? ` · ${escapeHtml(senderEmail)}` : ''}</span>
 </p>
 </div>
 </td>
@@ -686,7 +700,7 @@ Kind regards,<br />
 	}
 
 	textLines.push(
-		'Thank you for your enquiry. Please find your quote details below from Rapid Clean Illawarra.',
+		`Thank you for your enquiry. Please find your quote details below from ${companyName}.`,
 		''
 	);
 
@@ -763,7 +777,7 @@ Kind regards,<br />
 		'',
 		'Kind regards,',
 		senderDisplay,
-		`Rapid Clean Illawarra${senderEmail ? ` (${senderEmail})` : ''}`
+		`${companyName}${senderEmail ? ` (${senderEmail})` : ''}`
 	);
 
 	return {
@@ -782,8 +796,17 @@ export function toCustomerQuoteEmailContext(
 		approvalUrl?: string | null;
 		approvalExpiresAt?: string | null;
 		inlineImageCidByUrl?: Record<string, string>;
+		logoCid?: string | null;
 	}
 ): CustomerQuoteEmailContext {
+	const companyBranding =
+		preview.companyBranding || options.logoCid
+			? {
+					...(preview.companyBranding ?? {}),
+					...(options.logoCid ? { logoCid: options.logoCid } : {})
+				}
+			: undefined;
+
 	return {
 		orderId: preview.orderId,
 		orderNumber: preview.orderNumber,
@@ -804,6 +827,7 @@ export function toCustomerQuoteEmailContext(
 		approvalUrl: options.approvalUrl ?? null,
 		approvalExpiresAt: options.approvalExpiresAt ?? null,
 		inlineImageCidByUrl: options.inlineImageCidByUrl,
+		companyBranding,
 		senderName: preview.sender.senderName,
 		senderEmail: preview.sender.fromEmail,
 		taxInclusive: preview.taxInclusive,

@@ -47,8 +47,6 @@
 
 	const threads = $derived(groupOrderEmailsIntoThreads(messages));
 	const displayedCount = $derived(messageCount ?? initialMessages.length);
-	const latestActivityIso = $derived(threads[0]?.latestSentAt ?? null);
-	const hasWarnings = $derived(Boolean(syncError) || syncWarnings.length > 0);
 
 	$effect(() => {
 		if (hydratedOrderId !== orderId) {
@@ -188,93 +186,6 @@
 			.join(', ');
 	}
 </script>
-
-<div
-	id="email-conversations"
-	class="sticky bottom-0 z-30 -mx-4 mt-6 border-t border-slate-200 bg-white/95 px-4 py-3 shadow-[0_-6px_18px_-6px_rgba(15,23,42,0.1)] backdrop-blur-xs sm:-mx-6 sm:px-6"
->
-	<div class="flex flex-wrap items-center justify-between gap-3">
-		<button
-			type="button"
-			onclick={() => (open = true)}
-			class="group flex min-w-0 flex-1 items-center gap-3 text-left focus:outline-none"
-		>
-			<span
-				class="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-slate-50 text-slate-700 transition-colors group-hover:border-slate-300 group-hover:bg-slate-100"
-				aria-hidden="true"
-			>
-				<svg class="h-4.5 w-4.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-					<path
-						stroke-linecap="round"
-						stroke-linejoin="round"
-						d="M3 8l7.89 5.26a2 2 0 002.22 0L21 8M5 19h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z"
-					/>
-				</svg>
-			</span>
-
-			<div class="min-w-0 flex-1">
-				<div class="flex flex-wrap items-center gap-2">
-					<span class="text-sm font-semibold text-slate-900 group-hover:text-slate-950">
-						Email Conversations
-					</span>
-					<span
-						class="inline-flex items-center rounded-full bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-700"
-					>
-						{threads.length} {threads.length === 1 ? 'thread' : 'threads'} · {displayedCount}{' '}
-						{displayedCount === 1 ? 'message' : 'messages'}
-					</span>
-					<span
-						class="hidden items-center rounded-full bg-amber-50 px-2 py-0.5 font-mono text-[11px] font-medium text-amber-800 ring-1 ring-amber-600/20 ring-inset sm:inline-flex"
-					>
-						{orderNumber}
-					</span>
-					{#if syncing}
-						<span class="inline-flex items-center gap-1.5 text-xs text-slate-500">
-							<span
-								class="inline-block h-3 w-3 animate-spin rounded-full border-2 border-slate-300 border-t-slate-700"
-								aria-hidden="true"
-							></span>
-							Syncing...
-						</span>
-					{:else if hasWarnings}
-						<span
-							class="inline-flex items-center rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-medium text-amber-900"
-						>
-							Sync warning
-						</span>
-					{/if}
-				</div>
-				<p class="mt-0.5 truncate text-xs text-slate-500">
-					{#if latestActivityIso}
-						Latest email: {formatTimestamp(latestActivityIso)}
-					{:else}
-						Click to view or refresh emails matching {orderNumber}
-					{/if}
-				</p>
-			</div>
-		</button>
-
-		<div class="flex shrink-0 items-center gap-2">
-			<span class="hidden text-xs text-slate-500 lg:inline">
-				Last synced: {formatTimestamp(lastSyncedAt)}
-			</span>
-			<button
-				type="button"
-				onclick={() => (open = true)}
-				class="inline-flex min-h-9 items-center justify-center gap-1.5 rounded-lg bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-slate-800"
-			>
-				<span>Open Conversations</span>
-				<svg class="h-3.5 w-3.5" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
-					<path
-						fill-rule="evenodd"
-						d="M7.21 14.77a.75.75 0 01.02-1.06L11.168 10 7.23 6.29a.75.75 0 111.04-1.08l4.5 4.25a.75.75 0 010 1.08l-4.5 4.25a.75.75 0 01-1.06-.02z"
-						clip-rule="evenodd"
-					/>
-				</svg>
-			</button>
-		</div>
-	</div>
-</div>
 
 {#if open}
 	<div class="fixed inset-0 z-40 flex justify-end">

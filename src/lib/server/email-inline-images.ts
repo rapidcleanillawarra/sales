@@ -1,9 +1,12 @@
 import { sanitizeEmailImageUrl } from '#lib/orders/customer-quote-email.ts';
+import { isEmailCompatibleLogoUrl } from '#lib/orders/email-branding.ts';
 import type { EmailAttachment } from './microsoft-graph-email.ts';
 
 const FETCH_TIMEOUT_MS = 4000;
 const MAX_SINGLE_INLINE_IMAGE_BYTES = 500_000;
+const MAX_COMPANY_LOGO_INLINE_BYTES = 1_000_000;
 const MAX_TOTAL_INLINE_IMAGES_BYTES = 2_400_000;
+export const COMPANY_LOGO_INLINE_CID = 'company-logo@rapidclean.local';
 
 const CONTENT_TYPE_EXTENSIONS: Record<string, string> = {
 	'image/png': 'png',
@@ -31,7 +34,10 @@ function normalizeImageContentType(raw: string | null): string | null {
 	return base;
 }
 
-async function fetchInlineImageCandidate(url: string): Promise<FetchedInlineImage | null> {
+async function fetchInlineImageCandidate(
+	url: string,
+	maxBytes = MAX_SINGLE_INLINE_IMAGE_BYTES
+): Promise<FetchedInlineImage | null> {
 	const controller = new AbortController();
 	const timeoutId = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
 
@@ -53,13 +59,13 @@ async function fetchInlineImageCandidate(url: string): Promise<FetchedInlineImag
 		const contentLengthHeader = response.headers.get('content-length');
 		if (contentLengthHeader) {
 			const declaredSize = Number(contentLengthHeader);
-			if (Number.isFinite(declaredSize) && declaredSize > MAX_SINGLE_INLINE_IMAGE_BYTES) {
+			if (Number.isFinite(declaredSize) && declaredSize > maxBytes) {
 				return null;
 			}
 		}
 
 		const arrayBuffer = await response.arrayBuffer();
-		if (arrayBuffer.byteLength === 0 || arrayBuffer.byteLength > MAX_SINGLE_INLINE_IMAGE_BYTES) {
+		if (arrayBuffer.byteLength === 0 || arrayBuffer.byteLength > maxBytes) {
 			return null;
 		}
 
@@ -77,11 +83,46 @@ async function fetchInlineImageCandidate(url: string): Promise<FetchedInlineImag
 }
 
 /**
+ * Fetches an email-compatible raster company logo URL and embeds it as an inline CID attachment,
+ * returning null on SVG/invalid URLs, network failures, or oversized images so callers fall back to HTTPS.
+ */
+export async function buildInlineCompanyLogoImage(
+	logoUrl: string | null | undefined
+): Promise<{
+	attachment: EmailAttachment | null;
+	logoCid: string | null;
+	byteLength: number;
+}> {
+	const safeUrl = isEmailCompatibleLogoUrl(logoUrl);
+	if (!safeUrl) {
+		return { attachment: null, logoCid: null, byteLength: 0 };
+	}
+
+	const fetched = await fetchInlineImageCandidate(safeUrl, MAX_COMPANY_LOGO_INLINE_BYTES);
+	if (!fetched) {
+		return { attachment: null, logoCid: null, byteLength: 0 };
+	}
+
+	return {
+		attachment: {
+			name: `company-logo.${fetched.extension}`,
+			contentType: fetched.contentType,
+			content: fetched.buffer.toString('base64'),
+			isInline: true,
+			contentId: COMPANY_LOGO_INLINE_CID
+		},
+		logoCid: COMPANY_LOGO_INLINE_CID,
+		byteLength: fetched.buffer.byteLength
+	};
+}
+
+/**
  * Fetches unique HTTP(S) product thumbnail URLs and embeds them as inline CID attachments
  * under Microsoft Graph's 3 MB limit, leaving oversized or unreachable URLs on HTTPS fallback.
  */
 export async function buildInlineQuoteEmailImages(
-	imageUrls: Array<string | null | undefined>
+	imageUrls: Array<string | null | undefined>,
+	options?: { reservedBytes?: number }
 ): Promise<{
 	attachments: EmailAttachment[];
 	cidByUrl: Record<string, string>;
@@ -106,7 +147,7 @@ export async function buildInlineQuoteEmailImages(
 
 	const attachments: EmailAttachment[] = [];
 	const cidByUrl: Record<string, string> = {};
-	let totalBytes = 0;
+	let totalBytes = Math.max(0, options?.reservedBytes ?? 0);
 
 	for (const item of fetchedResults) {
 		if (!item) continue;

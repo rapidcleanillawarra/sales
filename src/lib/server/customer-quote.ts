@@ -1,4 +1,5 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
+import { createDefaultCompanyProfile, type CompanyProfile } from '#lib/company-profile.ts';
 import type { Database } from '#lib/database.types.ts';
 import {
 	buildOrderCustomerDisplayName,
@@ -13,6 +14,7 @@ import {
 	type CustomerQuotePreviewData,
 	type OrderQuoteSendLogEntry
 } from '#lib/orders/customer-quote-email.ts';
+import { toEmailCompanyBranding } from '#lib/orders/email-branding.ts';
 import { parseRecipientEmails } from '#lib/orders/for-review-email.ts';
 import {
 	computeQuoteSnapshotHash,
@@ -22,6 +24,7 @@ import {
 	type QuoteApprovalState,
 	type QuoteResponseAction
 } from '#lib/orders/quote-approval.ts';
+import { getCompanyProfile } from './company-profile.ts';
 import { getStoredEmailSettings, resolveTenantEmailDomains } from './email.ts';
 import { loadOrderCreatorSummary } from './order-notifications.ts';
 
@@ -116,6 +119,7 @@ export function buildCustomerQuotePreviewData(params: {
 	currentUserName?: string | null;
 	currentUserEmail?: string | null;
 	tenantDomains?: readonly string[];
+	companyProfile?: Pick<CompanyProfile, 'companyName' | 'logoUrl' | 'website'> | null;
 }): CustomerQuotePreviewData {
 	const {
 		order,
@@ -126,8 +130,11 @@ export function buildCustomerQuotePreviewData(params: {
 		defaultSenderEmail,
 		currentUserName,
 		currentUserEmail,
-		tenantDomains
+		tenantDomains,
+		companyProfile
 	} = params;
+
+	const companyBranding = toEmailCompanyBranding(companyProfile);
 
 	const orderType: OrderType = order.order_type === 'Quote' ? 'Quote' : 'Sales Order';
 	const defaultTo = order.billing_email?.trim() ?? '';
@@ -173,7 +180,8 @@ export function buildCustomerQuotePreviewData(params: {
 		customerDisplayName: buildOrderCustomerDisplayName(order),
 		defaultTo,
 		secondaryEmails,
-		defaultSubject: buildDefaultCustomerQuoteSubject(order.order_number),
+		defaultSubject: buildDefaultCustomerQuoteSubject(order.order_number, companyBranding.companyName),
+		companyBranding,
 		sender: {
 			fromEmail: resolvedSender.fromEmail,
 			usesLoggedInMailbox: resolvedSender.usesLoggedInMailbox,
@@ -224,18 +232,20 @@ export async function loadAuthoritativeCustomerQuotePreview(
 	orderId: number,
 	currentUser: { id: string; email?: string | null }
 ): Promise<CustomerQuotePreviewData | null> {
-	const [orderRes, linesRes, emailSettings, userSummary, tenantDomainsRes] = await Promise.all([
-		supabase.from('orders').select('*').eq('id', orderId).maybeSingle(),
-		supabase
-			.from('order_lines')
-			.select('sku, name, qty, unit_price, discount_percent, line_total, image_url')
-			.eq('order_id', orderId)
-			.order('sort_order', { ascending: true })
-			.order('id', { ascending: true }),
-		getStoredEmailSettings(supabase),
-		loadOrderCreatorSummary(supabase, currentUser.id),
-		resolveTenantEmailDomains(supabase).catch(() => null)
-	]);
+	const [orderRes, linesRes, emailSettings, userSummary, tenantDomainsRes, companyProfile] =
+		await Promise.all([
+			supabase.from('orders').select('*').eq('id', orderId).maybeSingle(),
+			supabase
+				.from('order_lines')
+				.select('sku, name, qty, unit_price, discount_percent, line_total, image_url')
+				.eq('order_id', orderId)
+				.order('sort_order', { ascending: true })
+				.order('id', { ascending: true }),
+			getStoredEmailSettings(supabase),
+			loadOrderCreatorSummary(supabase, currentUser.id),
+			resolveTenantEmailDomains(supabase).catch(() => null),
+			getCompanyProfile(supabase).catch(() => createDefaultCompanyProfile())
+		]);
 
 	if (orderRes.error) {
 		throw new Error(orderRes.error.message);
@@ -339,7 +349,8 @@ export async function loadAuthoritativeCustomerQuotePreview(
 		defaultSenderEmail: emailSettings.senderEmail,
 		currentUserName: userSummary?.name ?? null,
 		currentUserEmail: userSummary?.email ?? currentUser.email ?? null,
-		tenantDomains: tenantDomainsRes?.domains
+		tenantDomains: tenantDomainsRes?.domains,
+		companyProfile
 	});
 }
 

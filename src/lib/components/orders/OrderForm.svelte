@@ -33,6 +33,10 @@
 		loadLocalLineImagesForScope,
 		saveLocalLineImage
 	} from '#lib/orders/local-image-storage.ts';
+	import {
+		countCustomerAddressFieldErrors,
+		findMissingRequiredCustomerAddressFields
+	} from '#lib/orders/customer-drawer.ts';
 	import { buildOrderErrorToastPayload, summarizeInvalidFieldLabels } from '#lib/orders/error-toast.ts';
 	import type { LinkedBackorderSummary } from '#lib/orders/maropost-order.ts';
 	import type { ProductStockInfo } from '#lib/orders/product-stock.ts';
@@ -44,9 +48,9 @@
 		type ShippingOptionItem
 	} from '#lib/shipping/constants.ts';
 	import { toast } from '#lib/toast.svelte.ts';
-	import AddressDetailsSection from './AddressDetailsSection.svelte';
-	import CustomerPickerSection from './CustomerPickerSection.svelte';
 	import OrderBackorderLinesSection from './OrderBackorderLinesSection.svelte';
+	import OrderCustomerDrawer from './OrderCustomerDrawer.svelte';
+	import OrderCustomerFooter from './OrderCustomerFooter.svelte';
 	import OrderLinesSection from './OrderLinesSection.svelte';
 	import OrderShippingAndTotalsSection from './OrderShippingAndTotalsSection.svelte';
 
@@ -69,6 +73,12 @@
 		cancelHref?: string;
 		draftStorageKey?: string | null;
 		creatorSummary?: { name: string | null; email: string } | null;
+		emailCount?: number | null;
+		historyCount?: number | null;
+		onOpenEmails?: (() => void) | null;
+		onOpenHistory?: (() => void) | null;
+		canCreateMaropostOrder?: boolean;
+		onCreateMaropostOrder?: (() => void) | null;
 	}
 
 	let {
@@ -89,7 +99,13 @@
 		formError = null,
 		cancelHref = '/admin/orders',
 		draftStorageKey = null,
-		creatorSummary = null
+		creatorSummary = null,
+		emailCount = null,
+		historyCount = null,
+		onOpenEmails = null,
+		onOpenHistory = null,
+		canCreateMaropostOrder = false,
+		onCreateMaropostOrder = null
 	}: Props = $props();
 
 	let selectedCustomer = $state<CustomerSearchOption | null>(null);
@@ -166,6 +182,8 @@
 	let cancelOrderSubmitBtnEl: HTMLButtonElement | undefined = $state();
 	let newCustomerUsernameTaken = $state(false);
 	let newCustomerUsernameChecking = $state(false);
+	let customerDrawerOpen = $state(false);
+	let customerDrawerRef: OrderCustomerDrawer | undefined = $state();
 	let formEl: HTMLFormElement | undefined = $state();
 	let draftHydrated = $state(false);
 	let draftRestored = $state(false);
@@ -519,16 +537,19 @@
 		saveToAddressBook = false;
 	}
 
-	function handleToggleCreateNew() {
+	function handleStartCreateNewCustomer() {
 		if (!creatingNewCustomer) {
 			selectedCustomer = null;
 			customerId = null;
 			shippingAddressId = null;
 			saveToAccount = false;
 			creatingNewCustomer = true;
-		} else {
-			creatingNewCustomer = false;
 		}
+		customerDrawerOpen = true;
+	}
+
+	function handleCancelCreateNewCustomer() {
+		creatingNewCustomer = false;
 	}
 
 	function handleSelectAddressBook(addressId: number | null) {
@@ -702,7 +723,26 @@
 		return '';
 	}
 
+	const customerAddressErrorCount = $derived(countCustomerAddressFieldErrors(fieldErrors));
+
+	let lastAutoOpenedFieldErrors: Record<string, string> | null = null;
+	$effect(() => {
+		const currentErrors = fieldErrors;
+		if (currentErrors === lastAutoOpenedFieldErrors) return;
+		lastAutoOpenedFieldErrors = currentErrors;
+		if (countCustomerAddressFieldErrors(currentErrors) > 0) {
+			customerDrawerOpen = true;
+			queueMicrotask(() => {
+				void customerDrawerRef?.focusFirstInvalidOrError();
+			});
+		}
+	});
+
 	function scrollToFirstError() {
+		if (customerDrawerOpen && customerAddressErrorCount > 0) {
+			void customerDrawerRef?.focusFirstInvalidOrError();
+			return;
+		}
 		const target =
 			formEl?.querySelector<HTMLElement>('.border-red-400, [role="alert"]') ??
 			(typeof document !== 'undefined'
@@ -842,6 +882,40 @@
 			return;
 		}
 
+		if (intent !== 'save_draft' && intent !== 'cancel') {
+			const missingCustomerAddressFields = findMissingRequiredCustomerAddressFields({
+				creatingNewCustomer,
+				newCustomerUsername,
+				newCustomerPassword,
+				billingFirstName,
+				billingLastName,
+				billingPhone,
+				billingEmail,
+				shippingFirstName,
+				shippingLastName,
+				shippingPhone
+			});
+			if (missingCustomerAddressFields.length > 0) {
+				customerDrawerOpen = true;
+				const summary = summarizeInvalidFieldLabels(missingCustomerAddressFields);
+				toast.error(summary?.title ?? 'Required customer or address fields missing', {
+					message:
+						summary?.message ?? 'Please complete all required customer and address fields.',
+					details: summary?.details ?? []
+				});
+				activeSubmitIntent = 'default';
+				cancel();
+				queueMicrotask(() => {
+					if (typeof requestAnimationFrame === 'function') {
+						requestAnimationFrame(() => void customerDrawerRef?.focusFirstInvalidOrError());
+					} else {
+						void customerDrawerRef?.focusFirstInvalidOrError();
+					}
+				});
+				return;
+			}
+		}
+
 		if (creatingNewCustomer && newCustomerUsernameChecking && intent !== 'cancel') {
 			toast.warning('Checking username', {
 				message: 'Please wait for the Maropost username check to finish before submitting.'
@@ -851,11 +925,19 @@
 			return;
 		}
 		if (creatingNewCustomer && newCustomerUsernameTaken && intent !== 'cancel') {
+			customerDrawerOpen = true;
 			toast.error('Invalid or duplicate username', {
 				message: 'Please choose or generate an available username before submitting.'
 			});
 			activeSubmitIntent = 'default';
 			cancel();
+			queueMicrotask(() => {
+				if (typeof requestAnimationFrame === 'function') {
+					requestAnimationFrame(() => void customerDrawerRef?.focusFirstInvalidOrError());
+				} else {
+					void customerDrawerRef?.focusFirstInvalidOrError();
+				}
+			});
 			return;
 		}
 		for (const line of lines) {
@@ -1154,53 +1236,6 @@
 	{/if}
 
 	<fieldset disabled={readOnly} class="space-y-6">
-		{#if mode === 'edit'}
-			<section class="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-slate-200 bg-white px-5 py-4 shadow-xs sm:px-6">
-				<div>
-					<h2 class="text-sm font-semibold text-slate-900">Order Status</h2>
-					<p class="text-xs text-slate-500">Update fulfillment or approval stage for this record.</p>
-				</div>
-				<div class="w-full sm:w-56">
-					<label for="order-status-select" class="sr-only">Order Status</label>
-					<select
-						id="order-status-select"
-						name="status"
-						bind:value={orderStatus}
-						class="block w-full rounded-lg border bg-white px-3 py-2 text-sm font-medium text-slate-900 focus:border-slate-900 focus:ring-2 focus:ring-slate-900/10 focus:outline-none disabled:cursor-not-allowed disabled:bg-slate-50 disabled:text-slate-600 {fieldErrors.status
-							? 'border-red-400'
-							: 'border-slate-300'}"
-					>
-						{#each availableOrderStatusOptions as statusOption (statusOption)}
-							<option value={statusOption}>{statusOption}</option>
-						{/each}
-					</select>
-					{#if fieldErrors.status}
-						<p class="mt-1 text-xs text-red-600">{fieldErrors.status}</p>
-					{/if}
-				</div>
-			</section>
-		{/if}
-
-		<CustomerPickerSection
-		{selectedCustomer}
-		{creatingNewCustomer}
-		bind:newCustomerUsername
-		bind:newCustomerPassword
-		bind:newCustomerUsernameTaken
-		bind:newCustomerUsernameChecking
-		bind:billingFirstName
-		bind:billingLastName
-		bind:billingPhone
-		bind:billingEmail
-		bind:shippingFirstName
-		bind:shippingLastName
-		bind:shippingPhone
-		{fieldErrors}
-		onSelectCustomer={handleSelectCustomer}
-		onClearCustomer={handleClearCustomer}
-		onToggleCreateNew={handleToggleCreateNew}
-	/>
-
 	<OrderLinesSection
 		{mode}
 		{orderId}
@@ -1226,47 +1261,6 @@
 		{childBackorders}
 		{readOnly}
 		onRemoveFromBackorder={handleRemoveFromBackorder}
-	/>
-
-	<AddressDetailsSection
-		{customerId}
-		{creatingNewCustomer}
-		bind:shippingAddressId
-		shippingAddresses={selectedCustomer?.shipping_addresses ?? []}
-		bind:salesChannel
-		bind:orderType
-		bind:docTemplate
-		bind:billingFirstName
-		bind:billingLastName
-		bind:billingCompany
-		bind:billingStreetAddress
-		bind:billingStreetAddress2
-		bind:billingCountry
-		bind:billingPostalCode
-		bind:billingSuburbCity
-		bind:billingState
-		bind:billingPhone
-		bind:billingFax
-		bind:billingEmail
-		bind:saveToAccount
-		bind:purchaseOrderNumber
-		bind:dateRequired
-		bind:shippingFirstName
-		bind:shippingLastName
-		bind:shippingCompany
-		bind:shippingStreetAddress
-		bind:shippingStreetAddress2
-		bind:shippingCountry
-		bind:shippingPostalCode
-		bind:shippingSuburbCity
-		bind:shippingState
-		bind:shippingPhone
-		bind:shippingFax
-		bind:saveToAddressBook
-		bind:taxReference
-		{fieldErrors}
-		onSelectAddressBook={handleSelectAddressBook}
-		onCopyBillingToShipping={handleCopyBillingToShipping}
 	/>
 
 	<OrderShippingAndTotalsSection
@@ -1373,14 +1367,106 @@
 						type="submit"
 						data-submit-intent="default"
 						disabled={submitting || (creatingNewCustomer && (newCustomerUsernameTaken || newCustomerUsernameChecking))}
-						class="inline-flex min-h-11 items-center justify-center rounded-lg bg-green-700 px-6 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-green-800 disabled:opacity-60"
+						class="inline-flex min-h-11 items-center justify-center rounded-lg px-6 py-2.5 text-sm font-semibold text-white transition-colors disabled:opacity-60 {mode === 'edit'
+							? 'bg-blue-600 hover:bg-blue-700'
+							: 'bg-green-700 hover:bg-green-800'}"
 					>
 						{submitLabel}
 					</button>
+					{#if canCreateMaropostOrder && onCreateMaropostOrder}
+						<button
+							type="button"
+							disabled={submitting}
+							onclick={onCreateMaropostOrder}
+							class="inline-flex min-h-11 items-center justify-center gap-1.5 rounded-lg bg-green-700 px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-green-800 disabled:opacity-60"
+						>
+							Create Order in Maropost
+						</button>
+					{/if}
 				{/if}
 			{/if}
 		</div>
 	</div>
+
+	<OrderCustomerFooter
+		{selectedCustomer}
+		{creatingNewCustomer}
+		{newCustomerUsername}
+		{newCustomerUsernameTaken}
+		{newCustomerUsernameChecking}
+		{billingFirstName}
+		{billingLastName}
+		{billingCompany}
+		{billingEmail}
+		{shippingSuburbCity}
+		{shippingState}
+		{readOnly}
+		{customerAddressErrorCount}
+		showStatusControl={mode === 'edit'}
+		bind:orderStatus
+		orderStatusOptions={availableOrderStatusOptions}
+		statusError={fieldErrors.status ?? null}
+		{emailCount}
+		{historyCount}
+		{onOpenEmails}
+		{onOpenHistory}
+		onSelectCustomer={handleSelectCustomer}
+		onClearCustomer={handleClearCustomer}
+		onStartCreateNew={handleStartCreateNewCustomer}
+		onCancelCreateNew={handleCancelCreateNewCustomer}
+		onOpenDrawer={() => (customerDrawerOpen = true)}
+	/>
+
+	<OrderCustomerDrawer
+		bind:this={customerDrawerRef}
+		bind:open={customerDrawerOpen}
+		{readOnly}
+		escapeDisabled={cancelOrderModalOpen}
+		{selectedCustomer}
+		{customerId}
+		{creatingNewCustomer}
+		bind:newCustomerUsername
+		bind:newCustomerPassword
+		bind:newCustomerUsernameTaken
+		bind:newCustomerUsernameChecking
+		bind:shippingAddressId
+		shippingAddresses={selectedCustomer?.shipping_addresses ?? []}
+		bind:salesChannel
+		bind:orderType
+		bind:docTemplate
+		bind:billingFirstName
+		bind:billingLastName
+		bind:billingCompany
+		bind:billingStreetAddress
+		bind:billingStreetAddress2
+		bind:billingCountry
+		bind:billingPostalCode
+		bind:billingSuburbCity
+		bind:billingState
+		bind:billingPhone
+		bind:billingFax
+		bind:billingEmail
+		bind:saveToAccount
+		bind:purchaseOrderNumber
+		bind:dateRequired
+		bind:shippingFirstName
+		bind:shippingLastName
+		bind:shippingCompany
+		bind:shippingStreetAddress
+		bind:shippingStreetAddress2
+		bind:shippingCountry
+		bind:shippingPostalCode
+		bind:shippingSuburbCity
+		bind:shippingState
+		bind:shippingPhone
+		bind:shippingFax
+		bind:saveToAddressBook
+		bind:taxReference
+		{fieldErrors}
+		onCancelCreateNew={handleCancelCreateNewCustomer}
+		onSelectAddressBook={handleSelectAddressBook}
+		onCopyBillingToShipping={handleCopyBillingToShipping}
+	/>
 </form>
 
 {#if cancelOrderModalOpen}

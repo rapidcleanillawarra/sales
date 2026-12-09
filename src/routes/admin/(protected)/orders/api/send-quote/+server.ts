@@ -3,7 +3,10 @@ import type { RequestHandler } from './$types';
 import { requireAdmin } from '#lib/server/auth.ts';
 import { getSupabaseAdminClient } from '#lib/server/supabase-admin.ts';
 import { EmailSendError, isEntraEmailConfigured, sendEmail } from '#lib/server/email.ts';
-import { buildInlineQuoteEmailImages } from '#lib/server/email-inline-images.ts';
+import {
+	buildInlineCompanyLogoImage,
+	buildInlineQuoteEmailImages
+} from '#lib/server/email-inline-images.ts';
 import { parseRecipientEmails } from '#lib/orders/for-review-email.ts';
 import {
 	buildCustomerQuoteEmail,
@@ -101,9 +104,10 @@ export const POST: RequestHandler = async ({ locals, request, url }) => {
 	const sentDate = new Date();
 	const sentAt = sentDate.toISOString();
 	const expiresAt = computeQuoteApprovalExpiryIso(expiryDays, sentDate);
-	const [{ rawToken, tokenHash }, quoteSnapshotHash] = await Promise.all([
+	const [{ rawToken, tokenHash }, quoteSnapshotHash, inlineLogo] = await Promise.all([
 		generateQuoteApprovalToken(),
-		computeQuoteSnapshotHash(preview, includeBackorders)
+		computeQuoteSnapshotHash(preview, includeBackorders),
+		buildInlineCompanyLogoImage(preview.companyBranding?.logoUrl)
 	]);
 	const approvalUrl = `${url.origin}/quotes/${rawToken}`;
 	const imageUrls = [
@@ -112,8 +116,14 @@ export const POST: RequestHandler = async ({ locals, request, url }) => {
 			? preview.backorders.flatMap((group) => group.lines.map((line) => line.imageUrl))
 			: [])
 	];
-	const { attachments: inlineImageAttachments, cidByUrl } =
-		await buildInlineQuoteEmailImages(imageUrls);
+	const { attachments: inlineImageAttachments, cidByUrl } = await buildInlineQuoteEmailImages(
+		imageUrls,
+		{ reservedBytes: inlineLogo.byteLength }
+	);
+	const allAttachments = [
+		...(inlineLogo.attachment ? [inlineLogo.attachment] : []),
+		...inlineImageAttachments
+	];
 
 	const rendered = buildCustomerQuoteEmail(
 		toCustomerQuoteEmailContext(preview, {
@@ -122,7 +132,8 @@ export const POST: RequestHandler = async ({ locals, request, url }) => {
 			includeBackorders,
 			approvalUrl,
 			approvalExpiresAt: expiresAt,
-			inlineImageCidByUrl: cidByUrl
+			inlineImageCidByUrl: cidByUrl,
+			logoCid: inlineLogo.logoCid
 		})
 	);
 
@@ -140,7 +151,7 @@ export const POST: RequestHandler = async ({ locals, request, url }) => {
 				subject: rendered.subject,
 				html: rendered.html,
 				text: rendered.text,
-				attachments: inlineImageAttachments.length > 0 ? inlineImageAttachments : undefined
+				attachments: allAttachments.length > 0 ? allAttachments : undefined
 			},
 			{ supabase }
 		);

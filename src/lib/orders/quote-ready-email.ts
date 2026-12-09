@@ -1,5 +1,6 @@
 import type { AppRole } from '#lib/auth/rbac.ts';
 import { getOrderDisplayNumber, type OrderStatus, type OrderType } from './constants.ts';
+import { renderEmailBrandBarDiv, type EmailCompanyBranding } from './email-branding.ts';
 
 export type UnderReviewSubmitIntent = 'default' | 'save_draft' | 'quote_ready' | 'cancel';
 
@@ -24,6 +25,7 @@ export interface QuoteReadyEmailContext {
 	grandTotal: number;
 	taxInclusive: boolean;
 	orderUrl: string;
+	companyBranding?: EmailCompanyBranding | null;
 }
 
 export function normalizeUnderReviewSubmitIntent(raw: unknown): UnderReviewSubmitIntent {
@@ -165,12 +167,15 @@ export function buildQuoteReadyEmail(ctx: QuoteReadyEmailContext): {
 	const subjectOrderNumber = localOrderNumber || primaryOrderNumber;
 	const subject = `Quote Ready: ${subjectOrderNumber} — ${customerDisplayName}`;
 
+	const brandBarHtml = renderEmailBrandBarDiv(ctx.companyBranding);
+
 	const html = [
 		'<!DOCTYPE html>',
 		'<html lang="en">',
 		'<head><meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1.0" /></head>',
 		'<body style="margin:0;padding:24px;background-color:#f8fafc;font-family:-apple-system,BlinkMacSystemFont,\'Segoe UI\',Roboto,sans-serif;color:#0f172a;">',
 		'  <div style="max-width:600px;margin:0 auto;background-color:#ffffff;border:1px solid #e2e8f0;border-radius:12px;overflow:hidden;">',
+		...(brandBarHtml ? [brandBarHtml] : []),
 		'    <div style="background-color:#15803d;padding:20px 24px;color:#ffffff;">',
 		`      <p style="margin:0;font-size:12px;font-weight:600;letter-spacing:0.05em;text-transform:uppercase;color:#bbf7d0;">Review Complete</p>`,
 		`      <h1 style="margin:6px 0 0;font-size:20px;font-weight:700;color:#ffffff;">${escapeHtml(primaryOrderNumber)} is Quote Ready</h1>`,

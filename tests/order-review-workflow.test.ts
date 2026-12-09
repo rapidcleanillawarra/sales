@@ -55,6 +55,17 @@ import {
 	normalizeQuoteApprovalExpiryDays,
 	type QuoteSnapshotSource
 } from '../src/lib/orders/quote-approval.ts';
+import {
+	DEFAULT_COMPANY_BRAND_NAME,
+	isEmailCompatibleLogoUrl,
+	renderEmailBrandBarDiv,
+	renderEmailBrandBarTableRow,
+	resolveEmailCompanyName,
+	resolveEmailLogoSrc,
+	sanitizeEmailWebsiteUrl,
+	toEmailCompanyBranding,
+	type EmailCompanyBranding
+} from '../src/lib/orders/email-branding.ts';
 
 function buildOrderFormData(lines: unknown[], overrides: Record<string, string> = {}): FormData {
 	const fd = new FormData();
@@ -1629,5 +1640,337 @@ describe('Customer quote approval links & security helpers', () => {
 		);
 		assert.match(cancelCustomerEmail.html, /Hi Jane &lt;Canceller&gt;,/);
 		assert.match(cancelCustomerEmail.html, /Project on hold/);
+	});
+});
+
+describe('email company branding helpers and template integration', () => {
+	const rasterBranding: EmailCompanyBranding = {
+		companyName: 'CleanCo Australia',
+		logoUrl: 'https://cdn.example.com/company-assets/logos/brand.png',
+		website: 'https://cleanco.com.au'
+	};
+
+	const cidBranding: EmailCompanyBranding = {
+		...rasterBranding,
+		logoCid: 'company-logo@rapidclean.local'
+	};
+
+	const svgBranding: EmailCompanyBranding = {
+		companyName: 'CleanCo Australia',
+		logoUrl: 'https://cdn.example.com/company-assets/logos/brand.svg?v=2',
+		website: 'https://cleanco.com.au',
+		logoCid: 'company-logo@rapidclean.local'
+	};
+
+	it('validates logo URLs, rejects SVGs and unsafe schemes, and prefers CID when available', () => {
+		assert.equal(resolveEmailCompanyName(null), DEFAULT_COMPANY_BRAND_NAME);
+		assert.equal(resolveEmailCompanyName('   '), DEFAULT_COMPANY_BRAND_NAME);
+		assert.equal(resolveEmailCompanyName('  CleanCo  '), 'CleanCo');
+
+		assert.equal(
+			isEmailCompatibleLogoUrl('https://cdn.example.com/logo.png'),
+			'https://cdn.example.com/logo.png'
+		);
+		assert.equal(
+			isEmailCompatibleLogoUrl('https://cdn.example.com/logo.webp?width=400'),
+			'https://cdn.example.com/logo.webp?width=400'
+		);
+		assert.equal(isEmailCompatibleLogoUrl('https://cdn.example.com/logo.svg'), null);
+		assert.equal(isEmailCompatibleLogoUrl('https://cdn.example.com/logo.SVG?v=1'), null);
+		assert.equal(isEmailCompatibleLogoUrl('javascript:alert(1)'), null);
+		assert.equal(isEmailCompatibleLogoUrl('data:image/png;base64,AAA'), null);
+		assert.equal(isEmailCompatibleLogoUrl(null), null);
+
+		assert.equal(sanitizeEmailWebsiteUrl('https://cleanco.com.au'), 'https://cleanco.com.au');
+		assert.equal(sanitizeEmailWebsiteUrl('javascript:alert(1)'), null);
+
+		assert.equal(
+			resolveEmailLogoSrc(rasterBranding),
+			'https://cdn.example.com/company-assets/logos/brand.png'
+		);
+		assert.equal(resolveEmailLogoSrc(cidBranding), 'cid:company-logo@rapidclean.local');
+		assert.equal(resolveEmailLogoSrc(svgBranding), null);
+
+		const mapped = toEmailCompanyBranding({
+			companyName: '  CleanCo  ',
+			logoUrl: 'https://cdn.example.com/logo.svg',
+			website: 'javascript:alert(1)'
+		});
+		assert.deepEqual(mapped, {
+			companyName: 'CleanCo',
+			logoUrl: null,
+			website: null,
+			logoCid: null
+		});
+	});
+
+	it('renders left-aligned white brand bars only for valid raster logos and sanitizes website links', () => {
+		const rowHtml = renderEmailBrandBarTableRow(rasterBranding, { padding: '16px 28px' });
+		assert.match(rowHtml, /background-color:#ffffff;padding:16px 28px;border-bottom:1px solid #e2e8f0;text-align:left;/);
+		assert.match(rowHtml, /<a href="https:\/\/cleanco\.com\.au"/);
+		assert.match(
+			rowHtml,
+			/<img src="https:\/\/cdn\.example\.com\/company-assets\/logos\/brand\.png" alt="CleanCo Australia" height="40"/
+		);
+
+		const unsafeWebsiteDiv = renderEmailBrandBarDiv({
+			companyName: null,
+			logoUrl: 'https://cdn.example.com/logo.jpg',
+			website: 'javascript:alert(1)',
+			logoCid: 'company-logo@rapidclean.local'
+		});
+		assert.match(unsafeWebsiteDiv, /background-color:#ffffff;padding:16px 24px;border-bottom:1px solid #e2e8f0;text-align:left;/);
+		assert.match(unsafeWebsiteDiv, /src="cid:company-logo@rapidclean\.local"/);
+		assert.match(unsafeWebsiteDiv, /alt="Rapid Clean Illawarra"/);
+		assert.doesNotMatch(unsafeWebsiteDiv, /<a\b/);
+
+		assert.equal(renderEmailBrandBarTableRow(null), '');
+		assert.equal(renderEmailBrandBarTableRow(svgBranding), '');
+		assert.equal(renderEmailBrandBarDiv(null), '');
+		assert.equal(renderEmailBrandBarDiv(svgBranding), '');
+	});
+
+	it('includes white top brand bar and dynamic company name across customer quote email preview and send modes', () => {
+		const baseCtx: CustomerQuoteEmailContext = {
+			orderId: 55,
+			orderNumber: 'SO-00055',
+			orderType: 'Quote',
+			status: 'Quote Ready',
+			createdAt: '2026-12-01T00:00:00.000Z',
+			customerDisplayName: 'Harbour Hotel',
+			taxInclusive: true,
+			taxRate: 10,
+			productSubtotal: 100,
+			discountSubtotal: 0,
+			shippingCost: 0,
+			surchargeAmount: 0,
+			taxAmount: 9.09,
+			grandTotal: 100,
+			lines: [
+				{
+					sku: 'SKU-1',
+					title: 'Floor Cleaner',
+					qty: 1,
+					unitPrice: 100,
+					discountPercent: 0,
+					lineTotal: 100
+				}
+			],
+			includeBackorders: false,
+			backorders: []
+		};
+
+		const previewEmail = buildCustomerQuoteEmail({
+			...baseCtx,
+			companyBranding: rasterBranding
+		});
+		assert.equal(previewEmail.subject, 'Quote SO-00055 — CleanCo Australia');
+		assert.match(previewEmail.html, /background-color:#ffffff;padding:16px 28px;border-bottom:1px solid #e2e8f0;text-align:left;/);
+		assert.match(previewEmail.html, /src="https:\/\/cdn\.example\.com\/company-assets\/logos\/brand\.png"/);
+		assert.match(previewEmail.html, /<a href="https:\/\/cleanco\.com\.au"/);
+		assert.match(previewEmail.html, /from CleanCo Australia\./);
+		assert.match(previewEmail.html, /CleanCo Australia Sales Team/);
+		assert.match(previewEmail.text, /from CleanCo Australia\./);
+		// White brand bar appears before the emerald banner
+		const brandBarIdx = previewEmail.html.indexOf('https://cdn.example.com/company-assets/logos/brand.png');
+		const bannerIdx = previewEmail.html.indexOf('background-color:#047857;padding:20px 28px;');
+		assert.ok(brandBarIdx > 0 && brandBarIdx < bannerIdx);
+
+		const sentEmail = buildCustomerQuoteEmail({
+			...baseCtx,
+			companyBranding: cidBranding
+		});
+		assert.match(sentEmail.html, /src="cid:company-logo@rapidclean\.local"/);
+
+		const svgLogoEmail = buildCustomerQuoteEmail({
+			...baseCtx,
+			companyBranding: svgBranding
+		});
+		assert.doesNotMatch(svgLogoEmail.html, /brand\.svg/);
+		assert.doesNotMatch(svgLogoEmail.html, /cid:company-logo@rapidclean\.local/);
+		assert.doesNotMatch(svgLogoEmail.html, /<img\b/);
+	});
+
+	it('includes white top brand bar on For Review, Quote Ready, and all 6 Quote Response email templates', () => {
+		const forReview = buildOrderForReviewEmail({
+			orderId: 60,
+			orderNumber: 'SO-00060',
+			orderType: 'Quote',
+			trigger: 'created',
+			customerDisplayName: 'Harbour Hotel',
+			submitterName: 'Alex Rep',
+			submitterEmail: 'alex@cleanco.com.au',
+			lines: [],
+			grandTotal: 100,
+			taxInclusive: true,
+			orderUrl: 'https://sales.example.com/admin/orders/60',
+			companyBranding: cidBranding
+		});
+		assert.match(forReview.html, /src="cid:company-logo@rapidclean\.local"/);
+		assert.ok(
+			forReview.html.indexOf('cid:company-logo@rapidclean.local') <
+				forReview.html.indexOf('background-color:#b45309;padding:20px 24px;')
+		);
+		const forReviewNoLogo = buildOrderForReviewEmail({
+			orderId: 60,
+			orderNumber: 'SO-00060',
+			orderType: 'Quote',
+			trigger: 'created',
+			customerDisplayName: 'Harbour Hotel',
+			submitterName: 'Alex Rep',
+			submitterEmail: 'alex@cleanco.com.au',
+			lines: [],
+			grandTotal: 100,
+			taxInclusive: true,
+			orderUrl: 'https://sales.example.com/admin/orders/60',
+			companyBranding: svgBranding
+		});
+		assert.doesNotMatch(forReviewNoLogo.html, /<img\b/);
+
+		const quoteReady = buildQuoteReadyEmail({
+			orderId: 60,
+			orderNumber: 'SO-00060',
+			orderType: 'Quote',
+			customerDisplayName: 'Harbour Hotel',
+			recipientName: 'Alex Rep',
+			recipientEmail: 'alex@cleanco.com.au',
+			reviewerName: 'Admin',
+			reviewerEmail: 'admin@cleanco.com.au',
+			lineCount: 1,
+			grandTotal: 100,
+			taxInclusive: true,
+			orderUrl: 'https://sales.example.com/admin/orders/60',
+			companyBranding: cidBranding
+		});
+		assert.match(quoteReady.html, /src="cid:company-logo@rapidclean\.local"/);
+		assert.ok(
+			quoteReady.html.indexOf('cid:company-logo@rapidclean.local') <
+				quoteReady.html.indexOf('background-color:#15803d;padding:20px 24px;')
+		);
+
+		const approvedRep = buildQuoteApprovedRepEmail({
+			orderId: 60,
+			orderNumber: 'SO-00060',
+			orderType: 'Quote',
+			customerDisplayName: 'Harbour Hotel',
+			approverName: 'Sam Buyer',
+			approvedAt: '2026-12-09T02:00:00.000Z',
+			grandTotal: 100,
+			taxInclusive: true,
+			orderUrl: 'https://sales.example.com/admin/orders/60',
+			companyBranding: cidBranding
+		});
+		assert.match(approvedRep.html, /src="cid:company-logo@rapidclean\.local"/);
+
+		const approvedCustomer = buildQuoteApprovedCustomerEmail({
+			orderNumber: 'SO-00060',
+			customerDisplayName: 'Harbour Hotel',
+			approverName: 'Sam Buyer',
+			approvedAt: '2026-12-09T02:00:00.000Z',
+			grandTotal: 100,
+			taxInclusive: true,
+			companyBranding: cidBranding
+		});
+		assert.equal(approvedCustomer.subject, 'Quote Approved: SO-00060 — CleanCo Australia');
+		assert.match(approvedCustomer.html, /src="cid:company-logo@rapidclean\.local"/);
+		assert.match(approvedCustomer.html, /CleanCo Australia Sales Team/);
+		assert.match(approvedCustomer.text, /CleanCo Australia/);
+
+		const adjRep = buildQuoteAdjustmentRepEmail({
+			orderId: 60,
+			orderNumber: 'SO-00060',
+			orderType: 'Quote',
+			customerDisplayName: 'Harbour Hotel',
+			responderName: 'Sam Buyer',
+			adjustmentDetails: 'Adjust qty',
+			respondedAt: '2026-12-09T02:00:00.000Z',
+			grandTotal: 100,
+			taxInclusive: true,
+			orderUrl: 'https://sales.example.com/admin/orders/60',
+			companyBranding: cidBranding
+		});
+		assert.match(adjRep.html, /src="cid:company-logo@rapidclean\.local"/);
+
+		const adjCustomer = buildQuoteAdjustmentCustomerEmail({
+			orderNumber: 'SO-00060',
+			customerDisplayName: 'Harbour Hotel',
+			responderName: 'Sam Buyer',
+			adjustmentDetails: 'Adjust qty',
+			respondedAt: '2026-12-09T02:00:00.000Z',
+			grandTotal: 100,
+			taxInclusive: true,
+			companyBranding: cidBranding
+		});
+		assert.equal(adjCustomer.subject, 'Adjustment Request Received: SO-00060 — CleanCo Australia');
+		assert.match(adjCustomer.html, /src="cid:company-logo@rapidclean\.local"/);
+		assert.match(adjCustomer.html, /CleanCo Australia Sales/);
+
+		const cancelRep = buildQuoteCancellationRepEmail({
+			orderId: 60,
+			orderNumber: 'SO-00060',
+			orderType: 'Quote',
+			customerDisplayName: 'Harbour Hotel',
+			responderName: 'Sam Buyer',
+			cancellationReason: 'No longer needed',
+			respondedAt: '2026-12-09T02:00:00.000Z',
+			grandTotal: 100,
+			taxInclusive: true,
+			orderUrl: 'https://sales.example.com/admin/orders/60',
+			companyBranding: cidBranding
+		});
+		assert.match(cancelRep.html, /src="cid:company-logo@rapidclean\.local"/);
+
+		const cancelCustomer = buildQuoteCancellationCustomerEmail({
+			orderNumber: 'SO-00060',
+			customerDisplayName: 'Harbour Hotel',
+			responderName: 'Sam Buyer',
+			cancellationReason: 'No longer needed',
+			respondedAt: '2026-12-09T02:00:00.000Z',
+			grandTotal: 100,
+			taxInclusive: true,
+			companyBranding: cidBranding
+		});
+		assert.equal(
+			cancelCustomer.subject,
+			'Quote Cancellation Request Received: SO-00060 — CleanCo Australia'
+		);
+		assert.match(cancelCustomer.html, /src="cid:company-logo@rapidclean\.local"/);
+	});
+
+	it('keeps computeQuoteSnapshotHash invariant when companyBranding changes', async () => {
+		const snapshotSource: QuoteSnapshotSource = {
+			orderType: 'Quote',
+			taxInclusive: true,
+			taxRate: 10,
+			shippingOption: 'North',
+			shippingCost: 15,
+			productSubtotal: 100,
+			discountSubtotal: 0,
+			surchargeAmount: 0,
+			taxAmount: 10.45,
+			grandTotal: 115,
+			lines: [
+				{
+					sku: 'SKU-1',
+					title: 'Item 1',
+					qty: 1,
+					unitPrice: 100,
+					discountPercent: 0,
+					lineTotal: 100
+				}
+			],
+			backorders: []
+		};
+
+		const hashA = await computeQuoteSnapshotHash(snapshotSource, false);
+		const hashB = await computeQuoteSnapshotHash(
+			{
+				...snapshotSource,
+				// @ts-expect-error extra property should not affect hash
+				companyBranding: cidBranding
+			},
+			false
+		);
+		assert.equal(hashA, hashB);
 	});
 });

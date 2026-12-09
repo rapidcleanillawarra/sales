@@ -779,9 +779,7 @@
 	const submitLabel = $derived(
 		mode === 'edit'
 			? submitting
-				? (orderStatus === 'Quote Ready' || orderStatus === 'Quote') && !hasMaropostOrder
-					? 'Creating Quote in Maropost...'
-					: 'Saving Changes...'
+				? 'Saving Changes...'
 				: creatingNewCustomer && newCustomerUsernameChecking
 					? 'Checking Username...'
 					: 'Save Changes'
@@ -1300,16 +1298,11 @@
 				</div>
 			{:else}
 				<div class="rounded-lg border border-teal-200 bg-teal-50 px-4 py-2.5 text-xs text-teal-900">
-					Submitting will
-					{#if !hasMaropostOrder}
-						create a <span class="font-semibold">Quote</span> in <span class="font-semibold">Maropost</span>, set status to <span class="font-semibold">Quote</span> with the returned Maropost Order ID (splitting any out-of-stock items into a local Backorder),
-					{:else}
-						change the status to <span class="font-semibold">Quote Ready</span>,
-					{/if}
+					Submitting will change the status to <span class="font-semibold">Quote Ready</span>
 					{#if creatorSummary}
-						and notify <span class="font-semibold">{creatorSummary.name ? `${creatorSummary.name} (${creatorSummary.email})` : creatorSummary.email}</span> by email.
+						and notify <span class="font-semibold">{creatorSummary.name ? `${creatorSummary.name} (${creatorSummary.email})` : creatorSummary.email}</span> by email so they can send the quote to the customer.
 					{:else}
-						and email the order creator.
+						and email the order creator so they can send the quote to the customer.
 					{/if}
 				</div>
 			{/if}
@@ -1356,9 +1349,7 @@
 					class="inline-flex min-h-11 items-center justify-center rounded-lg bg-green-700 px-6 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-green-800 disabled:cursor-not-allowed disabled:opacity-60"
 				>
 					{submitting && activeSubmitIntent === 'quote_ready'
-						? hasMaropostOrder
-							? 'Submitting Quote Ready...'
-							: 'Creating Quote in Maropost...'
+						? 'Submitting Quote Ready...'
 						: 'Submit & Mark Quote Ready'}
 				</button>
 				<button

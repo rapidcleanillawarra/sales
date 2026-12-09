@@ -330,18 +330,14 @@ export function isMaropostCustomerNotFoundMessage(text: string): boolean {
 	);
 }
 
-export function shouldCreateMaropostOrderOnSave(params: {
+export function shouldCreateMaropostOrderOnSave(_params: {
 	effectiveStatus: string;
 	existingMaropostOrderId: string | null | undefined;
 }): boolean {
-	if (
-		typeof params.existingMaropostOrderId === 'string' &&
-		params.existingMaropostOrderId.trim().length > 0
-	) {
-		return false;
-	}
-	const normalizedStatus = params.effectiveStatus.trim();
-	return normalizedStatus === 'Quote Ready' || normalizedStatus === 'Quote';
+	// Maropost Quote/Order creation is triggered manually after customer approval
+	// (or manually on Quote Ready / Quote) rather than auto-pushed on Quote Ready save.
+	void _params;
+	return false;
 }
 
 export function shouldSyncExistingMaropostQuoteOnSave(params: {

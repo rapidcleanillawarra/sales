@@ -88,42 +88,30 @@ describe('canSubmitOrderToMaropost', () => {
 });
 
 describe('shouldCreateMaropostOrderOnSave', () => {
-	it('returns true only when transitioning/saving as Quote Ready or Quote without an existing Maropost Order ID', () => {
-		for (const status of ['Quote Ready', ' Quote Ready ', 'Quote', ' Quote ']) {
+	it('defers automatic Maropost creation so sales pushes after customer approval', () => {
+		for (const status of [
+			'Quote Ready',
+			' Quote Ready ',
+			'Quote',
+			' Quote ',
+			'For Review',
+			'Under Review',
+			'Approved',
+			'New',
+			'Cancelled',
+			'Backorder'
+		]) {
 			assert.equal(
 				shouldCreateMaropostOrderOnSave({
 					effectiveStatus: status,
 					existingMaropostOrderId: null
 				}),
-				true
+				false
 			);
-		}
-		assert.equal(
-			shouldCreateMaropostOrderOnSave({
-				effectiveStatus: 'Quote Ready',
-				existingMaropostOrderId: '   '
-			}),
-			true
-		);
-		assert.equal(
-			shouldCreateMaropostOrderOnSave({
-				effectiveStatus: 'Quote Ready',
-				existingMaropostOrderId: 'SO-00001'
-			}),
-			false
-		);
-		assert.equal(
-			shouldCreateMaropostOrderOnSave({
-				effectiveStatus: 'Quote',
-				existingMaropostOrderId: '25-001234'
-			}),
-			false
-		);
-		for (const status of ['For Review', 'Under Review', 'Approved', 'New', 'Cancelled', 'Backorder']) {
 			assert.equal(
 				shouldCreateMaropostOrderOnSave({
 					effectiveStatus: status,
-					existingMaropostOrderId: null
+					existingMaropostOrderId: 'SO-00001'
 				}),
 				false
 			);

@@ -68,6 +68,8 @@ export interface CustomerQuoteEmailContext {
 	shippingOption?: string | null;
 	customerInstructions?: string | null;
 	personalMessage?: string | null;
+	approvalUrl?: string | null;
+	approvalExpiresAt?: string | null;
 	senderName?: string | null;
 	senderEmail?: string | null;
 	taxInclusive: boolean;
@@ -234,6 +236,30 @@ function sanitizeEmailImageUrl(url: string | null | undefined): string | null {
 	return /^https?:\/\//i.test(trimmed) ? trimmed : null;
 }
 
+function sanitizeApprovalUrl(url: string | null | undefined): string | null {
+	if (typeof url !== 'string') return null;
+	const trimmed = url.trim();
+	if (!trimmed || trimmed.length > 2000) return null;
+	if (trimmed === '#preview-approval-link' || /^https?:\/\//i.test(trimmed)) {
+		return trimmed;
+	}
+	return null;
+}
+
+function formatExpiryDateTime(iso: string | null | undefined): string | null {
+	if (!iso?.trim()) return null;
+	const parsed = new Date(iso);
+	if (Number.isNaN(parsed.getTime())) return iso.trim();
+	return parsed.toLocaleString('en-AU', {
+		day: '2-digit',
+		month: 'short',
+		year: 'numeric',
+		hour: '2-digit',
+		minute: '2-digit',
+		timeZone: 'Australia/Sydney'
+	});
+}
+
 function renderQuoteItemCellContent(params: {
 	line: CustomerQuoteLineItem;
 	showThumbnailColumn: boolean;
@@ -308,6 +334,31 @@ export function buildCustomerQuoteEmail(ctx: CustomerQuoteEmailContext): {
 		: [];
 	const senderDisplay = ctx.senderName?.trim() || 'Rapid Clean Illawarra Sales Team';
 	const senderEmail = ctx.senderEmail?.trim() || null;
+	const safeApprovalUrl = sanitizeApprovalUrl(ctx.approvalUrl);
+	const expiryDisplay = formatExpiryDateTime(ctx.approvalExpiresAt);
+
+	const approvalCtaHtml = safeApprovalUrl
+		? `<div style="margin-top:24px;border:1px solid #a7f3d0;background:#ecfdf5;border-radius:10px;padding:18px 20px;text-align:center;">
+				<div style="font-size:14px;font-weight:700;color:#065f46;">Ready to proceed with this quote?</div>
+				<p style="margin:6px 0 14px 0;font-size:13px;line-height:1.5;color:#047857;">
+					Review all items online and approve this quote securely without logging in.
+				</p>
+				<table role="presentation" cellpadding="0" cellspacing="0" align="center" style="margin:0 auto;">
+					<tr>
+						<td style="border-radius:8px;background-color:#047857;">
+							<a href="${escapeHtml(safeApprovalUrl)}" target="_blank" rel="noopener noreferrer" style="display:inline-block;padding:12px 24px;font-size:14px;font-weight:700;color:#ffffff;text-decoration:none;border-radius:8px;">
+								Review &amp; Approve Quote
+							</a>
+						</td>
+					</tr>
+				</table>
+				${
+					expiryDisplay
+						? `<div style="margin-top:10px;font-size:12px;color:#065f46;">This link is valid until <strong>${escapeHtml(expiryDisplay)}</strong> (Sydney time).</div>`
+						: ''
+				}
+			</div>`
+		: '';
 
 	const itemRowsHtml =
 		ctx.lines.length > 0
@@ -547,10 +598,15 @@ ${totalsRowsHtml}
 
 ${backordersHtml}
 ${instructionsHtml}
+${approvalCtaHtml}
 
 <div style="margin-top:24px;padding-top:18px;border-top:1px solid #e2e8f0;">
 <p style="margin:0 0 12px 0;font-size:13px;line-height:1.6;color:#475569;">
-Please reply directly to this email if you would like to proceed with this quote or request any adjustments.
+${
+	safeApprovalUrl
+		? 'You can approve this quote using the button above, or simply reply directly to this email if you need any adjustments.'
+		: 'Please reply directly to this email if you would like to proceed with this quote or request any adjustments.'
+}
 </p>
 <p style="margin:0;font-size:13px;line-height:1.5;color:#1e293b;">
 Kind regards,<br />
@@ -638,9 +694,20 @@ Kind regards,<br />
 		textLines.push('', 'Customer Instructions:', instructions);
 	}
 
+	if (safeApprovalUrl) {
+		textLines.push(
+			'',
+			'Review & Approve Quote Online:',
+			safeApprovalUrl,
+			...(expiryDisplay ? [`Valid until: ${expiryDisplay} (Sydney time)`] : [])
+		);
+	}
+
 	textLines.push(
 		'',
-		'Please reply directly to this email if you would like to proceed with this quote or request any adjustments.',
+		safeApprovalUrl
+			? 'You can approve this quote using the link above, or reply directly to this email if you need any adjustments.'
+			: 'Please reply directly to this email if you would like to proceed with this quote or request any adjustments.',
 		'',
 		'Kind regards,',
 		senderDisplay,
@@ -660,6 +727,8 @@ export function toCustomerQuoteEmailContext(
 		subject?: string | null;
 		personalMessage?: string | null;
 		includeBackorders: boolean;
+		approvalUrl?: string | null;
+		approvalExpiresAt?: string | null;
 	}
 ): CustomerQuoteEmailContext {
 	return {
@@ -679,6 +748,8 @@ export function toCustomerQuoteEmailContext(
 		shippingOption: preview.shippingOption,
 		customerInstructions: preview.customerInstructions,
 		personalMessage: options.personalMessage ?? null,
+		approvalUrl: options.approvalUrl ?? null,
+		approvalExpiresAt: options.approvalExpiresAt ?? null,
 		senderName: preview.sender.senderName,
 		senderEmail: preview.sender.fromEmail,
 		taxInclusive: preview.taxInclusive,

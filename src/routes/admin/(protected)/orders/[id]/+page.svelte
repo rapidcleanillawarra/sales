@@ -7,6 +7,11 @@
 	import SendQuoteDrawer from '#lib/components/orders/SendQuoteDrawer.svelte';
 	import { canSendQuoteToCustomer } from '#lib/orders/customer-quote-email.ts';
 	import {
+		evaluateQuoteApprovalState,
+		formatSydneyDateTime,
+		type OrderQuoteApprovalSummary
+	} from '#lib/orders/quote-approval.ts';
+	import {
 		formatCurrency,
 		getOrderDisplayNumber,
 		isOrderLockedForRole,
@@ -54,6 +59,63 @@
 	const isSuperadminUser = $derived(isSuperAdmin(data.role));
 	const isReadOnlyForSales = $derived(isOrderLockedForRole(data.status, data.role));
 	const canSendQuote = $derived(canSendQuoteToCustomer(data.status));
+	const latestApprovedQuote = $derived(
+		data.quoteApprovals.find((entry) => Boolean(entry.approvedAt)) ?? null
+	);
+	const quoteApprovalByLogId = $derived(
+		new Map(
+			data.quoteApprovals
+				.filter((entry): entry is OrderQuoteApprovalSummary & { quoteLogId: number } =>
+					entry.quoteLogId !== null
+				)
+				.map((entry) => [entry.quoteLogId, entry])
+		)
+	);
+
+	function resolveLogApprovalBadge(logId: number): { label: string; badgeClass: string } | null {
+		const approval = quoteApprovalByLogId.get(logId);
+		if (!approval) return null;
+		const snapshotHash = approval.includedBackorders
+			? data.quoteSnapshotHashes.withBackorders
+			: data.quoteSnapshotHashes.withoutBackorders;
+		const state = evaluateQuoteApprovalState({
+			approval: {
+				approvedAt: approval.approvedAt,
+				revokedAt: approval.revokedAt,
+				expiresAt: approval.expiresAt,
+				quoteSnapshotHash: approval.quoteSnapshotHash
+			},
+			currentOrderStatus: data.status,
+			currentSnapshotHash: snapshotHash
+		});
+		switch (state) {
+			case 'already_approved':
+				return {
+					label: 'Approved',
+					badgeClass: 'bg-emerald-50 text-emerald-800 ring-emerald-600/20'
+				};
+			case 'valid':
+				return {
+					label: `Active · expires ${formatSydneyDateTime(approval.expiresAt)}`,
+					badgeClass: 'bg-sky-50 text-sky-800 ring-sky-600/20'
+				};
+			case 'expired':
+				return {
+					label: 'Expired',
+					badgeClass: 'bg-amber-50 text-amber-800 ring-amber-600/20'
+				};
+			case 'stale':
+				return {
+					label: 'Outdated',
+					badgeClass: 'bg-amber-50 text-amber-800 ring-amber-600/20'
+				};
+			case 'revoked':
+				return {
+					label: 'Superseded',
+					badgeClass: 'bg-slate-100 text-slate-600 ring-slate-300/80'
+				};
+		}
+	}
 	const canCreateMaropostOrder = $derived(
 		!isReadOnlyForSales &&
 			canSubmitOrderToMaropost({
@@ -832,8 +894,54 @@
 		</div>
 	{/if}
 
+	{#if latestApprovedQuote}
+		<div
+			class="rounded-xl border border-emerald-200 bg-emerald-50/90 px-4 py-3.5 text-sm text-emerald-950 shadow-xs"
+			role="status"
+		>
+			<div class="flex flex-wrap items-start justify-between gap-3">
+				<div class="space-y-1">
+					<div class="flex flex-wrap items-center gap-2">
+						<span class="inline-flex items-center rounded-full bg-emerald-700 px-2.5 py-0.5 text-xs font-semibold text-white">
+							Customer Approved Quote
+						</span>
+						<span class="text-xs font-medium text-emerald-900">
+							Approved by <strong>{latestApprovedQuote.approvedByName || 'Customer'}</strong> on{' '}
+							<strong>{formatQuoteLogTimestamp(latestApprovedQuote.approvedAt ?? latestApprovedQuote.createdAt)}</strong>
+						</span>
+					</div>
+					{#if latestApprovedQuote.approvedPoNumber}
+						<p class="text-xs text-emerald-900">
+							Customer PO #: <strong class="font-mono">{latestApprovedQuote.approvedPoNumber}</strong>
+						</p>
+					{/if}
+					{#if latestApprovedQuote.approvalNote}
+						<p class="text-xs text-emerald-900">
+							Customer note: <span class="italic">{latestApprovedQuote.approvalNote}</span>
+						</p>
+					{/if}
+					{#if !data.maropostOrderId && canCreateMaropostOrder}
+						<p class="text-xs text-emerald-800">
+							Review the approval details and click <strong>Create Order in Maropost</strong> when ready.
+						</p>
+					{/if}
+				</div>
+				{#if !data.maropostOrderId && canCreateMaropostOrder}
+					<button
+						type="button"
+						onclick={() => void openMaropostModal()}
+						class="inline-flex min-h-9 shrink-0 items-center justify-center rounded-lg bg-emerald-700 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-emerald-800"
+					>
+						Create Order in Maropost
+					</button>
+				{/if}
+			</div>
+		</div>
+	{/if}
+
 	{#if data.quoteSendLogs.length > 0}
 		{@const latestQuoteLog = data.quoteSendLogs[0]}
+		{@const latestLogBadge = resolveLogApprovalBadge(latestQuoteLog.id)}
 		<div class="rounded-xl border border-slate-200 bg-white px-4 py-3 shadow-xs">
 			<div class="flex flex-wrap items-center justify-between gap-2">
 				<div class="flex flex-wrap items-center gap-2 text-xs text-slate-600">
@@ -843,6 +951,11 @@
 						</svg>
 						Quote Sent Log ({data.quoteSendLogs.length})
 					</span>
+					{#if latestLogBadge}
+						<span class="inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-medium ring-1 ring-inset {latestLogBadge.badgeClass}">
+							{latestLogBadge.label}
+						</span>
+					{/if}
 					<span class="text-slate-400">·</span>
 					<span>
 						Sent <span class="font-medium text-slate-800">{formatQuoteLogTimestamp(latestQuoteLog.sentAt)}</span>
@@ -866,12 +979,18 @@
 			{#if quoteLogExpanded}
 				<div class="mt-3 divide-y divide-slate-100 border-t border-slate-100 pt-2">
 					{#each data.quoteSendLogs as entry (entry.id)}
+						{@const linkBadge = resolveLogApprovalBadge(entry.id)}
 						<div class="py-2 text-xs text-slate-600 first:pt-1 last:pb-0">
 							<div class="flex flex-wrap items-center justify-between gap-2">
 								<div class="font-medium text-slate-900">
 									{formatQuoteLogTimestamp(entry.sentAt)} — {entry.sentByName || entry.sentByEmail || entry.fromEmail}
 								</div>
 								<div class="flex flex-wrap items-center gap-1.5">
+									{#if linkBadge}
+										<span class="inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-medium ring-1 ring-inset {linkBadge.badgeClass}">
+											{linkBadge.label}
+										</span>
+									{/if}
 									{#if entry.includedBackorders}
 										<span class="inline-flex items-center rounded-full bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-800 ring-1 ring-amber-600/20 ring-inset">
 											Includes backorders

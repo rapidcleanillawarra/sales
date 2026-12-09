@@ -30,8 +30,10 @@ import { requireAdmin, requireRole } from '#lib/server/auth.ts';
 import { checkInlineCustomerUsernameConflict } from '#lib/server/customer-maropost.ts';
 import {
 	buildCustomerQuotePreviewData,
+	loadOrderQuoteApprovals,
 	loadOrderQuoteSendLogs
 } from '#lib/server/customer-quote.ts';
+import { computeQuoteSnapshotHash } from '#lib/orders/quote-approval.ts';
 import { getStoredEmailSettings } from '#lib/server/email.ts';
 import {
 	executeOrderMaropostPush,
@@ -115,7 +117,8 @@ export const load: PageServerLoad = async ({ locals, params, url }) => {
 		orderEmails,
 		storedEmailSettings,
 		currentUserSummary,
-		quoteSendLogs
+		quoteSendLogs,
+		quoteApprovals
 	] = await Promise.all([
 		order.customer_id
 			? loadCustomerWithAddresses(supabase, order.customer_id)
@@ -142,7 +145,8 @@ export const load: PageServerLoad = async ({ locals, params, url }) => {
 		loadOrderEmails(supabase, order.id),
 		getStoredEmailSettings(supabase),
 		loadOrderCreatorSummary(supabase, user.id),
-		loadOrderQuoteSendLogs(supabase, order.id)
+		loadOrderQuoteSendLogs(supabase, order.id),
+		loadOrderQuoteApprovals(supabase, order.id)
 	]);
 
 	const parentOrder = parentOrderRes.data
@@ -411,6 +415,11 @@ export const load: PageServerLoad = async ({ locals, params, url }) => {
 		currentUserEmail: currentUserSummary?.email ?? user.email ?? null
 	});
 
+	const [withoutBackordersHash, withBackordersHash] = await Promise.all([
+		computeQuoteSnapshotHash(quotePreviewData, false),
+		computeQuoteSnapshotHash(quotePreviewData, true)
+	]);
+
 	return {
 		orderId: order.id,
 		orderNumber: order.order_number,
@@ -432,6 +441,11 @@ export const load: PageServerLoad = async ({ locals, params, url }) => {
 		emailsLastSyncedAt: order.emails_last_synced_at ?? null,
 		quotePreviewData,
 		quoteSendLogs,
+		quoteApprovals,
+		quoteSnapshotHashes: {
+			withoutBackorders: withoutBackordersHash,
+			withBackorders: withBackordersHash
+		},
 		created,
 		reviewNotified,
 		reviewNotifyRecipients,

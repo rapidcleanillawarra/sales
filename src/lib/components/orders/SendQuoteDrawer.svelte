@@ -7,6 +7,12 @@
 		type OrderQuoteSendLogEntry
 	} from '#lib/orders/customer-quote-email.ts';
 	import { parseRecipientEmails } from '#lib/orders/for-review-email.ts';
+	import {
+		DEFAULT_QUOTE_APPROVAL_EXPIRY_DAYS,
+		QUOTE_APPROVAL_EXPIRY_OPTIONS,
+		computeQuoteApprovalExpiryIso,
+		type QuoteApprovalExpiryDays
+	} from '#lib/orders/quote-approval.ts';
 
 	interface QuoteSentResult {
 		sentAt: string;
@@ -36,6 +42,7 @@
 	let subjectInput = $state('');
 	let personalMessageInput = $state('');
 	let includeBackorders = $state(false);
+	let expiryDays = $state<QuoteApprovalExpiryDays>(DEFAULT_QUOTE_APPROVAL_EXPIRY_DAYS);
 	let sendError = $state<string | null>(null);
 
 	let wasOpen = false;
@@ -50,6 +57,7 @@
 			subjectInput = previewData.defaultSubject;
 			personalMessageInput = '';
 			includeBackorders = previewData.backorders.length > 0;
+			expiryDays = DEFAULT_QUOTE_APPROVAL_EXPIRY_DAYS;
 			sendError = null;
 		} else if (!open && wasOpen) {
 			wasOpen = false;
@@ -75,12 +83,16 @@
 			parsedCc.invalid.length === 0
 	);
 
+	const previewExpiryIso = $derived(computeQuoteApprovalExpiryIso(expiryDays));
+
 	const renderedPreview = $derived(
 		buildCustomerQuoteEmail(
 			toCustomerQuoteEmailContext(previewData, {
 				subject: subjectInput,
 				personalMessage: personalMessageInput,
-				includeBackorders
+				includeBackorders,
+				approvalUrl: '#preview-approval-link',
+				approvalExpiresAt: previewExpiryIso
 			})
 		)
 	);
@@ -149,7 +161,8 @@
 					cc: ccInput,
 					subject: subjectInput,
 					personalMessage: personalMessageInput,
-					includeBackorders
+					includeBackorders,
+					expiryDays
 				})
 			});
 
@@ -360,6 +373,27 @@
 							/>
 							<p class="mt-1 text-[11px] text-slate-500">
 								Keep <span class="font-mono font-medium text-slate-700">{previewData.orderNumber}</span> in the subject so customer replies auto-sync into Email Conversations.
+							</p>
+						</div>
+
+						<div class="sm:col-span-2">
+							<label for="quote-expiry-select" class="block text-xs font-medium text-slate-700">
+								Approval Link Expiry
+							</label>
+							<select
+								id="quote-expiry-select"
+								bind:value={expiryDays}
+								disabled={sending}
+								class="mt-1 block w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 shadow-xs focus:border-emerald-600 focus:ring-1 focus:ring-emerald-600 focus:outline-none disabled:bg-slate-100"
+							>
+								{#each QUOTE_APPROVAL_EXPIRY_OPTIONS as days (days)}
+									<option value={days}>
+										{days} days{days === DEFAULT_QUOTE_APPROVAL_EXPIRY_DAYS ? ' (Recommended)' : ''}
+									</option>
+								{/each}
+							</select>
+							<p class="mt-1 text-[11px] text-slate-500">
+								Includes a secure, single-use &ldquo;Review &amp; Approve Quote&rdquo; link valid until {formatTimestamp(previewExpiryIso)}. Sending a newer quote revokes earlier links.
 							</p>
 						</div>
 

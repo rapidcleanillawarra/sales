@@ -9,6 +9,12 @@ import {
 	canSendQuoteToCustomer,
 	toCustomerQuoteEmailContext
 } from '#lib/orders/customer-quote-email.ts';
+import {
+	computeQuoteApprovalExpiryIso,
+	computeQuoteSnapshotHash,
+	generateQuoteApprovalToken,
+	normalizeQuoteApprovalExpiryDays
+} from '#lib/orders/quote-approval.ts';
 import { loadAuthoritativeCustomerQuotePreview } from '#lib/server/customer-quote.ts';
 
 export const POST: RequestHandler = async ({ locals, request, url }) => {
@@ -22,6 +28,7 @@ export const POST: RequestHandler = async ({ locals, request, url }) => {
 		subject?: unknown;
 		personalMessage?: unknown;
 		includeBackorders?: unknown;
+		expiryDays?: unknown;
 	};
 	try {
 		body = (await request.json()) as typeof body;
@@ -85,14 +92,26 @@ export const POST: RequestHandler = async ({ locals, request, url }) => {
 
 	const personalMessage =
 		typeof body?.personalMessage === 'string' ? body.personalMessage.trim() : null;
-	const includeBackorders = Boolean(body?.includeBackorders);
+	const includeBackorders = Boolean(body?.includeBackorders) && preview.backorders.length > 0;
 	const customSubject = typeof body?.subject === 'string' ? body.subject.trim() : '';
+	const expiryDays = normalizeQuoteApprovalExpiryDays(body?.expiryDays);
+
+	const sentDate = new Date();
+	const sentAt = sentDate.toISOString();
+	const expiresAt = computeQuoteApprovalExpiryIso(expiryDays, sentDate);
+	const [{ rawToken, tokenHash }, quoteSnapshotHash] = await Promise.all([
+		generateQuoteApprovalToken(),
+		computeQuoteSnapshotHash(preview, includeBackorders)
+	]);
+	const approvalUrl = `${url.origin}/quotes/${rawToken}`;
 
 	const rendered = buildCustomerQuoteEmail(
 		toCustomerQuoteEmailContext(preview, {
 			subject: customSubject ? customSubject.slice(0, 200) : null,
 			personalMessage,
-			includeBackorders
+			includeBackorders,
+			approvalUrl,
+			approvalExpiresAt: expiresAt
 		})
 	);
 
@@ -118,23 +137,33 @@ export const POST: RequestHandler = async ({ locals, request, url }) => {
 		);
 	}
 
-	const sentAt = new Date().toISOString();
-	const recordedTo = [...toParsed.recipients, ...ccRecipients].join(', ');
+	const allRecipients = [...toParsed.recipients, ...ccRecipients];
+	const recordedTo = allRecipients.join(', ');
 	const writer = getSupabaseAdminClient() ?? supabase;
 
-	const [{ error: logError }, { error: updateError }] = await Promise.all([
-		writer.from('order_quote_logs').insert({
-			order_id: orderId,
-			sent_by: user.id,
-			sent_by_name: preview.sender.senderName,
-			sent_by_email: user.email ?? preview.sender.fromEmail,
-			from_email: preview.sender.fromEmail,
-			to_recipients: toParsed.recipients,
-			cc_recipients: ccRecipients,
-			subject: rendered.subject,
-			included_backorders: includeBackorders && preview.backorders.length > 0,
-			sent_at: sentAt
-		}),
+	const [logResult, revokeResult, updateResult] = await Promise.all([
+		writer
+			.from('order_quote_logs')
+			.insert({
+				order_id: orderId,
+				sent_by: user.id,
+				sent_by_name: preview.sender.senderName,
+				sent_by_email: user.email ?? preview.sender.fromEmail,
+				from_email: preview.sender.fromEmail,
+				to_recipients: toParsed.recipients,
+				cc_recipients: ccRecipients,
+				subject: rendered.subject,
+				included_backorders: includeBackorders,
+				sent_at: sentAt
+			})
+			.select('id')
+			.single(),
+		writer
+			.from('order_quote_approvals')
+			.update({ revoked_at: sentAt })
+			.eq('order_id', orderId)
+			.is('approved_at', null)
+			.is('revoked_at', null),
 		writer
 			.from('orders')
 			.update({
@@ -145,14 +174,33 @@ export const POST: RequestHandler = async ({ locals, request, url }) => {
 			.eq('id', orderId)
 	]);
 
+	const { error: approvalInsertError } = await writer.from('order_quote_approvals').insert({
+		order_id: orderId,
+		quote_log_id: logResult.data?.id ?? null,
+		token_hash: tokenHash,
+		quote_snapshot_hash: quoteSnapshotHash,
+		included_backorders: includeBackorders,
+		sent_to_emails: allRecipients,
+		sent_from_email: preview.sender.fromEmail,
+		sent_by: user.id,
+		sent_by_name: preview.sender.senderName,
+		sent_by_email: user.email ?? preview.sender.fromEmail,
+		expires_at: expiresAt
+	});
+
 	const warnings = [
-		logError ? `failed to append quote log entry (${logError.message})` : null,
-		updateError ? `failed to update quote timestamp (${updateError.message})` : null
+		logResult.error ? `failed to append quote log entry (${logResult.error.message})` : null,
+		revokeResult.error ? `failed to revoke previous quote links (${revokeResult.error.message})` : null,
+		approvalInsertError
+			? `failed to save quote approval link (${approvalInsertError.message})`
+			: null,
+		updateResult.error ? `failed to update quote timestamp (${updateResult.error.message})` : null
 	].filter((item): item is string => Boolean(item));
 
 	return json({
 		ok: true,
 		sentAt,
+		expiresAt,
 		sentTo: recordedTo,
 		fromEmail: preview.sender.fromEmail,
 		warning: warnings.length > 0 ? `Email sent, but ${warnings.join('; ')}.` : null

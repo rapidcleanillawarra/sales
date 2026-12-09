@@ -14,6 +14,13 @@ import {
 	type OrderQuoteSendLogEntry
 } from '#lib/orders/customer-quote-email.ts';
 import { parseRecipientEmails } from '#lib/orders/for-review-email.ts';
+import {
+	computeQuoteSnapshotHash,
+	evaluateQuoteApprovalState,
+	hashQuoteApprovalToken,
+	type OrderQuoteApprovalSummary,
+	type QuoteApprovalState
+} from '#lib/orders/quote-approval.ts';
 import { getStoredEmailSettings } from './email.ts';
 import { loadOrderCreatorSummary } from './order-notifications.ts';
 import { lookupActiveProductsBySkus } from './products.ts';
@@ -364,4 +371,130 @@ export async function loadOrderQuoteSendLogs(
 		includedBackorders: Boolean(row.included_backorders),
 		sentAt: row.sent_at
 	}));
+}
+
+type QuoteApprovalRow = Database['public']['Tables']['order_quote_approvals']['Row'];
+
+function mapOrderQuoteApprovalRow(row: QuoteApprovalRow): OrderQuoteApprovalSummary {
+	return {
+		id: row.id,
+		orderId: row.order_id,
+		quoteLogId: row.quote_log_id,
+		quoteSnapshotHash: row.quote_snapshot_hash,
+		includedBackorders: Boolean(row.included_backorders),
+		sentToEmails: Array.isArray(row.sent_to_emails) ? row.sent_to_emails : [],
+		sentFromEmail: row.sent_from_email,
+		sentBy: row.sent_by,
+		sentByName: row.sent_by_name,
+		sentByEmail: row.sent_by_email,
+		expiresAt: row.expires_at,
+		revokedAt: row.revoked_at,
+		approvedAt: row.approved_at,
+		approvedByName: row.approved_by_name,
+		approvedPoNumber: row.approved_po_number,
+		approvalNote: row.approval_note,
+		createdAt: row.created_at
+	};
+}
+
+export async function loadOrderQuoteApprovals(
+	supabase: SupabaseClient<Database>,
+	orderId: number
+): Promise<OrderQuoteApprovalSummary[]> {
+	const { data, error } = await supabase
+		.from('order_quote_approvals')
+		.select('*')
+		.eq('order_id', orderId)
+		.order('created_at', { ascending: false })
+		.order('id', { ascending: false });
+
+	if (error || !data) {
+		return [];
+	}
+
+	return data.map(mapOrderQuoteApprovalRow);
+}
+
+export type PublicQuoteApprovalLookupResult =
+	| { found: false }
+	| {
+			found: true;
+			state: QuoteApprovalState;
+			approval: OrderQuoteApprovalSummary;
+			preview: CustomerQuotePreviewData;
+			currentSnapshotHash: string;
+			orderCreatedBy: string | null;
+			orderStatus: string;
+	  };
+
+export async function loadPublicQuoteApprovalByToken(
+	adminClient: SupabaseClient<Database>,
+	rawToken: string
+): Promise<PublicQuoteApprovalLookupResult> {
+	const tokenHash = await hashQuoteApprovalToken(rawToken);
+	if (!tokenHash) {
+		return { found: false };
+	}
+
+	const { data: approvalRow, error: approvalError } = await adminClient
+		.from('order_quote_approvals')
+		.select('*')
+		.eq('token_hash', tokenHash)
+		.maybeSingle();
+
+	if (approvalError || !approvalRow) {
+		return { found: false };
+	}
+
+	const preview = await loadAuthoritativeCustomerQuotePreview(adminClient, approvalRow.order_id, {
+		id: approvalRow.sent_by ?? '00000000-0000-0000-0000-000000000000',
+		email: approvalRow.sent_from_email
+	});
+
+	if (!preview) {
+		return { found: false };
+	}
+
+	const { data: orderMeta } = await adminClient
+		.from('orders')
+		.select('created_by, status')
+		.eq('id', approvalRow.order_id)
+		.maybeSingle();
+
+	const normalizedPreview: CustomerQuotePreviewData = {
+		...preview,
+		backorders: approvalRow.included_backorders ? preview.backorders : [],
+		sender: {
+			fromEmail: approvalRow.sent_from_email,
+			usesLoggedInMailbox: true,
+			fallbackReason: null,
+			senderName: approvalRow.sent_by_name ?? preview.sender.senderName
+		}
+	};
+
+	const currentSnapshotHash = await computeQuoteSnapshotHash(
+		normalizedPreview,
+		Boolean(approvalRow.included_backorders)
+	);
+
+	const state = evaluateQuoteApprovalState({
+		approval: {
+			approvedAt: approvalRow.approved_at,
+			revokedAt: approvalRow.revoked_at,
+			expiresAt: approvalRow.expires_at,
+			quoteSnapshotHash: approvalRow.quote_snapshot_hash
+		},
+		currentOrderStatus: orderMeta?.status ?? normalizedPreview.status,
+		currentSnapshotHash
+	});
+
+	return {
+		found: true,
+		state,
+		approval: mapOrderQuoteApprovalRow(approvalRow),
+		preview: normalizedPreview,
+		currentSnapshotHash,
+		orderCreatedBy: orderMeta?.created_by ?? null,
+		orderStatus: orderMeta?.status ?? normalizedPreview.status
+	};
 }

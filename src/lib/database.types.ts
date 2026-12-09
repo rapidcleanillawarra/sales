@@ -495,6 +495,90 @@ export type Database = {
           },
         ]
       }
+      order_quote_approvals: {
+        Row: {
+          approval_note: string | null
+          approved_at: string | null
+          approved_by_name: string | null
+          approved_ip: string | null
+          approved_po_number: string | null
+          approved_user_agent: string | null
+          created_at: string
+          expires_at: string
+          id: number
+          included_backorders: boolean
+          order_id: number
+          quote_log_id: number | null
+          quote_snapshot_hash: string
+          revoked_at: string | null
+          sent_by: string | null
+          sent_by_email: string
+          sent_by_name: string | null
+          sent_from_email: string
+          sent_to_emails: string[]
+          token_hash: string
+        }
+        Insert: {
+          approval_note?: string | null
+          approved_at?: string | null
+          approved_by_name?: string | null
+          approved_ip?: string | null
+          approved_po_number?: string | null
+          approved_user_agent?: string | null
+          created_at?: string
+          expires_at: string
+          id?: never
+          included_backorders?: boolean
+          order_id: number
+          quote_log_id?: number | null
+          quote_snapshot_hash: string
+          revoked_at?: string | null
+          sent_by?: string | null
+          sent_by_email?: string
+          sent_by_name?: string | null
+          sent_from_email: string
+          sent_to_emails?: string[]
+          token_hash: string
+        }
+        Update: {
+          approval_note?: string | null
+          approved_at?: string | null
+          approved_by_name?: string | null
+          approved_ip?: string | null
+          approved_po_number?: string | null
+          approved_user_agent?: string | null
+          created_at?: string
+          expires_at?: string
+          id?: never
+          included_backorders?: boolean
+          order_id?: number
+          quote_log_id?: number | null
+          quote_snapshot_hash?: string
+          revoked_at?: string | null
+          sent_by?: string | null
+          sent_by_email?: string
+          sent_by_name?: string | null
+          sent_from_email?: string
+          sent_to_emails?: string[]
+          token_hash?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "order_quote_approvals_order_id_fkey"
+            columns: ["order_id"]
+            isOneToOne: false
+            referencedRelation: "orders"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "order_quote_approvals_quote_log_id_fkey"
+            columns: ["quote_log_id"]
+            isOneToOne: false
+            referencedRelation: "order_quote_logs"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       order_quote_logs: {
         Row: {
           cc_recipients: string[]

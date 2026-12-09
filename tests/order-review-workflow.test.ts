@@ -37,6 +37,17 @@ import {
 	resolveCustomerQuoteSender,
 	type CustomerQuoteEmailContext
 } from '../src/lib/orders/customer-quote-email.ts';
+import {
+	buildQuoteApprovedCustomerEmail,
+	buildQuoteApprovedRepEmail,
+	computeQuoteApprovalExpiryIso,
+	computeQuoteSnapshotHash,
+	evaluateQuoteApprovalState,
+	generateQuoteApprovalToken,
+	hashQuoteApprovalToken,
+	normalizeQuoteApprovalExpiryDays,
+	type QuoteSnapshotSource
+} from '../src/lib/orders/quote-approval.ts';
 
 function buildOrderFormData(lines: unknown[], overrides: Record<string, string> = {}): FormData {
 	const fd = new FormData();
@@ -1043,5 +1054,246 @@ describe('Customer quote email builder & sender resolution', () => {
 			backorders: []
 		});
 		assert.doesNotMatch(emailWithOnlyUnsafeUrl.html, /<img\b/i);
+	});
+});
+
+describe('Customer quote approval links & security helpers', () => {
+	it('normalizes expiry days to supported options defaulting to 14', () => {
+		assert.equal(normalizeQuoteApprovalExpiryDays(7), 7);
+		assert.equal(normalizeQuoteApprovalExpiryDays('14'), 14);
+		assert.equal(normalizeQuoteApprovalExpiryDays(30), 30);
+		assert.equal(normalizeQuoteApprovalExpiryDays(999), 14);
+		assert.equal(normalizeQuoteApprovalExpiryDays(null), 14);
+
+		const iso = computeQuoteApprovalExpiryIso(14, new Date('2026-12-09T00:00:00.000Z'));
+		assert.equal(iso, '2026-12-23T00:00:00.000Z');
+	});
+
+	it('generates URL-safe high-entropy tokens and deterministic SHA-256 digests', async () => {
+		const first = await generateQuoteApprovalToken();
+		const second = await generateQuoteApprovalToken();
+
+		assert.notEqual(first.rawToken, second.rawToken);
+		assert.match(first.rawToken, /^[A-Za-z0-9_-]{40,}$/);
+		assert.match(first.tokenHash, /^[a-f0-9]{64}$/);
+		assert.equal(await hashQuoteApprovalToken(first.rawToken), first.tokenHash);
+		assert.equal(await hashQuoteApprovalToken('   '), '');
+	});
+
+	it('computes deterministic quote snapshot hashes sensitive to pricing and backorder toggles', async () => {
+		const snapshotBase: QuoteSnapshotSource = {
+			orderType: 'Quote',
+			taxInclusive: false,
+			taxRate: 10,
+			shippingOption: 'Local',
+			shippingCost: 15,
+			productSubtotal: 200,
+			discountSubtotal: 0,
+			surchargeAmount: 0,
+			taxAmount: 21.5,
+			grandTotal: 236.5,
+			lines: [
+				{
+					sku: 'CLEAN-01',
+					title: 'Floor Cleaner',
+					qty: 2,
+					unitPrice: 100,
+					discountPercent: 0,
+					lineTotal: 200
+				}
+			],
+			backorders: [
+				{
+					orderNumber: 'BO-00010',
+					status: 'Backorder',
+					lines: [
+						{
+							sku: 'MOP-99',
+							title: 'Mop Head',
+							qty: 1,
+							unitPrice: 25,
+							discountPercent: 0,
+							lineTotal: 25
+						}
+					]
+				}
+			]
+		};
+
+		const hashA = await computeQuoteSnapshotHash(snapshotBase, false);
+		const hashB = await computeQuoteSnapshotHash({ ...snapshotBase }, false);
+		const hashWithBo = await computeQuoteSnapshotHash(snapshotBase, true);
+		const hashEditedPrice = await computeQuoteSnapshotHash(
+			{
+				...snapshotBase,
+				lines: [{ ...snapshotBase.lines[0], unitPrice: 105, lineTotal: 210 }],
+				grandTotal: 247.5
+			},
+			false
+		);
+
+		assert.equal(hashA, hashB);
+		assert.notEqual(hashA, hashWithBo);
+		assert.notEqual(hashA, hashEditedPrice);
+	});
+
+	it('evaluates valid, already_approved, revoked, cancelled, expired, and stale states accurately', () => {
+		const now = new Date('2026-12-09T12:00:00.000Z');
+		const baseApproval = {
+			approvedAt: null,
+			revokedAt: null,
+			expiresAt: '2026-12-23T12:00:00.000Z',
+			quoteSnapshotHash: 'hash-1'
+		};
+
+		assert.equal(
+			evaluateQuoteApprovalState({
+				approval: baseApproval,
+				currentOrderStatus: 'Quote Ready',
+				currentSnapshotHash: 'hash-1',
+				now
+			}),
+			'valid'
+		);
+		assert.equal(
+			evaluateQuoteApprovalState({
+				approval: { ...baseApproval, approvedAt: '2026-12-09T11:00:00.000Z' },
+				currentOrderStatus: 'Approved',
+				currentSnapshotHash: 'different-hash',
+				now
+			}),
+			'already_approved'
+		);
+		assert.equal(
+			evaluateQuoteApprovalState({
+				approval: { ...baseApproval, revokedAt: '2026-12-09T11:30:00.000Z' },
+				currentOrderStatus: 'Quote Ready',
+				currentSnapshotHash: 'hash-1',
+				now
+			}),
+			'revoked'
+		);
+		assert.equal(
+			evaluateQuoteApprovalState({
+				approval: baseApproval,
+				currentOrderStatus: 'Cancelled',
+				currentSnapshotHash: 'hash-1',
+				now
+			}),
+			'revoked'
+		);
+		assert.equal(
+			evaluateQuoteApprovalState({
+				approval: { ...baseApproval, expiresAt: '2026-12-09T11:59:59.000Z' },
+				currentOrderStatus: 'Quote Ready',
+				currentSnapshotHash: 'hash-1',
+				now
+			}),
+			'expired'
+		);
+		assert.equal(
+			evaluateQuoteApprovalState({
+				approval: baseApproval,
+				currentOrderStatus: 'Quote Ready',
+				currentSnapshotHash: 'hash-2',
+				now
+			}),
+			'stale'
+		);
+	});
+
+	it('renders secure approval CTA button in customer quote emails and escapes approval confirmation emails', () => {
+		const quoteWithCta = buildCustomerQuoteEmail({
+			orderId: 31,
+			orderNumber: 'SO-00031',
+			orderType: 'Quote',
+			status: 'Quote Ready',
+			createdAt: '2026-12-09T01:00:00.000Z',
+			customerDisplayName: 'Coastal Cleaning',
+			taxInclusive: false,
+			taxRate: 10,
+			productSubtotal: 100,
+			discountSubtotal: 0,
+			shippingCost: 0,
+			surchargeAmount: 0,
+			taxAmount: 10,
+			grandTotal: 110,
+			lines: [
+				{
+					sku: 'CL-1',
+					title: 'Sanitiser',
+					qty: 1,
+					unitPrice: 100,
+					discountPercent: 0,
+					lineTotal: 100
+				}
+			],
+			includeBackorders: false,
+			backorders: [],
+			approvalUrl: 'https://sales.example.com/quotes/abc_123',
+			approvalExpiresAt: '2026-12-23T01:00:00.000Z'
+		});
+		assert.match(quoteWithCta.html, /href="https:\/\/sales\.example\.com\/quotes\/abc_123"/);
+		assert.match(quoteWithCta.html, /Review &amp; Approve Quote/);
+		assert.match(quoteWithCta.html, /valid until/i);
+		assert.match(quoteWithCta.text, /https:\/\/sales\.example\.com\/quotes\/abc_123/);
+
+		const quoteWithUnsafeCta = buildCustomerQuoteEmail({
+			orderId: 32,
+			orderNumber: 'SO-00032',
+			orderType: 'Quote',
+			status: 'Quote Ready',
+			createdAt: '2026-12-09T01:00:00.000Z',
+			customerDisplayName: 'Coastal Cleaning',
+			taxInclusive: false,
+			taxRate: 10,
+			productSubtotal: 100,
+			discountSubtotal: 0,
+			shippingCost: 0,
+			surchargeAmount: 0,
+			taxAmount: 10,
+			grandTotal: 110,
+			lines: [],
+			includeBackorders: false,
+			backorders: [],
+			approvalUrl: 'javascript:alert(1)'
+		});
+		assert.doesNotMatch(quoteWithUnsafeCta.html, /javascript:/i);
+		assert.doesNotMatch(quoteWithUnsafeCta.html, /Review &amp; Approve Quote/);
+
+		const repEmail = buildQuoteApprovedRepEmail({
+			orderId: 31,
+			orderNumber: 'SO-00031',
+			orderType: 'Quote',
+			customerDisplayName: 'Acme & <Co>',
+			approverName: 'Jane <Approver>',
+			purchaseOrderNumber: 'PO-<55>',
+			approvalNote: 'Deliver <Monday>\nLeave at dock',
+			approvedAt: '2026-12-09T02:00:00.000Z',
+			grandTotal: 110,
+			taxInclusive: false,
+			orderUrl: 'https://sales.example.com/admin/orders/31'
+		});
+		assert.equal(repEmail.subject, 'Quote Approved: SO-00031 — Acme & <Co>');
+		assert.match(repEmail.html, /Jane &lt;Approver&gt;/);
+		assert.match(repEmail.html, /PO-&lt;55&gt;/);
+		assert.match(repEmail.html, /Deliver &lt;Monday&gt;<br \/>Leave at dock/);
+		assert.match(repEmail.html, /View Order &amp; Push to Maropost/);
+
+		const customerEmail = buildQuoteApprovedCustomerEmail({
+			orderNumber: 'SO-00031',
+			customerDisplayName: 'Acme & <Co>',
+			approverName: 'Jane <Approver>',
+			purchaseOrderNumber: 'PO-55',
+			approvalNote: null,
+			approvedAt: '2026-12-09T02:00:00.000Z',
+			grandTotal: 110,
+			taxInclusive: false,
+			senderName: 'Luke Richardson',
+			senderEmail: 'luke@rapidcleanillawarra.com.au'
+		});
+		assert.equal(customerEmail.subject, 'Quote Approved: SO-00031 — Rapid Clean Illawarra');
+		assert.match(customerEmail.html, /Hi Jane &lt;Approver&gt;,/);
+		assert.match(customerEmail.html, /luke@rapidcleanillawarra\.com\.au/);
 	});
 });

@@ -13,7 +13,7 @@
 {#if toast.items.length > 0}
 	<div
 		aria-label="Notifications"
-		class="pointer-events-none fixed top-4 right-4 left-4 z-[70] flex flex-col items-end gap-2.5 sm:left-auto sm:w-full sm:max-w-md"
+		class="pointer-events-none fixed top-4 right-4 left-4 z-[70] flex flex-col items-end gap-2.5 sm:left-auto sm:w-full sm:max-w-md print:hidden"
 	>
 		{#each toast.items as item (item.id)}
 			<div

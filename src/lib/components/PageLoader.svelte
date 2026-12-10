@@ -54,7 +54,7 @@
 {#if visible || progress > 0}
 	<div
 		aria-hidden="true"
-		class="pointer-events-none fixed inset-x-0 top-0 z-50 h-[3px] overflow-hidden transition-opacity duration-200 motion-reduce:transition-none {visible
+		class="pointer-events-none fixed inset-x-0 top-0 z-50 h-[3px] overflow-hidden transition-opacity duration-200 motion-reduce:transition-none print:hidden {visible
 			? 'opacity-100'
 			: 'opacity-0'}"
 	>
@@ -69,7 +69,7 @@
 	<div
 		role="status"
 		aria-live="polite"
-		class="pointer-events-none fixed bottom-[max(1rem,env(safe-area-inset-bottom))] left-1/2 z-50 flex -translate-x-1/2 items-center gap-2 rounded-full border border-slate-200 bg-white/95 px-3.5 py-2 text-xs font-medium text-slate-700 shadow-lg backdrop-blur-xs sm:right-4 sm:left-auto sm:translate-x-0"
+		class="pointer-events-none fixed bottom-[max(1rem,env(safe-area-inset-bottom))] left-1/2 z-50 flex -translate-x-1/2 items-center gap-2 rounded-full border border-slate-200 bg-white/95 px-3.5 py-2 text-xs font-medium text-slate-700 shadow-lg backdrop-blur-xs sm:right-4 sm:left-auto sm:translate-x-0 print:hidden"
 	>
 		<svg
 			class="h-3.5 w-3.5 animate-spin text-indigo-600 motion-reduce:animate-none"

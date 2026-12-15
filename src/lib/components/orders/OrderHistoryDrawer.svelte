@@ -2,6 +2,7 @@
 	import { fade, fly } from 'svelte/transition';
 	import { formatCurrency } from '#lib/orders/constants.ts';
 	import { splitQuotedEmailBody, type OrderEmailMessage } from '#lib/orders/order-emails.ts';
+	import { formatAttachmentFileSize } from '#lib/orders/quote-attachments.ts';
 	import {
 		ORDER_HISTORY_CATEGORY_LABELS,
 		countOrderHistoryByCategory,
@@ -397,6 +398,7 @@
 				m.warning ||
 				m.error ||
 				m.emailBodyText ||
+				(m.attachments && m.attachments.length > 0) ||
 				m.outlookWebLink ||
 				m.sourceMailbox
 		);
@@ -745,6 +747,12 @@
 														Attachment
 													</span>
 												{/if}
+											{:else if entry.metadata.attachments && entry.metadata.attachments.length > 0}
+												<span
+													class="inline-flex items-center rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-medium text-slate-600 ring-1 ring-slate-300/70 ring-inset"
+												>
+													{entry.metadata.attachments.length} {entry.metadata.attachments.length === 1 ? 'attachment' : 'attachments'}
+												</span>
 											{/if}
 											{#if quoteBadge}
 												<span
@@ -906,6 +914,26 @@
 														<div>
 															<span class="font-semibold text-slate-800">Subject:</span>
 															{' '}{entry.metadata.subject}
+														</div>
+													{/if}
+
+													{#if entry.metadata.attachments && entry.metadata.attachments.length > 0}
+														<div class="space-y-1">
+															<div class="font-semibold text-slate-800">
+																Attachments ({entry.metadata.attachments.length})
+															</div>
+															<ul class="space-y-1">
+																{#each entry.metadata.attachments as att, idx (`${att.name}-${idx}`)}
+																	<li class="flex items-center justify-between gap-2 rounded bg-white px-2 py-1 ring-1 ring-slate-200/80">
+																		<span class="truncate font-medium text-slate-800" title={att.name}>
+																			{att.name}
+																		</span>
+																		<span class="shrink-0 text-slate-500">
+																			{formatAttachmentFileSize(att.size)}
+																		</span>
+																	</li>
+																{/each}
+															</ul>
 														</div>
 													{/if}
 

@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { onDestroy, untrack } from 'svelte';
 	import { fade, fly } from 'svelte/transition';
 	import { resolveGrandTotalTaxLabel } from '#lib/orders/constants.ts';
 	import {
@@ -8,6 +9,16 @@
 		type OrderQuoteSendLogEntry
 	} from '#lib/orders/customer-quote-email.ts';
 	import { parseRecipientEmails } from '#lib/orders/for-review-email.ts';
+	import {
+		QUOTE_ATTACHMENT_ACCEPT,
+		QUOTE_ATTACHMENT_FIELD_NAME,
+		QUOTE_ATTACHMENT_MAX_FILES,
+		QUOTE_ATTACHMENT_MAX_TOTAL_BYTES,
+		QUOTE_ATTACHMENT_SUPPORTED_LABEL,
+		deduplicateQuoteAttachmentNames,
+		formatAttachmentFileSize,
+		validateQuoteAttachmentFile
+	} from '#lib/orders/quote-attachments.ts';
 	import {
 		DEFAULT_QUOTE_APPROVAL_EXPIRY_DAYS,
 		QUOTE_APPROVAL_EXPIRY_OPTIONS,
@@ -19,7 +30,19 @@
 		sentAt: string;
 		sentTo: string;
 		fromEmail: string;
+		attachmentCount?: number;
 		warning: string | null;
+	}
+
+	interface AttachedQuoteFile {
+		id: string;
+		file: File;
+		name: string;
+		size: number;
+		contentType: string;
+		extension: string;
+		isImage: boolean;
+		previewUrl: string | null;
 	}
 
 	interface Props {
@@ -45,9 +68,36 @@
 	let includeBackorders = $state(false);
 	let expiryDays = $state<QuoteApprovalExpiryDays>(DEFAULT_QUOTE_APPROVAL_EXPIRY_DAYS);
 	let sendError = $state<string | null>(null);
+	let attachedFiles = $state<AttachedQuoteFile[]>([]);
+	let attachmentError = $state<string | null>(null);
+	let isDraggingFiles = $state(false);
+	let fileInputEl = $state<HTMLInputElement | null>(null);
 
 	let wasOpen = false;
 	let initializedForOrderId: number | null = null;
+	let attachmentCounter = 0;
+
+	function revokePreviewUrls(items: readonly AttachedQuoteFile[]) {
+		for (const item of items) {
+			if (item.previewUrl) {
+				URL.revokeObjectURL(item.previewUrl);
+			}
+		}
+	}
+
+	function clearAttachments() {
+		revokePreviewUrls(attachedFiles);
+		attachedFiles = [];
+		attachmentError = null;
+		isDraggingFiles = false;
+		if (fileInputEl) {
+			fileInputEl.value = '';
+		}
+	}
+
+	onDestroy(() => {
+		revokePreviewUrls(attachedFiles);
+	});
 
 	$effect(() => {
 		if (open && (!wasOpen || initializedForOrderId !== previewData.orderId)) {
@@ -60,6 +110,7 @@
 			includeBackorders = previewData.backorders.length > 0;
 			expiryDays = DEFAULT_QUOTE_APPROVAL_EXPIRY_DAYS;
 			sendError = null;
+			untrack(() => clearAttachments());
 		} else if (!open && wasOpen) {
 			wasOpen = false;
 		}
@@ -77,6 +128,12 @@
 	const parsedTo = $derived(parseRecipientEmails(toInput));
 	const parsedCc = $derived(parseRecipientEmails(ccInput));
 	const ccSet = $derived(new Set(parsedCc.recipients.map((email) => email.toLowerCase())));
+	const totalAttachmentBytes = $derived(
+		attachedFiles.reduce((sum, item) => sum + item.size, 0)
+	);
+	const attachmentPercent = $derived(
+		Math.min(100, Math.round((totalAttachmentBytes / QUOTE_ATTACHMENT_MAX_TOTAL_BYTES) * 100))
+	);
 	const canSubmit = $derived(
 		!sending &&
 			parsedTo.recipients.length > 0 &&
@@ -130,6 +187,123 @@
 		})}`;
 	}
 
+	function removeAttachment(id: string) {
+		const target = attachedFiles.find((item) => item.id === id);
+		if (target?.previewUrl) {
+			URL.revokeObjectURL(target.previewUrl);
+		}
+		attachedFiles = attachedFiles.filter((item) => item.id !== id);
+		attachmentError = null;
+	}
+
+	function addFiles(fileList: FileList | File[]) {
+		if (sending) return;
+		const incoming = Array.from(fileList);
+		if (incoming.length === 0) return;
+
+		const rejected: string[] = [];
+		const nextItems: AttachedQuoteFile[] = [...attachedFiles];
+		let runningBytes = nextItems.reduce((sum, item) => sum + item.size, 0);
+
+		for (const file of incoming) {
+			const isDuplicate = nextItems.some(
+				(existing) =>
+					existing.file.name === file.name &&
+					existing.file.size === file.size &&
+					existing.file.lastModified === file.lastModified
+			);
+			if (isDuplicate) {
+				continue;
+			}
+
+			if (nextItems.length >= QUOTE_ATTACHMENT_MAX_FILES) {
+				rejected.push(
+					`Maximum of ${QUOTE_ATTACHMENT_MAX_FILES} attachments reached ("${file.name}" skipped).`
+				);
+				continue;
+			}
+
+			const validated = validateQuoteAttachmentFile({
+				name: file.name,
+				type: file.type,
+				size: file.size
+			});
+			if (!validated.ok) {
+				rejected.push(validated.error);
+				continue;
+			}
+
+			if (runningBytes + validated.meta.size > QUOTE_ATTACHMENT_MAX_TOTAL_BYTES) {
+				rejected.push(
+					`"${file.name}" (${formatAttachmentFileSize(validated.meta.size)}) exceeds the ${formatAttachmentFileSize(QUOTE_ATTACHMENT_MAX_TOTAL_BYTES)} total attachment limit.`
+				);
+				continue;
+			}
+
+			runningBytes += validated.meta.size;
+			attachmentCounter += 1;
+			const isImage = validated.meta.contentType.startsWith('image/');
+			nextItems.push({
+				id: `quote-att-${attachmentCounter}`,
+				file,
+				name: validated.meta.sanitizedName,
+				size: validated.meta.size,
+				contentType: validated.meta.contentType,
+				extension: validated.meta.extension,
+				isImage,
+				previewUrl: isImage ? URL.createObjectURL(file) : null
+			});
+		}
+
+		const dedupedMetas = deduplicateQuoteAttachmentNames(
+			nextItems.map((item) => ({
+				sanitizedName: item.name,
+				contentType: item.contentType,
+				extension: item.extension,
+				size: item.size
+			}))
+		);
+
+		attachedFiles = nextItems.map((item, idx) => ({
+			...item,
+			name: dedupedMetas[idx]?.sanitizedName ?? item.name
+		}));
+
+		attachmentError = rejected.length > 0 ? rejected.join(' ') : null;
+	}
+
+	function handleFileInputChange(event: Event) {
+		const input = event.currentTarget as HTMLInputElement;
+		if (input.files && input.files.length > 0) {
+			addFiles(input.files);
+		}
+		input.value = '';
+	}
+
+	function handleDragOver(event: DragEvent) {
+		event.preventDefault();
+		if (sending) return;
+		isDraggingFiles = true;
+	}
+
+	function handleDragLeave(event: DragEvent) {
+		event.preventDefault();
+		const currentTarget = event.currentTarget as HTMLElement;
+		const related = event.relatedTarget as Node | null;
+		if (!related || !currentTarget.contains(related)) {
+			isDraggingFiles = false;
+		}
+	}
+
+	function handleDrop(event: DragEvent) {
+		event.preventDefault();
+		isDraggingFiles = false;
+		if (sending) return;
+		if (event.dataTransfer?.files && event.dataTransfer.files.length > 0) {
+			addFiles(event.dataTransfer.files);
+		}
+	}
+
 	function closeDrawer() {
 		if (sending) return;
 		open = false;
@@ -154,18 +328,22 @@
 
 		sending = true;
 		try {
+			const formData = new FormData();
+			formData.set('orderId', String(previewData.orderId));
+			formData.set('to', toInput);
+			formData.set('cc', ccInput);
+			formData.set('subject', subjectInput);
+			formData.set('personalMessage', personalMessageInput);
+			formData.set('includeBackorders', String(includeBackorders));
+			formData.set('expiryDays', String(expiryDays));
+			for (const attachment of attachedFiles) {
+				formData.append(QUOTE_ATTACHMENT_FIELD_NAME, attachment.file, attachment.name);
+			}
+
+			const sentAttachmentCount = attachedFiles.length;
 			const res = await fetch('/admin/orders/api/send-quote', {
 				method: 'POST',
-				headers: { 'Content-Type': 'application/json' },
-				body: JSON.stringify({
-					orderId: previewData.orderId,
-					to: toInput,
-					cc: ccInput,
-					subject: subjectInput,
-					personalMessage: personalMessageInput,
-					includeBackorders,
-					expiryDays
-				})
+				body: formData
 			});
 
 			const payload = (await res.json().catch(() => ({}))) as {
@@ -173,6 +351,7 @@
 				sentAt?: string;
 				sentTo?: string;
 				fromEmail?: string;
+				attachmentCount?: number;
 				warning?: string | null;
 				error?: string;
 			};
@@ -182,12 +361,14 @@
 				return;
 			}
 
+			clearAttachments();
 			open = false;
 			if (onSent) {
 				await onSent({
 					sentAt: payload.sentAt ?? new Date().toISOString(),
 					sentTo: payload.sentTo ?? parsedTo.recipients.join(', '),
 					fromEmail: payload.fromEmail ?? previewData.sender.fromEmail,
+					attachmentCount: payload.attachmentCount ?? sentAttachmentCount,
 					warning: payload.warning ?? null
 				});
 			}
@@ -412,6 +593,124 @@
 								class="mt-1 block w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 shadow-xs focus:border-emerald-600 focus:ring-1 focus:ring-emerald-600 focus:outline-none disabled:bg-slate-100"
 							></textarea>
 						</div>
+
+						<!-- Attachments Picker -->
+						<div class="sm:col-span-2">
+							<div class="flex flex-wrap items-center justify-between gap-2">
+								<label for="quote-attachments-input" class="block text-xs font-medium text-slate-700">
+									Attachments <span class="font-normal text-slate-400">(optional)</span>
+								</label>
+								<div class="flex items-center gap-2.5 text-[11px] text-slate-500">
+									<span>
+										{attachedFiles.length} / {QUOTE_ATTACHMENT_MAX_FILES} files · {formatAttachmentFileSize(totalAttachmentBytes)} / {formatAttachmentFileSize(QUOTE_ATTACHMENT_MAX_TOTAL_BYTES)}
+									</span>
+									{#if attachedFiles.length > 0}
+										<button
+											type="button"
+											disabled={sending}
+											onclick={clearAttachments}
+											class="font-medium text-red-600 hover:text-red-700 hover:underline disabled:cursor-not-allowed disabled:opacity-50"
+										>
+											Clear all
+										</button>
+									{/if}
+								</div>
+							</div>
+
+							<input
+								id="quote-attachments-input"
+								bind:this={fileInputEl}
+								type="file"
+								multiple
+								accept={QUOTE_ATTACHMENT_ACCEPT}
+								disabled={sending}
+								onchange={handleFileInputChange}
+								class="sr-only"
+							/>
+
+							<button
+								type="button"
+								disabled={sending}
+								onclick={() => fileInputEl?.click()}
+								ondragover={handleDragOver}
+								ondragleave={handleDragLeave}
+								ondrop={handleDrop}
+								class="mt-1.5 flex w-full flex-col items-center justify-center rounded-lg border border-dashed px-4 py-3.5 text-center transition-colors disabled:cursor-not-allowed disabled:opacity-60 {isDraggingFiles
+									? 'border-emerald-500 bg-emerald-50/70'
+									: 'border-slate-300 bg-slate-50/60 hover:border-emerald-500 hover:bg-slate-50'}"
+							>
+								<div class="flex items-center gap-2 text-xs font-medium text-slate-700">
+									<svg class="h-4 w-4 text-slate-500" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true">
+										<path stroke-linecap="round" stroke-linejoin="round" d="m18.375 12.739-7.693 7.693a4.5 4.5 0 0 1-6.364-6.364l10.94-10.94A3 3 0 1 1 19.5 7.372L8.552 18.32m.009-.01-.01.01m5.699-9.941-7.81 7.81a1.5 1.5 0 0 0 2.112 2.13" />
+									</svg>
+									<span>Attach files or drag and drop</span>
+								</div>
+								<p class="mt-1 text-[11px] text-slate-500">
+									{QUOTE_ATTACHMENT_SUPPORTED_LABEL} · Max {formatAttachmentFileSize(QUOTE_ATTACHMENT_MAX_TOTAL_BYTES)} total
+								</p>
+							</button>
+
+							{#if attachedFiles.length > 0}
+								<div class="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-slate-200">
+									<div
+										class="h-full rounded-full transition-all {attachmentPercent >= 80 ? 'bg-amber-500' : 'bg-emerald-600'}"
+										style={`width: ${attachmentPercent}%`}
+									></div>
+								</div>
+							{/if}
+
+							{#if attachmentError}
+								<p class="mt-1.5 rounded-md border border-red-200 bg-red-50 px-2.5 py-1.5 text-xs text-red-700" role="alert">
+									{attachmentError}
+								</p>
+							{/if}
+
+							{#if attachedFiles.length > 0}
+								<ul class="mt-2.5 space-y-1.5">
+									{#each attachedFiles as item (item.id)}
+										<li class="flex items-center justify-between gap-2.5 rounded-lg border border-slate-200 bg-white px-2.5 py-2">
+											<div class="flex min-w-0 items-center gap-2.5">
+												{#if item.isImage && item.previewUrl}
+													<img
+														src={item.previewUrl}
+														alt={item.name}
+														class="h-9 w-9 shrink-0 rounded border border-slate-200 object-cover"
+													/>
+												{:else}
+													<span
+														class="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded border text-[10px] font-bold uppercase {item.extension === 'pdf'
+															? 'border-red-200 bg-red-50 text-red-700'
+															: 'border-indigo-200 bg-indigo-50 text-indigo-700'}"
+													>
+														{item.extension.slice(0, 4)}
+													</span>
+												{/if}
+												<div class="min-w-0">
+													<p class="truncate text-xs font-medium text-slate-800" title={item.name}>
+														{item.name}
+													</p>
+													<p class="text-[11px] text-slate-500">
+														{formatAttachmentFileSize(item.size)}
+													</p>
+												</div>
+											</div>
+
+											<button
+												type="button"
+												disabled={sending}
+												onclick={() => removeAttachment(item.id)}
+												aria-label={`Remove ${item.name}`}
+												class="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-slate-400 transition-colors hover:bg-slate-100 hover:text-red-600 disabled:cursor-not-allowed disabled:opacity-50"
+											>
+												<svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true">
+													<path stroke-linecap="round" stroke-linejoin="round" d="M6 18 18 6M6 6l12 12" />
+												</svg>
+											</button>
+										</li>
+									{/each}
+								</ul>
+							{/if}
+						</div>
 					</div>
 
 					{#if previewData.backorders.length > 0}
@@ -451,6 +750,19 @@
 							<span class="font-medium text-slate-700">Subject:</span>
 							<span class="ml-1 font-medium text-slate-900">{renderedPreview.subject}</span>
 						</div>
+						{#if attachedFiles.length > 0}
+							<div class="flex flex-wrap items-center gap-1.5 border-b border-slate-200 bg-slate-50/70 px-3.5 py-2 text-[11px] text-slate-600">
+								<span class="font-medium text-slate-700">
+									Attachments ({attachedFiles.length}):
+								</span>
+								{#each attachedFiles as item (item.id)}
+									<span class="inline-flex max-w-full items-center gap-1 rounded-full border border-slate-200 bg-white px-2 py-0.5 text-[11px] text-slate-700">
+										<span class="truncate max-w-[180px]" title={item.name}>{item.name}</span>
+										<span class="shrink-0 text-slate-400">({formatAttachmentFileSize(item.size)})</span>
+									</span>
+								{/each}
+							</div>
+						{/if}
 						<iframe
 							title="Customer quote email preview"
 							sandbox=""

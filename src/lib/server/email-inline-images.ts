@@ -122,11 +122,18 @@ export async function buildInlineCompanyLogoImage(
  */
 export async function buildInlineQuoteEmailImages(
 	imageUrls: Array<string | null | undefined>,
-	options?: { reservedBytes?: number }
+	options?: { reservedBytes?: number; maxTotalBytes?: number }
 ): Promise<{
 	attachments: EmailAttachment[];
 	cidByUrl: Record<string, string>;
 }> {
+	const maxTotalBytes = Math.max(0, options?.maxTotalBytes ?? MAX_TOTAL_INLINE_IMAGES_BYTES);
+	let totalBytes = Math.max(0, options?.reservedBytes ?? 0);
+
+	if (totalBytes >= maxTotalBytes) {
+		return { attachments: [], cidByUrl: {} };
+	}
+
 	const uniqueSafeUrls: string[] = [];
 	const seen = new Set<string>();
 
@@ -147,11 +154,10 @@ export async function buildInlineQuoteEmailImages(
 
 	const attachments: EmailAttachment[] = [];
 	const cidByUrl: Record<string, string> = {};
-	let totalBytes = Math.max(0, options?.reservedBytes ?? 0);
 
 	for (const item of fetchedResults) {
 		if (!item) continue;
-		if (totalBytes + item.buffer.byteLength > MAX_TOTAL_INLINE_IMAGES_BYTES) {
+		if (totalBytes + item.buffer.byteLength > maxTotalBytes) {
 			continue;
 		}
 

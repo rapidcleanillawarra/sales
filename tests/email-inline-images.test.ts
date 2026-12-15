@@ -123,5 +123,43 @@ describe('email inline image helpers', () => {
 				globalThis.fetch = originalFetch;
 			}
 		});
+
+		it('supports maxTotalBytes override and short-circuits without fetching when reservedBytes reaches maxTotalBytes', async () => {
+			const originalFetch = globalThis.fetch;
+			let fetchCount = 0;
+			const thumbBytes = new Uint8Array(400_000);
+			globalThis.fetch = async () => {
+				fetchCount += 1;
+				return new Response(thumbBytes, {
+					status: 200,
+					headers: {
+						'content-type': 'image/jpeg',
+						'content-length': String(thumbBytes.byteLength)
+					}
+				});
+			};
+
+			try {
+				// Reserve 2,400,000 bytes against a 2,850,000 maxTotalBytes -> 450,000 left -> 1 thumbnail fits
+				const partial = await buildInlineQuoteEmailImages(
+					['https://cdn.example.com/a.jpg', 'https://cdn.example.com/b.jpg'],
+					{ reservedBytes: 2_400_000, maxTotalBytes: 2_850_000 }
+				);
+				assert.equal(fetchCount, 2);
+				assert.equal(partial.attachments.length, 1);
+
+				// Reserve >= maxTotalBytes -> zero network fetches
+				fetchCount = 0;
+				const skipped = await buildInlineQuoteEmailImages(
+					['https://cdn.example.com/a.jpg'],
+					{ reservedBytes: 2_850_000, maxTotalBytes: 2_850_000 }
+				);
+				assert.equal(fetchCount, 0);
+				assert.equal(skipped.attachments.length, 0);
+				assert.deepEqual(skipped.cidByUrl, {});
+			} finally {
+				globalThis.fetch = originalFetch;
+			}
+		});
 	});
 });

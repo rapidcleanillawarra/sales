@@ -121,6 +121,7 @@ export interface OrderHistoryMetadata {
 	emailDirection?: 'inbound' | 'outbound';
 	emailBodyText?: string | null;
 	hasAttachments?: boolean;
+	attachments?: Array<{ name: string; contentType: string; size: number }>;
 	sourceMailbox?: string | null;
 	outlookWebLink?: string | null;
 	backfilled?: boolean;

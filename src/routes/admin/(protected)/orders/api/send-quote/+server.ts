@@ -2,7 +2,12 @@ import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import { requireAdmin } from '#lib/server/auth.ts';
 import { getSupabaseAdminClient } from '#lib/server/supabase-admin.ts';
-import { EmailSendError, isEntraEmailConfigured, sendEmail } from '#lib/server/email.ts';
+import {
+	EmailSendError,
+	isEntraEmailConfigured,
+	sendEmail,
+	type EmailAttachment
+} from '#lib/server/email.ts';
 import {
 	buildInlineCompanyLogoImage,
 	buildInlineQuoteEmailImages
@@ -14,6 +19,15 @@ import {
 	toCustomerQuoteEmailContext
 } from '#lib/orders/customer-quote-email.ts';
 import {
+	QUOTE_ATTACHMENT_FIELD_NAME,
+	QUOTE_ATTACHMENT_MAX_SINGLE_BYTES,
+	QUOTE_ATTACHMENT_MAX_TOTAL_BYTES,
+	QUOTE_EMAIL_MAX_COMBINED_ATTACHMENT_BYTES,
+	formatAttachmentFileSize,
+	validateQuoteAttachmentBatch,
+	type QuoteAttachmentHistoryItem
+} from '#lib/orders/quote-attachments.ts';
+import {
 	computeQuoteApprovalExpiryIso,
 	computeQuoteSnapshotHash,
 	generateQuoteApprovalToken,
@@ -22,9 +36,17 @@ import {
 import { loadAuthoritativeCustomerQuotePreview } from '#lib/server/customer-quote.ts';
 import { recordOrderHistoryEvent, resolveHistoryActor } from '#lib/server/order-history.ts';
 
+function readFormString(formData: FormData, key: string): string {
+	const value = formData.get(key);
+	return typeof value === 'string' ? value : '';
+}
+
 export const POST: RequestHandler = async ({ locals, request, url }) => {
 	const { user, role } = await requireAdmin(locals, url);
 	const supabase = locals.supabase!;
+
+	const contentTypeHeader = (request.headers.get('content-type') ?? '').toLowerCase();
+	const isMultipart = contentTypeHeader.includes('multipart/form-data');
 
 	let body: {
 		orderId?: unknown;
@@ -35,10 +57,42 @@ export const POST: RequestHandler = async ({ locals, request, url }) => {
 		includeBackorders?: unknown;
 		expiryDays?: unknown;
 	};
-	try {
-		body = (await request.json()) as typeof body;
-	} catch {
-		return json({ error: 'Invalid JSON request body.' }, { status: 400 });
+	let uploadedFiles: File[] = [];
+
+	if (isMultipart) {
+		let formData: FormData;
+		try {
+			formData = await request.formData();
+		} catch {
+			return json({ error: 'Invalid multipart form request body.' }, { status: 400 });
+		}
+
+		const rawIncludeBackorders = readFormString(formData, 'includeBackorders').trim().toLowerCase();
+		body = {
+			orderId: readFormString(formData, 'orderId'),
+			to: readFormString(formData, 'to'),
+			cc: readFormString(formData, 'cc'),
+			subject: readFormString(formData, 'subject'),
+			personalMessage: readFormString(formData, 'personalMessage'),
+			includeBackorders: rawIncludeBackorders === 'true' || rawIncludeBackorders === '1',
+			expiryDays: readFormString(formData, 'expiryDays')
+		};
+
+		uploadedFiles = formData
+			.getAll(QUOTE_ATTACHMENT_FIELD_NAME)
+			.filter(
+				(entry): entry is File =>
+					typeof entry !== 'string' &&
+					typeof File !== 'undefined' &&
+					entry instanceof File &&
+					!(entry.size === 0 && !entry.name)
+			);
+	} else {
+		try {
+			body = (await request.json()) as typeof body;
+		} catch {
+			return json({ error: 'Invalid JSON request body.' }, { status: 400 });
+		}
 	}
 
 	const orderId = Number(body?.orderId);
@@ -65,6 +119,63 @@ export const POST: RequestHandler = async ({ locals, request, url }) => {
 			{ error: `Invalid CC email address: ${ccParsed.invalid.join(', ')}` },
 			{ status: 400 }
 		);
+	}
+
+	const attachmentValidation = validateQuoteAttachmentBatch(
+		uploadedFiles.map((file) => ({
+			name: file.name,
+			type: file.type,
+			size: file.size
+		}))
+	);
+	if (!attachmentValidation.ok) {
+		return json({ error: attachmentValidation.error }, { status: 400 });
+	}
+
+	const userEmailAttachments: EmailAttachment[] = [];
+	const attachmentHistoryItems: QuoteAttachmentHistoryItem[] = [];
+	let userAttachmentsTotalBytes = 0;
+
+	for (let i = 0; i < uploadedFiles.length; i++) {
+		const file = uploadedFiles[i];
+		const meta = attachmentValidation.items[i];
+		const bytes = new Uint8Array(await file.arrayBuffer());
+
+		if (bytes.byteLength <= 0) {
+			return json(
+				{ error: `"${meta.sanitizedName}" is empty and cannot be attached.` },
+				{ status: 400 }
+			);
+		}
+		if (bytes.byteLength > QUOTE_ATTACHMENT_MAX_SINGLE_BYTES) {
+			return json(
+				{
+					error: `"${meta.sanitizedName}" (${formatAttachmentFileSize(bytes.byteLength)}) exceeds the ${formatAttachmentFileSize(QUOTE_ATTACHMENT_MAX_SINGLE_BYTES)} per-file limit.`
+				},
+				{ status: 400 }
+			);
+		}
+
+		userAttachmentsTotalBytes += bytes.byteLength;
+		if (userAttachmentsTotalBytes > QUOTE_ATTACHMENT_MAX_TOTAL_BYTES) {
+			return json(
+				{
+					error: `Total attachment size (${formatAttachmentFileSize(userAttachmentsTotalBytes)}) exceeds the ${formatAttachmentFileSize(QUOTE_ATTACHMENT_MAX_TOTAL_BYTES)} limit.`
+				},
+				{ status: 400 }
+			);
+		}
+
+		userEmailAttachments.push({
+			name: meta.sanitizedName,
+			contentType: meta.contentType,
+			content: bytes
+		});
+		attachmentHistoryItems.push({
+			name: meta.sanitizedName,
+			contentType: meta.contentType,
+			size: bytes.byteLength
+		});
 	}
 
 	const toSet = new Set(toParsed.recipients.map((email) => email.toLowerCase()));
@@ -110,6 +221,14 @@ export const POST: RequestHandler = async ({ locals, request, url }) => {
 		buildInlineCompanyLogoImage(preview.companyBranding?.logoUrl)
 	]);
 	const approvalUrl = `${url.origin}/quotes/${rawToken}`;
+
+	const canIncludeInlineLogo =
+		Boolean(inlineLogo.attachment) &&
+		userAttachmentsTotalBytes + inlineLogo.byteLength <= QUOTE_EMAIL_MAX_COMBINED_ATTACHMENT_BYTES;
+	const includedLogoAttachment = canIncludeInlineLogo ? inlineLogo.attachment : null;
+	const includedLogoCid = canIncludeInlineLogo ? inlineLogo.logoCid : null;
+	const includedLogoBytes = canIncludeInlineLogo ? inlineLogo.byteLength : 0;
+
 	const imageUrls = [
 		...preview.lines.map((line) => line.imageUrl),
 		...(includeBackorders
@@ -118,11 +237,17 @@ export const POST: RequestHandler = async ({ locals, request, url }) => {
 	];
 	const { attachments: inlineImageAttachments, cidByUrl } = await buildInlineQuoteEmailImages(
 		imageUrls,
-		{ reservedBytes: inlineLogo.byteLength }
+		{
+			reservedBytes: userAttachmentsTotalBytes + includedLogoBytes,
+			...(userAttachmentsTotalBytes > 0
+				? { maxTotalBytes: QUOTE_EMAIL_MAX_COMBINED_ATTACHMENT_BYTES }
+				: {})
+		}
 	);
 	const allAttachments = [
-		...(inlineLogo.attachment ? [inlineLogo.attachment] : []),
-		...inlineImageAttachments
+		...(includedLogoAttachment ? [includedLogoAttachment] : []),
+		...inlineImageAttachments,
+		...userEmailAttachments
 	];
 
 	const rendered = buildCustomerQuoteEmail(
@@ -133,7 +258,7 @@ export const POST: RequestHandler = async ({ locals, request, url }) => {
 			approvalUrl,
 			approvalExpiresAt: expiresAt,
 			inlineImageCidByUrl: cidByUrl,
-			logoCid: inlineLogo.logoCid
+			logoCid: includedLogoCid
 		})
 	);
 
@@ -171,13 +296,17 @@ export const POST: RequestHandler = async ({ locals, request, url }) => {
 				toRecipients: toParsed.recipients,
 				ccRecipients,
 				subject: rendered.subject,
+				...(attachmentHistoryItems.length > 0 ? { attachments: attachmentHistoryItems } : {}),
 				error: message
 			}
 		});
-		return json(
-			{ error: message },
-			{ status: err instanceof EmailSendError ? 502 : 500 }
-		);
+		const status =
+			err instanceof EmailSendError
+				? err.stage === 'validation'
+					? 400
+					: 502
+				: 500;
+		return json({ error: message }, { status });
 	}
 
 	const writer = getSupabaseAdminClient() ?? supabase;
@@ -239,13 +368,18 @@ export const POST: RequestHandler = async ({ locals, request, url }) => {
 		updateResult.error ? `failed to update quote timestamp (${updateResult.error.message})` : null
 	].filter((item): item is string => Boolean(item));
 
+	const attachmentSummary =
+		attachmentHistoryItems.length > 0
+			? ` with ${attachmentHistoryItems.length} attachment${attachmentHistoryItems.length === 1 ? '' : 's'}`
+			: '';
+
 	await recordOrderHistoryEvent(supabase, {
 		orderId,
 		eventType: 'quote_sent',
 		category: 'quote',
 		severity: warnings.length > 0 ? 'warning' : 'success',
 		title: 'Quote sent to customer',
-		description: `Sent to ${toParsed.recipients.join(', ')}`,
+		description: `Sent to ${toParsed.recipients.join(', ')}${attachmentSummary}`,
 		actor,
 		occurredAt: sentAt,
 		metadata: {
@@ -256,6 +390,7 @@ export const POST: RequestHandler = async ({ locals, request, url }) => {
 			subject: rendered.subject,
 			includedBackorders: includeBackorders,
 			expiresAt,
+			...(attachmentHistoryItems.length > 0 ? { attachments: attachmentHistoryItems } : {}),
 			...(warnings.length > 0 ? { warnings } : {})
 		}
 	});
@@ -266,6 +401,7 @@ export const POST: RequestHandler = async ({ locals, request, url }) => {
 		expiresAt,
 		sentTo: recordedTo,
 		fromEmail: preview.sender.fromEmail,
+		attachmentCount: userEmailAttachments.length,
 		warning: warnings.length > 0 ? `Email sent, but ${warnings.join('; ')}.` : null
 	});
 };

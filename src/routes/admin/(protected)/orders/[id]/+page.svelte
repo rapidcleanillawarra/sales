@@ -404,9 +404,14 @@
 		sentAt: string;
 		sentTo: string;
 		fromEmail: string;
+		attachmentCount?: number;
 		warning: string | null;
 	}) {
-		toast.success(`Quote sent to ${result.sentTo}`, `From ${result.fromEmail}`);
+		const attachmentSuffix =
+			result.attachmentCount && result.attachmentCount > 0
+				? ` · ${result.attachmentCount} attachment${result.attachmentCount === 1 ? '' : 's'}`
+				: '';
+		toast.success(`Quote sent to ${result.sentTo}`, `From ${result.fromEmail}${attachmentSuffix}`);
 		if (result.warning) {
 			toast.warning('Quote tracking warning', result.warning);
 		}

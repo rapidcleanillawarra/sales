@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { enhance } from '$app/forms';
+	import { resolveGrandTotalTaxLabel } from '#lib/orders/constants.ts';
 	import type { CustomerQuoteAddress } from '#lib/orders/customer-quote-email.ts';
 	import {
 		formatSydneyDateTime,
@@ -132,6 +133,9 @@
 	}
 
 	const formError = $derived((form as { error?: string } | null)?.error ?? null);
+	const grandTotalTaxLabel = $derived(
+		data.found ? resolveGrandTotalTaxLabel(data.quote.taxAmount) : ''
+	);
 </script>
 
 <svelte:head>
@@ -346,9 +350,11 @@
 						<div class="text-xs font-medium text-slate-500 uppercase">Grand Total (AUD)</div>
 						<div class="text-xl font-bold text-emerald-700">
 							{formatCurrency(quote.grandTotal)}
-							<span class="text-xs font-medium text-slate-500">
-								{quote.taxInclusive ? 'incl. GST' : 'excl. GST'}
-							</span>
+							{#if grandTotalTaxLabel}
+								<span class="text-xs font-medium text-slate-500">
+									{grandTotalTaxLabel}
+								</span>
+							{/if}
 						</div>
 					</div>
 				</div>
@@ -491,9 +497,11 @@
 								<dt>Grand Total (AUD)</dt>
 								<dd class="text-emerald-700">
 									{formatCurrency(quote.grandTotal)}
-									<span class="text-xs font-medium text-slate-500">
-										{quote.taxInclusive ? 'incl. GST' : 'excl. GST'}
-									</span>
+									{#if grandTotalTaxLabel}
+										<span class="text-xs font-medium text-slate-500">
+											{grandTotalTaxLabel}
+										</span>
+									{/if}
 								</dd>
 							</div>
 						</dl>

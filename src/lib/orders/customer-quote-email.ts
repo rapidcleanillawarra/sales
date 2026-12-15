@@ -1,4 +1,4 @@
-import type { OrderType } from './constants.ts';
+import { extractFirstName, resolveGrandTotalTaxLabel, type OrderType } from './constants.ts';
 import {
 	renderEmailBrandBarTableRow,
 	resolveEmailCompanyName,
@@ -66,7 +66,9 @@ export interface CustomerQuoteEmailContext {
 	dateRequired?: string | null;
 	purchaseOrderNumber?: string | null;
 	customerDisplayName: string;
+	billingFirstName?: string | null;
 	billingName?: string | null;
+	shippingFirstName?: string | null;
 	billingCompany?: string | null;
 	billingAddress?: CustomerQuoteAddress | null;
 	shippingAddress?: CustomerQuoteAddress | null;
@@ -105,7 +107,9 @@ export interface CustomerQuotePreviewData {
 	secondaryEmails: string[];
 	defaultSubject: string;
 	sender: CustomerQuoteSenderInfo;
+	billingFirstName?: string | null;
 	billingName: string | null;
+	shippingFirstName?: string | null;
 	billingCompany: string | null;
 	billingAddress: CustomerQuoteAddress | null;
 	shippingAddress: CustomerQuoteAddress | null;
@@ -341,6 +345,39 @@ function renderQuoteItemCellContent(params: {
 	</table>`;
 }
 
+export function resolveCustomerQuoteGreetingName(
+	ctx: Pick<
+		CustomerQuoteEmailContext,
+		| 'billingFirstName'
+		| 'billingName'
+		| 'shippingFirstName'
+		| 'billingCompany'
+		| 'billingAddress'
+		| 'shippingAddress'
+	>
+): string {
+	const explicitBillingFirst =
+		ctx.billingFirstName !== undefined
+			? ctx.billingFirstName?.trim() || ''
+			: ctx.billingAddress?.firstName !== undefined
+				? ctx.billingAddress.firstName?.trim() || ''
+				: extractFirstName(ctx.billingName);
+	if (explicitBillingFirst) return explicitBillingFirst;
+
+	const shippingFirst =
+		ctx.shippingFirstName?.trim() || ctx.shippingAddress?.firstName?.trim() || '';
+	if (shippingFirst) return shippingFirst;
+
+	const companyName =
+		ctx.billingCompany?.trim() ||
+		ctx.billingAddress?.company?.trim() ||
+		ctx.shippingAddress?.company?.trim() ||
+		'';
+	if (companyName) return companyName;
+
+	return 'there';
+}
+
 export function buildCustomerQuoteEmail(ctx: CustomerQuoteEmailContext): {
 	subject: string;
 	html: string;
@@ -351,9 +388,8 @@ export function buildCustomerQuoteEmail(ctx: CustomerQuoteEmailContext): {
 	const brandBarHtml = renderEmailBrandBarTableRow(ctx.companyBranding, { padding: '16px 28px' });
 	const subject =
 		ctx.subject?.trim() || buildDefaultCustomerQuoteSubject(cleanOrderNumber, companyName);
-	const taxLabel = ctx.taxInclusive ? 'incl. GST' : 'excl. GST';
-	const greetingName =
-		ctx.billingName?.trim() || ctx.customerDisplayName.trim() || 'there';
+	const taxLabel = resolveGrandTotalTaxLabel(ctx.taxAmount);
+	const greetingName = resolveCustomerQuoteGreetingName(ctx);
 	const personalMessage = ctx.personalMessage?.trim() ?? '';
 	const instructions = ctx.customerInstructions?.trim() ?? '';
 	const issuedDate = formatDisplayDate(ctx.createdAt);
@@ -507,7 +543,7 @@ export function buildCustomerQuoteEmail(ctx: CustomerQuoteEmailContext): {
 		</tr>`,
 		`<tr>
 			<td style="padding:10px 0 2px 0;border-top:2px solid #cbd5e1;font-size:15px;font-weight:700;color:#0f172a;">Grand Total (AUD)</td>
-			<td style="padding:10px 0 2px 0;border-top:2px solid #cbd5e1;text-align:right;font-size:16px;font-weight:700;color:#047857;">${escapeHtml(formatCurrency(ctx.grandTotal))} <span style="font-size:12px;font-weight:500;color:#475569;">${escapeHtml(taxLabel)}</span></td>
+			<td style="padding:10px 0 2px 0;border-top:2px solid #cbd5e1;text-align:right;font-size:16px;font-weight:700;color:#047857;">${escapeHtml(formatCurrency(ctx.grandTotal))}${taxLabel ? ` <span style="font-size:12px;font-weight:500;color:#475569;">${escapeHtml(taxLabel)}</span>` : ''}</td>
 		</tr>`
 	]
 		.filter(Boolean)
@@ -739,7 +775,7 @@ Kind regards,<br />
 			: []),
 		...(ctx.surchargeAmount > 0 ? [`Surcharge: ${formatCurrency(ctx.surchargeAmount)}`] : []),
 		`GST (${formatPercent(ctx.taxRate)})${ctx.taxInclusive ? ' included' : ''}: ${formatCurrency(ctx.taxAmount)}`,
-		`Grand Total (AUD): ${formatCurrency(ctx.grandTotal)} ${taxLabel}`
+		`Grand Total (AUD): ${formatCurrency(ctx.grandTotal)}${taxLabel ? ` ${taxLabel}` : ''}`
 	);
 
 	if (backorderGroups.length > 0) {
@@ -817,7 +853,9 @@ export function toCustomerQuoteEmailContext(
 		dateRequired: preview.dateRequired,
 		purchaseOrderNumber: preview.purchaseOrderNumber,
 		customerDisplayName: preview.customerDisplayName,
+		billingFirstName: preview.billingFirstName ?? null,
 		billingName: preview.billingName,
+		shippingFirstName: preview.shippingFirstName ?? null,
 		billingCompany: preview.billingCompany,
 		billingAddress: preview.billingAddress,
 		shippingAddress: preview.shippingAddress,

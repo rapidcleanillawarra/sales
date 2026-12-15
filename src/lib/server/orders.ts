@@ -285,6 +285,7 @@ export type OrderMutationResult =
 			orderId: number;
 			orderNumber?: string;
 			grandTotal?: number;
+			taxAmount?: number;
 			customerId?: number | null;
 			shippingAddressId?: number | null;
 	  }
@@ -506,7 +507,8 @@ export async function createOrderWithLines(
 		ok: true,
 		orderId: createdOrder.id,
 		orderNumber,
-		grandTotal: writeFields.grand_total
+		grandTotal: writeFields.grand_total,
+		taxAmount: writeFields.tax_amount
 	};
 }
 

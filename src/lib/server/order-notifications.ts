@@ -82,6 +82,7 @@ export async function notifyOrderCreatorQuoteReady(params: {
 	reviewerEmail: string | null;
 	lineCount: number;
 	grandTotal: number;
+	taxAmount?: number | null;
 	taxInclusive: boolean;
 	origin: string;
 }): Promise<QuoteReadyNotificationResult> {
@@ -131,6 +132,7 @@ export async function notifyOrderCreatorQuoteReady(params: {
 			reviewerEmail,
 			lineCount: params.lineCount,
 			grandTotal: params.grandTotal,
+			taxAmount: params.taxAmount,
 			taxInclusive: params.taxInclusive,
 			orderUrl,
 			companyBranding: companyEmailBranding.branding
@@ -199,6 +201,7 @@ export async function notifyOrderForReview(params: {
 		line_note: string | null;
 	}[];
 	grandTotal: number;
+	taxAmount?: number | null;
 	taxInclusive: boolean;
 	customerInstructions?: string | null;
 	internalNotes?: string | null;
@@ -291,6 +294,7 @@ export async function notifyOrderForReview(params: {
 			submitterEmail,
 			lines: emailLines,
 			grandTotal: params.grandTotal,
+			taxAmount: params.taxAmount,
 			taxInclusive: params.taxInclusive,
 			customerInstructions: params.customerInstructions ?? null,
 			internalNotes: params.internalNotes ?? null,

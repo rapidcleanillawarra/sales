@@ -1,4 +1,4 @@
-import { getOrderDisplayNumber, type OrderType } from './constants.ts';
+import { getOrderDisplayNumber, resolveGrandTotalTaxLabel, type OrderType } from './constants.ts';
 import { renderEmailBrandBarDiv, type EmailCompanyBranding } from './email-branding.ts';
 
 export const DEFAULT_FOR_REVIEW_RECIPIENTS = [
@@ -51,6 +51,7 @@ export interface ForReviewEmailContext {
 	submitterEmail: string | null;
 	lines: readonly ForReviewEmailLineItem[];
 	grandTotal: number;
+	taxAmount?: number | null;
 	taxInclusive: boolean;
 	customerInstructions?: string | null;
 	internalNotes?: string | null;
@@ -241,9 +242,9 @@ export function buildOrderForReviewEmail(ctx: ForReviewEmailContext): {
 	const hasUnpricedRequested = ctx.lines.some(
 		(line) => line.isRequested && (!Number.isFinite(line.unitPrice) || line.unitPrice <= 0)
 	);
-	const taxLabel = ctx.taxInclusive ? 'incl. GST' : 'excl. GST';
+	const taxLabel = resolveGrandTotalTaxLabel(ctx.taxAmount);
 	const formattedTotal = formatAudTotal(ctx.grandTotal);
-	const totalText = `${formattedTotal} AUD (${taxLabel})${hasUnpricedRequested ? ' (preliminary)' : ''}`;
+	const totalText = `${formattedTotal} AUD${taxLabel ? ` (${taxLabel})` : ''}${hasUnpricedRequested ? ' (preliminary)' : ''}`;
 	const itemsSummary = `${ctx.lines.length} item${ctx.lines.length === 1 ? '' : 's'}${
 		requestedCount > 0 ? ` (${requestedCount} requested)` : ''
 	}`;

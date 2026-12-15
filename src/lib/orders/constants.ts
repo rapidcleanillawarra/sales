@@ -361,6 +361,20 @@ export function formatCurrency(amount: number, decimals = 2): string {
 	return safe < 0 ? `-$${abs}` : `$${abs}`;
 }
 
+export function extractFirstName(fullName: string | null | undefined): string {
+	const trimmed = (fullName ?? '').trim();
+	if (!trimmed) return '';
+	return trimmed.split(/\s+/)[0] ?? '';
+}
+
+export function resolveGrandTotalTaxLabel(
+	taxAmount: number | null | undefined
+): 'incl. GST' | '' {
+	return typeof taxAmount === 'number' && Number.isFinite(taxAmount) && taxAmount > 0
+		? 'incl. GST'
+		: '';
+}
+
 export function splitFullName(fullName: string | null | undefined): {
 	firstName: string;
 	lastName: string;

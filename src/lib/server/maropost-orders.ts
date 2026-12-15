@@ -62,6 +62,7 @@ export type ExecuteOrderMaropostPushResult =
 			maropostOrderId: string | null;
 			fulfillLineCount: number;
 			fulfillGrandTotal: number;
+			fulfillTaxAmount: number;
 			childBackorder: { id: number; orderNumber: string } | null;
 			warnings: string[];
 	  }
@@ -82,6 +83,7 @@ export type SyncUpdatedQuoteResult =
 			previousMaropostOrderId: string;
 			fulfillLineCount: number;
 			fulfillGrandTotal: number;
+			fulfillTaxAmount: number;
 			childBackorder: { id: number; orderNumber: string } | null;
 			warnings: string[];
 	  }
@@ -847,6 +849,7 @@ export async function executeOrderMaropostPush(params: {
 			maropostOrderId: null,
 			fulfillLineCount: 0,
 			fulfillGrandTotal: 0,
+			fulfillTaxAmount: 0,
 			childBackorder: null,
 			warnings: []
 		};
@@ -992,6 +995,7 @@ export async function executeOrderMaropostPush(params: {
 		maropostOrderId,
 		fulfillLineCount: split.fulfillLines.length,
 		fulfillGrandTotal: roundTo(parentTotals.grandTotal, 2),
+		fulfillTaxAmount: roundTo(parentTotals.taxAmount, 2),
 		childBackorder,
 		warnings: warningMessages
 	};
@@ -1264,6 +1268,7 @@ export async function syncUpdatedQuoteToMaropost(params: {
 			previousMaropostOrderId: existingMaropostId,
 			fulfillLineCount: bundle.lines.length,
 			fulfillGrandTotal: roundTo(Number(order.grand_total ?? 0), 2),
+			fulfillTaxAmount: roundTo(Number(order.tax_amount ?? 0), 2),
 			childBackorder: null,
 			warnings
 		};
@@ -1328,6 +1333,7 @@ export async function syncUpdatedQuoteToMaropost(params: {
 				previousMaropostOrderId: existingMaropostId,
 				fulfillLineCount: 0,
 				fulfillGrandTotal: 0,
+				fulfillTaxAmount: 0,
 				childBackorder: null,
 				warnings
 			};
@@ -1507,6 +1513,7 @@ export async function syncUpdatedQuoteToMaropost(params: {
 		previousMaropostOrderId: existingMaropostId,
 		fulfillLineCount: split.fulfillLines.length,
 		fulfillGrandTotal: roundTo(parentTotals.grandTotal, 2),
+		fulfillTaxAmount: roundTo(parentTotals.taxAmount, 2),
 		childBackorder,
 		warnings: warningMessages
 	};

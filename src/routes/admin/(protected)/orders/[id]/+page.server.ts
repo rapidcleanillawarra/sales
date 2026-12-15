@@ -1062,6 +1062,7 @@ export const actions: Actions = {
 						reviewerEmail: user.email ?? null,
 						lineCount: validated.data.lines.length,
 						grandTotal: savedTotals.grandTotal,
+						taxAmount: savedTotals.taxAmount,
 						taxInclusive: validated.data.tax_inclusive,
 						origin: url.origin
 					});
@@ -1111,6 +1112,7 @@ export const actions: Actions = {
 					reviewerEmail: user.email ?? null,
 					lineCount: maropostPush.fulfillLineCount,
 					grandTotal: maropostPush.fulfillGrandTotal,
+					taxAmount: maropostPush.fulfillTaxAmount,
 					taxInclusive: validated.data.tax_inclusive,
 					origin: url.origin
 				});
@@ -1230,6 +1232,7 @@ export const actions: Actions = {
 					shippingCost: resolvedShipping.shippingCost,
 					lines: validated.data.lines,
 					grandTotal: maropostSync.fulfillGrandTotal,
+					taxAmount: maropostSync.fulfillTaxAmount,
 					taxInclusive: validated.data.tax_inclusive,
 					customerInstructions: validated.data.customer_instructions,
 					internalNotes: validated.data.internal_notes,
@@ -1242,6 +1245,10 @@ export const actions: Actions = {
 					maropostSync.fulfillGrandTotal > 0
 						? maropostSync.fulfillGrandTotal
 						: savedTotals.grandTotal;
+				const taxAmount =
+					maropostSync.fulfillGrandTotal > 0
+						? maropostSync.fulfillTaxAmount
+						: savedTotals.taxAmount;
 				const lineCount =
 					maropostSync.fulfillLineCount > 0
 						? maropostSync.fulfillLineCount
@@ -1260,6 +1267,7 @@ export const actions: Actions = {
 					reviewerEmail: user.email ?? null,
 					lineCount,
 					grandTotal,
+					taxAmount,
 					taxInclusive: validated.data.tax_inclusive,
 					origin: url.origin
 				});
@@ -1367,6 +1375,7 @@ export const actions: Actions = {
 				reviewerEmail: user.email ?? null,
 				lineCount: validated.data.lines.length,
 				grandTotal: savedTotals.grandTotal,
+				taxAmount: savedTotals.taxAmount,
 				taxInclusive: validated.data.tax_inclusive,
 				origin: url.origin
 			});
@@ -1447,6 +1456,7 @@ export const actions: Actions = {
 				shippingCost: resolvedShipping.shippingCost,
 				lines: validated.data.lines,
 				grandTotal: savedTotals.grandTotal,
+				taxAmount: savedTotals.taxAmount,
 				taxInclusive: validated.data.tax_inclusive,
 				customerInstructions: validated.data.customer_instructions,
 				internalNotes: validated.data.internal_notes,

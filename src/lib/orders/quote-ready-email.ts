@@ -1,5 +1,10 @@
 import type { AppRole } from '#lib/auth/rbac.ts';
-import { getOrderDisplayNumber, type OrderStatus, type OrderType } from './constants.ts';
+import {
+	getOrderDisplayNumber,
+	resolveGrandTotalTaxLabel,
+	type OrderStatus,
+	type OrderType
+} from './constants.ts';
 import { renderEmailBrandBarDiv, type EmailCompanyBranding } from './email-branding.ts';
 
 export type UnderReviewSubmitIntent = 'default' | 'save_draft' | 'quote_ready' | 'cancel';
@@ -23,6 +28,7 @@ export interface QuoteReadyEmailContext {
 	reviewerEmail: string | null;
 	lineCount: number;
 	grandTotal: number;
+	taxAmount?: number | null;
 	taxInclusive: boolean;
 	orderUrl: string;
 	companyBranding?: EmailCompanyBranding | null;
@@ -162,7 +168,8 @@ export function buildQuoteReadyEmail(ctx: QuoteReadyEmailContext): {
 	const reviewerLabel =
 		ctx.reviewerName?.trim() || ctx.reviewerEmail?.trim() || 'Superadmin';
 	const formattedTotal = formatAudTotal(ctx.grandTotal);
-	const taxLabel = ctx.taxInclusive ? 'incl. GST' : 'excl. GST';
+	const taxLabel = resolveGrandTotalTaxLabel(ctx.taxAmount);
+	const totalDisplay = taxLabel ? `${formattedTotal} AUD (${taxLabel})` : `${formattedTotal} AUD`;
 	const itemsLabel = `${ctx.lineCount} item${ctx.lineCount === 1 ? '' : 's'}`;
 	const subjectOrderNumber = localOrderNumber || primaryOrderNumber;
 	const subject = `Quote Ready: ${subjectOrderNumber} — ${customerDisplayName}`;
@@ -211,7 +218,7 @@ export function buildQuoteReadyEmail(ctx: QuoteReadyEmailContext): {
 		'          </tr>',
 		'          <tr style="border-bottom:1px solid #e2e8f0;">',
 		'            <td style="padding:10px 14px;font-size:13px;color:#64748b;">Grand Total</td>',
-		`            <td style="padding:10px 14px;font-size:13px;font-weight:700;color:#0f172a;">${escapeHtml(formattedTotal)} AUD (${escapeHtml(taxLabel)})</td>`,
+		`            <td style="padding:10px 14px;font-size:13px;font-weight:700;color:#0f172a;">${escapeHtml(totalDisplay)}</td>`,
 		'          </tr>',
 		'          <tr>',
 		'            <td style="padding:10px 14px;font-size:13px;color:#64748b;">Reviewed By</td>',
@@ -241,7 +248,7 @@ export function buildQuoteReadyEmail(ctx: QuoteReadyEmailContext): {
 		`Customer: ${customerDisplayName}`,
 		'Status: Quote Ready',
 		`Line Items: ${itemsLabel}`,
-		`Grand Total: ${formattedTotal} AUD (${taxLabel})`,
+		`Grand Total: ${totalDisplay}`,
 		`Reviewed By: ${reviewerLabel}`,
 		'',
 		`View order: ${ctx.orderUrl}`

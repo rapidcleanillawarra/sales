@@ -2,8 +2,10 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
 	ORDER_STATUS_OPTIONS,
+	extractFirstName,
 	getOrderDisplayNumber,
-	isOrderLockedForRole
+	isOrderLockedForRole,
+	resolveGrandTotalTaxLabel
 } from '../src/lib/orders/constants.ts';
 import {
 	parseAndValidateOrderForm,
@@ -37,6 +39,7 @@ import {
 	buildCustomerQuoteEmail,
 	buildDefaultCustomerQuoteSubject,
 	canSendQuoteToCustomer,
+	resolveCustomerQuoteGreetingName,
 	resolveCustomerQuoteSender,
 	type CustomerQuoteEmailContext
 } from '../src/lib/orders/customer-quote-email.ts';
@@ -368,6 +371,7 @@ describe('Quote Ready workflow transitions and guards', () => {
 			reviewerEmail: 'boss@example.com',
 			lineCount: 3,
 			grandTotal: 1234.5,
+			taxAmount: 112.23,
 			taxInclusive: true,
 			orderUrl: 'https://sales.example.com/admin/orders/42'
 		});
@@ -403,12 +407,35 @@ describe('Quote Ready workflow transitions and guards', () => {
 			reviewerEmail: 'boss@example.com',
 			lineCount: 1,
 			grandTotal: 50,
+			taxAmount: 5,
 			taxInclusive: false,
 			orderUrl: 'https://sales.example.com/admin/orders/43'
 		});
 
 		assert.equal(unsyncedEmail.subject, 'Quote Ready: ORD-10043 — Acme Co');
 		assert.doesNotMatch(unsyncedEmail.html, /Local Reference/);
+		assert.match(unsyncedEmail.html, /\$50\.00 AUD \(incl\. GST\)/);
+		assert.doesNotMatch(unsyncedEmail.html, /excl\. GST/);
+
+		const zeroTaxQuoteReady = buildQuoteReadyEmail({
+			orderId: 44,
+			orderNumber: 'ORD-10044',
+			maropostOrderId: null,
+			orderType: 'Quote',
+			customerDisplayName: 'Acme Co',
+			recipientName: null,
+			recipientEmail: 'alex@example.com',
+			reviewerName: 'Reviewer',
+			reviewerEmail: 'boss@example.com',
+			lineCount: 1,
+			grandTotal: 50,
+			taxAmount: 0,
+			taxInclusive: false,
+			orderUrl: 'https://sales.example.com/admin/orders/44'
+		});
+		assert.match(zeroTaxQuoteReady.html, /\$50\.00 AUD</);
+		assert.doesNotMatch(zeroTaxQuoteReady.html, /incl\. GST|excl\. GST/);
+		assert.match(zeroTaxQuoteReady.text, /Grand Total: \$50\.00 AUD$/m);
 	});
 });
 
@@ -509,6 +536,7 @@ describe('For Review email notifications', () => {
 				}
 			],
 			grandTotal: 60.5,
+			taxAmount: 5.5,
 			taxInclusive: true,
 			customerInstructions: 'Deliver to <Back> Dock\nCall on arrival',
 			internalNotes: 'Urgent <Quote>\nCheck stock',
@@ -564,6 +592,7 @@ describe('For Review email notifications', () => {
 				}
 			],
 			grandTotal: 110,
+			taxAmount: 10,
 			taxInclusive: false,
 			orderUrl: 'https://sales.example.com/admin/orders/91'
 		});
@@ -574,11 +603,30 @@ describe('For Review email notifications', () => {
 		assert.match(email.html, /Local Reference/);
 		assert.match(email.html, /ORD-10091/);
 		assert.match(email.html, /\(was Quote Ready\)/);
-		assert.match(email.html, /\$110\.00 AUD \(excl\. GST\)/);
+		assert.match(email.html, /\$110\.00 AUD \(incl\. GST\)/);
+		assert.doesNotMatch(email.html, /excl\. GST/);
 		assert.doesNotMatch(email.html, /Action needed:/);
 		assert.doesNotMatch(email.html, /preliminary/);
 		assert.match(email.text, /Status: For Review \(was Quote Ready\)/);
 		assert.match(email.text, /Local Reference: ORD-10091/);
+
+		const zeroTaxReview = buildOrderForReviewEmail({
+			orderId: 92,
+			orderNumber: 'ORD-10092',
+			orderType: 'Quote',
+			trigger: 'created',
+			customerDisplayName: 'Illawarra Cleaners',
+			submitterName: null,
+			submitterEmail: 'rep@rapidcleanillawarra.com.au',
+			lines: [],
+			grandTotal: 100,
+			taxAmount: 0,
+			taxInclusive: false,
+			orderUrl: 'https://sales.example.com/admin/orders/92'
+		});
+		assert.match(zeroTaxReview.html, /\$100\.00 AUD</);
+		assert.doesNotMatch(zeroTaxReview.html, /incl\. GST|excl\. GST/);
+		assert.match(zeroTaxReview.text, /Grand Total: \$100\.00 AUD$/m);
 	});
 
 	it('resolves For Review sender to submitter tenant mailbox with default fallback', () => {
@@ -1097,18 +1145,39 @@ describe('Customer quote email builder & sender resolution', () => {
 
 		const withBackorders = buildCustomerQuoteEmail(baseContext);
 		assert.equal(withBackorders.subject, 'Quote SO-00009 — Rapid Clean Illawarra');
-		assert.match(withBackorders.html, /Hi Jane &lt;Buyer&gt;,/);
+		assert.match(withBackorders.html, /Hi Jane,/);
+		assert.doesNotMatch(withBackorders.html, /Hi Jane &lt;Buyer&gt;,/);
+		assert.match(withBackorders.html, /Prepared for Acme &amp; &lt;Co&gt;/);
 		assert.match(withBackorders.html, /Here is your &lt;updated&gt; quote\./);
 		assert.match(withBackorders.html, /Floor Cleaner &amp; &lt;Degreaser&gt;/);
 		assert.match(withBackorders.html, /CLEAN-&lt;01&gt;/);
 		assert.match(withBackorders.html, /Discount/);
 		assert.match(withBackorders.html, /\$214\.50/);
-		assert.match(withBackorders.html, /excl\. GST/);
+		assert.match(withBackorders.html, /incl\. GST/);
+		assert.doesNotMatch(withBackorders.html, /excl\. GST/);
+		assert.match(withBackorders.text, /Grand Total \(AUD\): \$214\.50 incl\. GST/);
+		assert.doesNotMatch(withBackorders.text, /excl\. GST/);
 		assert.match(withBackorders.html, /Items on Backorder \(Pending Stock\)/);
 		assert.match(withBackorders.html, /BO-00010/);
 		assert.match(withBackorders.html, /Deliver to &lt;Rear Dock&gt;<br \/>Call on arrival/);
 		assert.match(withBackorders.text, /Items on Backorder \(Pending Stock\):/);
 		assert.match(withBackorders.text, /BO-00010 \(Backorder\):/);
+
+		const escapedFirstName = buildCustomerQuoteEmail({
+			...baseContext,
+			billingFirstName: '<Jane>'
+		});
+		assert.match(escapedFirstName.html, /Hi &lt;Jane&gt;,/);
+		assert.match(escapedFirstName.text, /Hi <Jane>,/);
+
+		const zeroTaxQuote = buildCustomerQuoteEmail({
+			...baseContext,
+			taxAmount: 0,
+			grandTotal: 100
+		});
+		assert.doesNotMatch(zeroTaxQuote.html, /incl\. GST|excl\. GST/);
+		assert.match(zeroTaxQuote.text, /Grand Total \(AUD\): \$100\.00$/m);
+		assert.doesNotMatch(zeroTaxQuote.text, /incl\. GST|excl\. GST/);
 
 		const withoutBackorders = buildCustomerQuoteEmail({
 			...baseContext,
@@ -1130,6 +1199,68 @@ describe('Customer quote email builder & sender resolution', () => {
 		assert.doesNotMatch(withoutBackorders.text, /Items on Backorder/);
 		assert.doesNotMatch(withoutBackorders.html, />Discount</);
 		assert.doesNotMatch(withoutBackorders.html, /<img\b/i);
+	});
+
+	it('resolves customer quote greeting first name with shipping, company, and fallback chain', () => {
+		assert.equal(extractFirstName('  Jane Doe  '), 'Jane');
+		assert.equal(extractFirstName('   '), '');
+		assert.equal(resolveGrandTotalTaxLabel(10), 'incl. GST');
+		assert.equal(resolveGrandTotalTaxLabel(0), '');
+		assert.equal(resolveGrandTotalTaxLabel(null), '');
+
+		assert.equal(
+			resolveCustomerQuoteGreetingName({
+				billingFirstName: 'Mary Ann',
+				billingName: 'Mary Ann Smith',
+				shippingFirstName: 'Sam',
+				billingCompany: 'Acme Pty Ltd'
+			}),
+			'Mary Ann'
+		);
+
+		// Blank billingFirstName must NOT fall back to billingName (which may contain only last name)
+		assert.equal(
+			resolveCustomerQuoteGreetingName({
+				billingFirstName: null,
+				billingName: 'Doe',
+				shippingFirstName: 'Sam',
+				billingCompany: 'Acme Pty Ltd'
+			}),
+			'Sam'
+		);
+
+		assert.equal(
+			resolveCustomerQuoteGreetingName({
+				billingFirstName: null,
+				billingName: 'Doe',
+				shippingFirstName: null,
+				billingCompany: 'Acme Pty Ltd'
+			}),
+			'Acme Pty Ltd'
+		);
+
+		assert.equal(
+			resolveCustomerQuoteGreetingName({
+				billingFirstName: null,
+				billingName: null,
+				shippingFirstName: null,
+				billingCompany: null,
+				shippingAddress: { company: 'Acme Dock' }
+			}),
+			'Acme Dock'
+		);
+
+		assert.equal(
+			resolveCustomerQuoteGreetingName({
+				billingFirstName: null,
+				billingName: null,
+				shippingFirstName: null,
+				billingCompany: null,
+				billingAddress: null,
+				shippingAddress: null
+			}),
+			'there'
+		);
 	});
 
 	it('renders safe product thumbnails on quote and backorder lines and filters unsafe URLs', () => {
@@ -1546,11 +1677,14 @@ describe('Customer quote approval links & security helpers', () => {
 			approvalNote: 'Deliver <Monday>\nLeave at dock',
 			approvedAt: '2026-12-09T02:00:00.000Z',
 			grandTotal: 110,
+			taxAmount: 10,
 			taxInclusive: false,
 			orderUrl: 'https://sales.example.com/admin/orders/31'
 		});
 		assert.equal(repEmail.subject, 'Quote Approved: SO-00031 — Acme & <Co>');
 		assert.match(repEmail.html, /Jane &lt;Approver&gt;/);
+		assert.match(repEmail.html, /\$110\.00 AUD \(incl\. GST\)/);
+		assert.doesNotMatch(repEmail.html, /excl\. GST/);
 		assert.match(repEmail.html, /PO-&lt;55&gt;/);
 		assert.match(repEmail.html, /Deliver &lt;Monday&gt;<br \/>Leave at dock/);
 		assert.match(repEmail.html, /View Order &amp; Push to Maropost/);
@@ -1563,12 +1697,18 @@ describe('Customer quote approval links & security helpers', () => {
 			approvalNote: null,
 			approvedAt: '2026-12-09T02:00:00.000Z',
 			grandTotal: 110,
+			taxAmount: 10,
 			taxInclusive: false,
 			senderName: 'Luke Richardson',
 			senderEmail: 'luke@rapidcleanillawarra.com.au'
 		});
 		assert.equal(customerEmail.subject, 'Quote Approved: SO-00031 — Rapid Clean Illawarra');
-		assert.match(customerEmail.html, /Hi Jane &lt;Approver&gt;,/);
+		assert.match(customerEmail.html, /Hi Jane,/);
+		assert.doesNotMatch(customerEmail.html, /Hi Jane &lt;Approver&gt;,/);
+		assert.match(customerEmail.html, /Approved By<\/td>\s*<td[^>]*>Jane &lt;Approver&gt;/);
+		assert.match(customerEmail.html, /\$110\.00 AUD \(incl\. GST\)/);
+		assert.doesNotMatch(customerEmail.html, /excl\. GST/);
+		assert.match(customerEmail.text, /Hi Jane,/);
 		assert.match(customerEmail.html, /luke@rapidcleanillawarra\.com\.au/);
 
 		const adjRepEmail = buildQuoteAdjustmentRepEmail({
@@ -1580,11 +1720,13 @@ describe('Customer quote approval links & security helpers', () => {
 			adjustmentDetails: 'Change qty to <5>\nExclude freight',
 			respondedAt: '2026-12-09T02:30:00.000Z',
 			grandTotal: 110,
+			taxAmount: 10,
 			taxInclusive: false,
 			orderUrl: 'https://sales.example.com/admin/orders/31'
 		});
 		assert.equal(adjRepEmail.subject, 'Adjustment Requested: SO-00031 — Acme & <Co>');
 		assert.match(adjRepEmail.html, /Jane &lt;Requester&gt;/);
+		assert.match(adjRepEmail.html, /\$110\.00 AUD \(incl\. GST\)/);
 		assert.match(adjRepEmail.html, /Change qty to &lt;5&gt;<br \/>Exclude freight/);
 		assert.match(adjRepEmail.html, /Review &amp; Update Quote/);
 
@@ -1595,6 +1737,7 @@ describe('Customer quote approval links & security helpers', () => {
 			adjustmentDetails: 'Change qty to 5',
 			respondedAt: '2026-12-09T02:30:00.000Z',
 			grandTotal: 110,
+			taxAmount: 10,
 			taxInclusive: false,
 			senderName: 'Luke Richardson',
 			senderEmail: 'luke@rapidcleanillawarra.com.au'
@@ -1603,7 +1746,10 @@ describe('Customer quote approval links & security helpers', () => {
 			adjCustomerEmail.subject,
 			'Adjustment Request Received: SO-00031 — Rapid Clean Illawarra'
 		);
-		assert.match(adjCustomerEmail.html, /Hi Jane &lt;Requester&gt;,/);
+		assert.match(adjCustomerEmail.html, /Hi Jane,/);
+		assert.doesNotMatch(adjCustomerEmail.html, /Hi Jane &lt;Requester&gt;,/);
+		assert.match(adjCustomerEmail.html, /Submitted By<\/td>\s*<td[^>]*>Jane &lt;Requester&gt;/);
+		assert.match(adjCustomerEmail.html, /\$110\.00 AUD \(incl\. GST\)/);
 		assert.match(adjCustomerEmail.html, /Change qty to 5/);
 
 		const cancelRepEmail = buildQuoteCancellationRepEmail({
@@ -1615,11 +1761,13 @@ describe('Customer quote approval links & security helpers', () => {
 			cancellationReason: 'Project <on hold>\nBudget frozen',
 			respondedAt: '2026-12-09T03:00:00.000Z',
 			grandTotal: 110,
+			taxAmount: 10,
 			taxInclusive: false,
 			orderUrl: 'https://sales.example.com/admin/orders/31'
 		});
 		assert.equal(cancelRepEmail.subject, 'Quote Cancellation Requested: SO-00031 — Acme & <Co>');
 		assert.match(cancelRepEmail.html, /Jane &lt;Canceller&gt;/);
+		assert.match(cancelRepEmail.html, /\$110\.00 AUD \(incl\. GST\)/);
 		assert.match(cancelRepEmail.html, /Project &lt;on hold&gt;<br \/>Budget frozen/);
 		assert.match(cancelRepEmail.html, /not<\/strong> automatically changed to Cancelled/i);
 
@@ -1630,6 +1778,7 @@ describe('Customer quote approval links & security helpers', () => {
 			cancellationReason: 'Project on hold',
 			respondedAt: '2026-12-09T03:00:00.000Z',
 			grandTotal: 110,
+			taxAmount: 0,
 			taxInclusive: false,
 			senderName: 'Luke Richardson',
 			senderEmail: 'luke@rapidcleanillawarra.com.au'
@@ -1638,7 +1787,11 @@ describe('Customer quote approval links & security helpers', () => {
 			cancelCustomerEmail.subject,
 			'Quote Cancellation Request Received: SO-00031 — Rapid Clean Illawarra'
 		);
-		assert.match(cancelCustomerEmail.html, /Hi Jane &lt;Canceller&gt;,/);
+		assert.match(cancelCustomerEmail.html, /Hi Jane,/);
+		assert.doesNotMatch(cancelCustomerEmail.html, /Hi Jane &lt;Canceller&gt;,/);
+		assert.match(cancelCustomerEmail.html, /Submitted By<\/td>\s*<td[^>]*>Jane &lt;Canceller&gt;/);
+		assert.match(cancelCustomerEmail.html, /\$110\.00 AUD</);
+		assert.doesNotMatch(cancelCustomerEmail.html, /incl\. GST|excl\. GST/);
 		assert.match(cancelCustomerEmail.html, /Project on hold/);
 	});
 });
@@ -1937,7 +2090,7 @@ describe('email company branding helpers and template integration', () => {
 		assert.match(cancelCustomer.html, /src="cid:company-logo@rapidclean\.local"/);
 	});
 
-	it('keeps computeQuoteSnapshotHash invariant when companyBranding changes', async () => {
+	it('keeps computeQuoteSnapshotHash invariant when companyBranding or greeting fields change', async () => {
 		const snapshotSource: QuoteSnapshotSource = {
 			orderType: 'Quote',
 			taxInclusive: true,
@@ -1967,7 +2120,9 @@ describe('email company branding helpers and template integration', () => {
 			{
 				...snapshotSource,
 				// @ts-expect-error extra property should not affect hash
-				companyBranding: cidBranding
+				companyBranding: cidBranding,
+				billingFirstName: 'Jane',
+				shippingFirstName: 'Sam'
 			},
 			false
 		);

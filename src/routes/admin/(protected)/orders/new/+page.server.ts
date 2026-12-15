@@ -175,17 +175,20 @@ export const actions: Actions = {
 			});
 		}
 
-		const grandTotal =
-			result.grandTotal ??
-			calculateOrderTotals(validated.data.lines, {
-				taxInclusive: validated.data.tax_inclusive,
-				taxRate: validated.data.tax_rate,
-				shippingCost: resolvedRate.cost,
-				shippingDiscountAmount: 0,
-				taxFreeShipping: resolvedRate.taxFree,
-				surchargePercent: validated.data.surcharge_percent,
-				amountPaid: 0
-			}).grandTotal;
+		const fallbackTotals =
+			result.grandTotal == null || result.taxAmount == null
+				? calculateOrderTotals(validated.data.lines, {
+						taxInclusive: validated.data.tax_inclusive,
+						taxRate: validated.data.tax_rate,
+						shippingCost: resolvedRate.cost,
+						shippingDiscountAmount: 0,
+						taxFreeShipping: resolvedRate.taxFree,
+						surchargePercent: validated.data.surcharge_percent,
+						amountPaid: 0
+					})
+				: null;
+		const grandTotal = result.grandTotal ?? fallbackTotals!.grandTotal;
+		const taxAmount = result.taxAmount ?? fallbackTotals!.taxAmount;
 
 		const reviewNotification = await notifyOrderForReview({
 			supabase,
@@ -203,6 +206,7 @@ export const actions: Actions = {
 			shippingCost: resolvedRate.cost,
 			lines: validated.data.lines,
 			grandTotal,
+			taxAmount,
 			taxInclusive: validated.data.tax_inclusive,
 			customerInstructions: validated.data.customer_instructions,
 			internalNotes: validated.data.internal_notes,

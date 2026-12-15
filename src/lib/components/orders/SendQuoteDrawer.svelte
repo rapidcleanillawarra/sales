@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { fade, fly } from 'svelte/transition';
+	import { resolveGrandTotalTaxLabel } from '#lib/orders/constants.ts';
 	import {
 		buildCustomerQuoteEmail,
 		toCustomerQuoteEmailContext,
@@ -84,6 +85,7 @@
 	);
 
 	const previewExpiryIso = $derived(computeQuoteApprovalExpiryIso(expiryDays));
+	const grandTotalTaxLabel = $derived(resolveGrandTotalTaxLabel(previewData.taxAmount));
 
 	const renderedPreview = $derived(
 		buildCustomerQuoteEmail(
@@ -227,7 +229,7 @@
 							{previewData.orderNumber}
 						</span>
 						<span class="inline-flex items-center rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-medium text-emerald-700 ring-1 ring-emerald-600/20 ring-inset">
-							{formatCurrency(previewData.grandTotal)} AUD {previewData.taxInclusive ? 'incl. GST' : 'excl. GST'}
+							{formatCurrency(previewData.grandTotal)} AUD{#if grandTotalTaxLabel} {grandTotalTaxLabel}{/if}
 						</span>
 					</div>
 					<p class="mt-1 text-xs text-slate-500">

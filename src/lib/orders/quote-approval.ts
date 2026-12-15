@@ -1,5 +1,5 @@
 import type { CustomerQuotePreviewData } from './customer-quote-email.ts';
-import type { OrderType } from './constants.ts';
+import { extractFirstName, resolveGrandTotalTaxLabel, type OrderType } from './constants.ts';
 import {
 	renderEmailBrandBarTableRow,
 	resolveEmailCompanyName,
@@ -55,6 +55,7 @@ export interface QuoteApprovedRepEmailContext {
 	approvalNote?: string | null;
 	approvedAt: string;
 	grandTotal: number;
+	taxAmount?: number | null;
 	taxInclusive: boolean;
 	orderUrl: string;
 	companyBranding?: EmailCompanyBranding | null;
@@ -68,6 +69,7 @@ export interface QuoteApprovedCustomerEmailContext {
 	approvalNote?: string | null;
 	approvedAt: string;
 	grandTotal: number;
+	taxAmount?: number | null;
 	taxInclusive: boolean;
 	senderName?: string | null;
 	senderEmail?: string | null;
@@ -290,11 +292,13 @@ export function buildQuoteApprovedRepEmail(ctx: QuoteApprovedRepEmailContext): {
 } {
 	const cleanOrderNumber = ctx.orderNumber.trim() || `#${ctx.orderId}`;
 	const subject = `Quote Approved: ${cleanOrderNumber} — ${ctx.customerDisplayName}`;
-	const taxLabel = ctx.taxInclusive ? 'incl. GST' : 'excl. GST';
+	const taxLabel = resolveGrandTotalTaxLabel(ctx.taxAmount);
 	const approvedDisplay = formatSydneyDateTime(ctx.approvedAt);
 	const po = ctx.purchaseOrderNumber?.trim() || '';
 	const note = ctx.approvalNote?.trim() || '';
-	const totalFormatted = `${formatCurrency(ctx.grandTotal)} AUD (${taxLabel})`;
+	const totalFormatted = taxLabel
+		? `${formatCurrency(ctx.grandTotal)} AUD (${taxLabel})`
+		: `${formatCurrency(ctx.grandTotal)} AUD`;
 	const brandBarHtml = renderEmailBrandBarTableRow(ctx.companyBranding, { padding: '16px 24px' });
 
 	const html = `<!DOCTYPE html>
@@ -401,11 +405,14 @@ export function buildQuoteApprovedCustomerEmail(ctx: QuoteApprovedCustomerEmailC
 	const companyName = resolveEmailCompanyName(ctx.companyBranding?.companyName);
 	const brandBarHtml = renderEmailBrandBarTableRow(ctx.companyBranding, { padding: '16px 24px' });
 	const subject = `Quote Approved: ${cleanOrderNumber} — ${companyName}`;
-	const taxLabel = ctx.taxInclusive ? 'incl. GST' : 'excl. GST';
+	const taxLabel = resolveGrandTotalTaxLabel(ctx.taxAmount);
 	const approvedDisplay = formatSydneyDateTime(ctx.approvedAt);
 	const po = ctx.purchaseOrderNumber?.trim() || '';
 	const note = ctx.approvalNote?.trim() || '';
-	const totalFormatted = `${formatCurrency(ctx.grandTotal)} AUD (${taxLabel})`;
+	const totalFormatted = taxLabel
+		? `${formatCurrency(ctx.grandTotal)} AUD (${taxLabel})`
+		: `${formatCurrency(ctx.grandTotal)} AUD`;
+	const greetingName = extractFirstName(ctx.approverName) || 'there';
 	const senderDisplay = ctx.senderName?.trim() || `${companyName} Sales Team`;
 	const senderEmail = ctx.senderEmail?.trim() || null;
 
@@ -432,7 +439,7 @@ ${brandBarHtml}
 <tr>
 <td style="padding:24px;">
 <p style="margin:0 0 14px 0;font-size:14px;line-height:1.6;color:#1e293b;">
-Hi ${escapeHtml(ctx.approverName)},
+Hi ${escapeHtml(greetingName)},
 </p>
 <p style="margin:0 0 18px 0;font-size:14px;line-height:1.6;color:#334155;">
 Thank you for confirming your approval for Quote <strong>${escapeHtml(cleanOrderNumber)}</strong>. Our team has been notified and will begin processing your order shortly.
@@ -490,7 +497,7 @@ Kind regards,<br />
 	const textLines = [
 		`Quote Approval Confirmed — ${cleanOrderNumber}`,
 		'',
-		`Hi ${ctx.approverName},`,
+		`Hi ${greetingName},`,
 		'',
 		`Thank you for confirming your approval for Quote ${cleanOrderNumber}. Our team has been notified and will begin processing your order shortly.`,
 		'',
@@ -522,6 +529,7 @@ export interface QuoteAdjustmentRepEmailContext {
 	adjustmentDetails: string;
 	respondedAt: string;
 	grandTotal: number;
+	taxAmount?: number | null;
 	taxInclusive: boolean;
 	orderUrl: string;
 	companyBranding?: EmailCompanyBranding | null;
@@ -534,6 +542,7 @@ export interface QuoteAdjustmentCustomerEmailContext {
 	adjustmentDetails: string;
 	respondedAt: string;
 	grandTotal: number;
+	taxAmount?: number | null;
 	taxInclusive: boolean;
 	senderName?: string | null;
 	senderEmail?: string | null;
@@ -549,6 +558,7 @@ export interface QuoteCancellationRepEmailContext {
 	cancellationReason: string;
 	respondedAt: string;
 	grandTotal: number;
+	taxAmount?: number | null;
 	taxInclusive: boolean;
 	orderUrl: string;
 	companyBranding?: EmailCompanyBranding | null;
@@ -561,6 +571,7 @@ export interface QuoteCancellationCustomerEmailContext {
 	cancellationReason: string;
 	respondedAt: string;
 	grandTotal: number;
+	taxAmount?: number | null;
 	taxInclusive: boolean;
 	senderName?: string | null;
 	senderEmail?: string | null;
@@ -575,6 +586,7 @@ function renderQuoteResponseRepEmail(params: {
 	responderName: string;
 	respondedAt: string;
 	grandTotal: number;
+	taxAmount?: number | null;
 	taxInclusive: boolean;
 	orderUrl: string;
 	noteLabel: string;
@@ -596,10 +608,12 @@ function renderQuoteResponseRepEmail(params: {
 	const cleanOrderNumber = params.orderNumber.trim() || `#${params.orderId}`;
 	const brandBarHtml = renderEmailBrandBarTableRow(params.companyBranding, { padding: '16px 24px' });
 	const subject = `${params.subjectPrefix}: ${cleanOrderNumber} — ${params.customerDisplayName}`;
-	const taxLabel = params.taxInclusive ? 'incl. GST' : 'excl. GST';
+	const taxLabel = resolveGrandTotalTaxLabel(params.taxAmount);
 	const respondedDisplay = formatSydneyDateTime(params.respondedAt);
 	const note = params.noteBody.trim();
-	const totalFormatted = `${formatCurrency(params.grandTotal)} AUD (${taxLabel})`;
+	const totalFormatted = taxLabel
+		? `${formatCurrency(params.grandTotal)} AUD (${taxLabel})`
+		: `${formatCurrency(params.grandTotal)} AUD`;
 
 	const html = `<!DOCTYPE html>
 <html lang="en">
@@ -690,6 +704,7 @@ function renderQuoteResponseCustomerEmail(params: {
 	responderName: string;
 	respondedAt: string;
 	grandTotal: number;
+	taxAmount?: number | null;
 	taxInclusive: boolean;
 	senderName?: string | null;
 	senderEmail?: string | null;
@@ -709,12 +724,15 @@ function renderQuoteResponseCustomerEmail(params: {
 	const companyName = resolveEmailCompanyName(params.companyBranding?.companyName);
 	const brandBarHtml = renderEmailBrandBarTableRow(params.companyBranding, { padding: '16px 24px' });
 	const subject = `${params.subjectPrefix}: ${cleanOrderNumber} — ${companyName}`;
-	const taxLabel = params.taxInclusive ? 'incl. GST' : 'excl. GST';
+	const taxLabel = resolveGrandTotalTaxLabel(params.taxAmount);
 	const respondedDisplay = formatSydneyDateTime(params.respondedAt);
 	const note = params.noteBody.trim();
+	const greetingName = extractFirstName(params.responderName) || 'there';
 	const senderDisplay = params.senderName?.trim() || `${companyName} Sales`;
 	const senderEmail = params.senderEmail?.trim() || '';
-	const totalFormatted = `${formatCurrency(params.grandTotal)} AUD (${taxLabel})`;
+	const totalFormatted = taxLabel
+		? `${formatCurrency(params.grandTotal)} AUD (${taxLabel})`
+		: `${formatCurrency(params.grandTotal)} AUD`;
 
 	const html = `<!DOCTYPE html>
 <html lang="en">
@@ -738,7 +756,7 @@ ${brandBarHtml}
 </tr>
 <tr>
 <td style="padding:24px;">
-<p style="margin:0 0 14px 0;font-size:14px;line-height:1.6;color:#1e293b;">Hi ${escapeHtml(params.responderName)},</p>
+<p style="margin:0 0 14px 0;font-size:14px;line-height:1.6;color:#1e293b;">Hi ${escapeHtml(greetingName)},</p>
 <p style="margin:0 0 16px 0;font-size:14px;line-height:1.6;color:#1e293b;">
 ${escapeHtml(params.bodyParagraph)}
 </p>
@@ -783,7 +801,7 @@ Kind regards,<br />
 	const textLines = [
 		`${params.headingPrefix} — ${cleanOrderNumber}`,
 		'',
-		`Hi ${params.responderName},`,
+		`Hi ${greetingName},`,
 		'',
 		params.bodyParagraph,
 		'',

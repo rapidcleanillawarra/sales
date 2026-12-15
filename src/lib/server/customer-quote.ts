@@ -188,7 +188,9 @@ export function buildCustomerQuotePreviewData(params: {
 			fallbackReason: resolvedSender.fallbackReason,
 			senderName: currentUserName?.trim() || null
 		},
+		billingFirstName: order.billing_first_name?.trim() || null,
 		billingName,
+		shippingFirstName: order.shipping_first_name?.trim() || null,
 		billingCompany: order.billing_company?.trim() || null,
 		billingAddress: buildQuoteAddress(
 			order.billing_company,

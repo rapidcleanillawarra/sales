@@ -428,6 +428,7 @@ export const actions: Actions = {
 				approvalNote: approvalNote || null,
 				approvedAt: nowIso,
 				grandTotal: resolved.lookup.preview.grandTotal,
+				taxAmount: resolved.lookup.preview.taxAmount,
 				taxInclusive: resolved.lookup.preview.taxInclusive,
 				orderUrl: `${url.origin}/admin/orders/${resolved.lookup.preview.orderId}`,
 				companyBranding
@@ -440,6 +441,7 @@ export const actions: Actions = {
 				approvalNote: approvalNote || null,
 				approvedAt: nowIso,
 				grandTotal: resolved.lookup.preview.grandTotal,
+				taxAmount: resolved.lookup.preview.taxAmount,
 				taxInclusive: resolved.lookup.preview.taxInclusive,
 				senderName: resolved.lookup.approval.sentByName,
 				senderEmail: resolved.lookup.approval.sentFromEmail,
@@ -562,6 +564,7 @@ export const actions: Actions = {
 				adjustmentDetails,
 				respondedAt: nowIso,
 				grandTotal: resolved.lookup.preview.grandTotal,
+				taxAmount: resolved.lookup.preview.taxAmount,
 				taxInclusive: resolved.lookup.preview.taxInclusive,
 				orderUrl: `${url.origin}/admin/orders/${resolved.lookup.preview.orderId}`,
 				companyBranding
@@ -573,6 +576,7 @@ export const actions: Actions = {
 				adjustmentDetails,
 				respondedAt: nowIso,
 				grandTotal: resolved.lookup.preview.grandTotal,
+				taxAmount: resolved.lookup.preview.taxAmount,
 				taxInclusive: resolved.lookup.preview.taxInclusive,
 				senderName: resolved.lookup.approval.sentByName,
 				senderEmail: resolved.lookup.approval.sentFromEmail,
@@ -693,6 +697,7 @@ export const actions: Actions = {
 				cancellationReason,
 				respondedAt: nowIso,
 				grandTotal: resolved.lookup.preview.grandTotal,
+				taxAmount: resolved.lookup.preview.taxAmount,
 				taxInclusive: resolved.lookup.preview.taxInclusive,
 				orderUrl: `${url.origin}/admin/orders/${resolved.lookup.preview.orderId}`,
 				companyBranding
@@ -704,6 +709,7 @@ export const actions: Actions = {
 				cancellationReason,
 				respondedAt: nowIso,
 				grandTotal: resolved.lookup.preview.grandTotal,
+				taxAmount: resolved.lookup.preview.taxAmount,
 				taxInclusive: resolved.lookup.preview.taxInclusive,
 				senderName: resolved.lookup.approval.sentByName,
 				senderEmail: resolved.lookup.approval.sentFromEmail,

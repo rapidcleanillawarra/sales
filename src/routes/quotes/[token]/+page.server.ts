@@ -1,7 +1,12 @@
 import { fail } from '@sveltejs/kit';
 import type { SupabaseClient } from '@supabase/supabase-js';
+import { createDefaultCompanyProfile, type CompanyProfile } from '#lib/company-profile.ts';
 import type { Database } from '#lib/database.types.ts';
-import type { EmailCompanyBranding } from '#lib/orders/email-branding.ts';
+import {
+	resolveEmailCompanyName,
+	sanitizeEmailWebsiteUrl,
+	type EmailCompanyBranding
+} from '#lib/orders/email-branding.ts';
 import {
 	buildQuoteAdjustmentCustomerEmail,
 	buildQuoteAdjustmentRepEmail,
@@ -12,6 +17,7 @@ import {
 	type QuoteApprovalState,
 	type QuoteResponseAction
 } from '#lib/orders/quote-approval.ts';
+import { getCompanyProfile } from '#lib/server/company-profile.ts';
 import {
 	loadPublicQuoteApprovalByToken,
 	type PublicQuoteApprovalLookupResult
@@ -50,6 +56,30 @@ function parseActionParam(raw: string | null): QuoteResponseAction {
 	return 'approve';
 }
 
+function sanitizePublicLogoUrl(url: string | null | undefined): string | null {
+	if (typeof url !== 'string') return null;
+	const trimmed = url.trim();
+	if (!trimmed || trimmed.length > 1000 || !/^https?:\/\//i.test(trimmed)) {
+		return null;
+	}
+	try {
+		const parsed = new URL(trimmed);
+		return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? trimmed : null;
+	} catch {
+		return null;
+	}
+}
+
+function buildPublicQuoteBranding(
+	profile: Pick<CompanyProfile, 'companyName' | 'logoUrl' | 'website'> | null | undefined
+) {
+	return {
+		companyName: resolveEmailCompanyName(profile?.companyName),
+		logoUrl: sanitizePublicLogoUrl(profile?.logoUrl),
+		website: sanitizeEmailWebsiteUrl(profile?.website)
+	};
+}
+
 export const load: PageServerLoad = async ({ params, url }) => {
 	const initialAction = parseActionParam(url.searchParams.get('action'));
 	const adminClient = getSupabaseAdminClient();
@@ -58,17 +88,24 @@ export const load: PageServerLoad = async ({ params, url }) => {
 			found: false as const,
 			unavailable: true,
 			state: 'revoked' as QuoteApprovalState,
-			initialAction
+			initialAction,
+			companyBranding: buildPublicQuoteBranding(null)
 		};
 	}
 
-	const lookup = await loadPublicQuoteApprovalByToken(adminClient, params.token);
+	const [lookup, companyProfile] = await Promise.all([
+		loadPublicQuoteApprovalByToken(adminClient, params.token),
+		getCompanyProfile(adminClient).catch(() => createDefaultCompanyProfile())
+	]);
+	const companyBranding = buildPublicQuoteBranding(companyProfile);
+
 	if (!lookup.found) {
 		return {
 			found: false as const,
 			unavailable: false,
 			state: 'revoked' as QuoteApprovalState,
-			initialAction
+			initialAction,
+			companyBranding
 		};
 	}
 
@@ -77,6 +114,7 @@ export const load: PageServerLoad = async ({ params, url }) => {
 		unavailable: false,
 		state: lookup.state,
 		initialAction,
+		companyBranding,
 		approval: lookup.approval,
 		quote: {
 			...lookup.preview,

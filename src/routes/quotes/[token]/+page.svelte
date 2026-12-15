@@ -3,6 +3,10 @@
 	import { resolveGrandTotalTaxLabel } from '#lib/orders/constants.ts';
 	import type { CustomerQuoteAddress } from '#lib/orders/customer-quote-email.ts';
 	import {
+		resolveEmailCompanyName,
+		sanitizeEmailWebsiteUrl
+	} from '#lib/orders/email-branding.ts';
+	import {
 		formatSydneyDateTime,
 		type QuoteResponseAction
 	} from '#lib/orders/quote-approval.ts';
@@ -19,6 +23,7 @@
 	let cancellationReason = $state('');
 	let submitting = $state(false);
 	let brokenImages = $state<Record<string, boolean>>({});
+	let logoLoadFailed = $state(false);
 	let responseSectionEl = $state<HTMLElement | null>(null);
 	let initializedForId: number | null = null;
 	let syncedFormRef: unknown = null;
@@ -136,55 +141,94 @@
 	const grandTotalTaxLabel = $derived(
 		data.found ? resolveGrandTotalTaxLabel(data.quote.taxAmount) : ''
 	);
+	const companyName = $derived(resolveEmailCompanyName(data.companyBranding?.companyName));
+	const companyLogoUrl = $derived(sanitizeImageUrl(data.companyBranding?.logoUrl));
+	const companyWebsite = $derived(sanitizeEmailWebsiteUrl(data.companyBranding?.website));
+
+	$effect(() => {
+		void companyLogoUrl;
+		logoLoadFailed = false;
+	});
 </script>
 
 <svelte:head>
 	<title>
-		{data.found ? `Quote ${data.quote.orderNumber} — Rapid Clean Illawarra` : 'Quote Link — Rapid Clean Illawarra'}
+		{data.found ? `Quote ${data.quote.orderNumber} — ${companyName}` : `Quote Link — ${companyName}`}
 	</title>
 </svelte:head>
 
 <div class="min-h-dvh bg-slate-50 text-slate-900">
-	<header class="border-b border-emerald-800/10 bg-emerald-700 text-white">
-		<div class="mx-auto flex max-w-4xl flex-wrap items-center justify-between gap-3 px-4 py-5 sm:px-6">
-			<div>
-				<div class="text-[11px] font-bold tracking-widest text-emerald-200 uppercase">
-					Rapid Clean Illawarra
-				</div>
-				<h1 class="mt-0.5 text-lg font-bold tracking-tight sm:text-xl">
-					{data.found ? `Quote ${data.quote.orderNumber}` : 'Customer Quote Approval'}
-				</h1>
-			</div>
-
-			{#if data.found}
-				<div class="flex flex-wrap items-center gap-2">
-					{#if data.state === 'already_approved'}
-						<span class="inline-flex items-center gap-1.5 rounded-full bg-white px-3 py-1 text-xs font-semibold text-emerald-800">
-							✓ Approved
-						</span>
-					{:else if data.state === 'adjustment_requested'}
-						<span class="inline-flex items-center rounded-full bg-amber-100 px-3 py-1 text-xs font-semibold text-amber-900">
-							Adjustment Requested
-						</span>
-					{:else if data.state === 'cancellation_requested'}
-						<span class="inline-flex items-center rounded-full bg-red-100 px-3 py-1 text-xs font-semibold text-red-900">
-							Cancellation Requested
-						</span>
-					{:else if data.state === 'valid'}
-						<span class="inline-flex items-center rounded-full bg-emerald-600 px-3 py-1 text-xs font-semibold text-white ring-1 ring-white/30">
-							Awaiting Your Response
-						</span>
-					{:else if data.state === 'expired'}
-						<span class="inline-flex items-center rounded-full bg-amber-100 px-3 py-1 text-xs font-semibold text-amber-900">
-							Link Expired
-						</span>
+	<header>
+		{#if companyLogoUrl && !logoLoadFailed}
+			<div class="border-b border-slate-200 bg-white">
+				<div class="mx-auto flex max-w-4xl items-center justify-between px-4 py-3.5 sm:px-6">
+					{#if companyWebsite}
+						<a
+							href={companyWebsite}
+							target="_blank"
+							rel="noopener noreferrer"
+							aria-label={companyName}
+							class="inline-flex items-center"
+						>
+							<img
+								src={companyLogoUrl}
+								alt={companyName}
+								class="max-h-11 w-auto max-w-[220px] object-contain"
+								onerror={() => (logoLoadFailed = true)}
+							/>
+						</a>
 					{:else}
-						<span class="inline-flex items-center rounded-full bg-slate-100 px-3 py-1 text-xs font-semibold text-slate-800">
-							Link No Longer Active
-						</span>
+						<img
+							src={companyLogoUrl}
+							alt={companyName}
+							class="max-h-11 w-auto max-w-[220px] object-contain"
+							onerror={() => (logoLoadFailed = true)}
+						/>
 					{/if}
 				</div>
-			{/if}
+			</div>
+		{/if}
+		<div class="border-b border-emerald-800/10 bg-emerald-700 text-white">
+			<div class="mx-auto flex max-w-4xl flex-wrap items-center justify-between gap-3 px-4 py-5 sm:px-6">
+				<div>
+					<div class="text-[11px] font-bold tracking-widest text-emerald-200 uppercase">
+						{companyName}
+					</div>
+					<h1 class="mt-0.5 text-lg font-bold tracking-tight sm:text-xl">
+						{data.found ? `Quote ${data.quote.orderNumber}` : 'Customer Quote Approval'}
+					</h1>
+				</div>
+
+				{#if data.found}
+					<div class="flex flex-wrap items-center gap-2">
+						{#if data.state === 'already_approved'}
+							<span class="inline-flex items-center gap-1.5 rounded-full bg-white px-3 py-1 text-xs font-semibold text-emerald-800">
+								✓ Approved
+							</span>
+						{:else if data.state === 'adjustment_requested'}
+							<span class="inline-flex items-center rounded-full bg-amber-100 px-3 py-1 text-xs font-semibold text-amber-900">
+								Adjustment Requested
+							</span>
+						{:else if data.state === 'cancellation_requested'}
+							<span class="inline-flex items-center rounded-full bg-red-100 px-3 py-1 text-xs font-semibold text-red-900">
+								Cancellation Requested
+							</span>
+						{:else if data.state === 'valid'}
+							<span class="inline-flex items-center rounded-full bg-emerald-600 px-3 py-1 text-xs font-semibold text-white ring-1 ring-white/30">
+								Awaiting Your Response
+							</span>
+						{:else if data.state === 'expired'}
+							<span class="inline-flex items-center rounded-full bg-amber-100 px-3 py-1 text-xs font-semibold text-amber-900">
+								Link Expired
+							</span>
+						{:else}
+							<span class="inline-flex items-center rounded-full bg-slate-100 px-3 py-1 text-xs font-semibold text-slate-800">
+								Link No Longer Active
+							</span>
+						{/if}
+					</div>
+				{/if}
+			</div>
 		</div>
 	</header>
 
@@ -197,7 +241,7 @@
 				<p class="mx-auto mt-2 max-w-md text-sm text-slate-600">
 					{data.unavailable
 						? 'We could not verify this quote link right now. Please try again in a moment or reply directly to your quote email.'
-						: 'This quote approval link is invalid or no longer exists. Please check the link in your email or contact Rapid Clean Illawarra for assistance.'}
+						: `This quote approval link is invalid or no longer exists. Please check the link in your email or contact ${companyName} for assistance.`}
 				</p>
 			</div>
 		{:else}

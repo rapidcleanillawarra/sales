@@ -1,6 +1,5 @@
 <script lang="ts">
 	import './layout.css';
-	import favicon from '#lib/assets/favicon.svg';
 	import PageLoader from '#lib/components/PageLoader.svelte';
 	import ToastContainer from '#lib/components/ToastContainer.svelte';
 	import type { LayoutProps } from './$types';
@@ -9,7 +8,8 @@
 </script>
 
 <svelte:head>
-	<link rel="icon" href={favicon} />
+	<link rel="icon" type="image/png" href="/images/favicon.png" />
+	<link rel="apple-touch-icon" href="/images/favicon.png" />
 </svelte:head>
 
 <PageLoader />

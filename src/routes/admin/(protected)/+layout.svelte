@@ -309,6 +309,15 @@
 		)}
 	{/if}
 
+	{@render navLink(
+		'/admin/brochures',
+		'Brochures',
+		'brochures',
+		pathname.startsWith('/admin/brochures'),
+		mobile,
+		collapsed
+	)}
+
 	{#if superadmin}
 		{@render navLink(
 			'/admin/shipping',

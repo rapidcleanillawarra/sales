@@ -2,6 +2,7 @@
 	export type AdminNavIconName =
 		| 'dashboard'
 		| 'orders'
+		| 'brochures'
 		| 'customers'
 		| 'shipping'
 		| 'products'
@@ -40,6 +41,9 @@
 		<path d="M6 2 3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4Z" />
 		<path d="M3 6h18" />
 		<path d="M16 10a4 4 0 0 1-8 0" />
+	{:else if name === 'brochures'}
+		<path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z" />
+		<path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z" />
 	{:else if name === 'customers'}
 		<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
 		<circle cx="9" cy="7" r="4" />

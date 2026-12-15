@@ -14,6 +14,76 @@ export type Database = {
   }
   public: {
     Tables: {
+      brochures: {
+        Row: {
+          brand: string
+          category: string
+          content_type: string
+          created_at: string
+          description: string
+          file_name: string
+          file_path: string
+          file_size: number
+          file_url: string
+          id: number
+          is_active: boolean
+          linked_skus: string[]
+          tags: string[]
+          thumbnail_path: string | null
+          thumbnail_url: string | null
+          title: string
+          updated_at: string
+          updated_by: string | null
+          uploaded_by: string | null
+          uploaded_by_name: string | null
+        }
+        ComputedFields: never
+        Insert: {
+          brand?: string
+          category?: string
+          content_type: string
+          created_at?: string
+          description?: string
+          file_name: string
+          file_path: string
+          file_size: number
+          file_url: string
+          id?: never
+          is_active?: boolean
+          linked_skus?: string[]
+          tags?: string[]
+          thumbnail_path?: string | null
+          thumbnail_url?: string | null
+          title: string
+          updated_at?: string
+          updated_by?: string | null
+          uploaded_by?: string | null
+          uploaded_by_name?: string | null
+        }
+        Update: {
+          brand?: string
+          category?: string
+          content_type?: string
+          created_at?: string
+          description?: string
+          file_name?: string
+          file_path?: string
+          file_size?: number
+          file_url?: string
+          id?: never
+          is_active?: boolean
+          linked_skus?: string[]
+          tags?: string[]
+          thumbnail_path?: string | null
+          thumbnail_url?: string | null
+          title?: string
+          updated_at?: string
+          updated_by?: string | null
+          uploaded_by?: string | null
+          uploaded_by_name?: string | null
+        }
+        Relationships: []
+      }
       company_profile: {
         Row: {
           abn_acn: string
@@ -728,6 +798,7 @@ export type Database = {
           approved_ip: string | null
           approved_po_number: string | null
           approved_user_agent: string | null
+          attached_brochures: NonNullable<Json>
           created_at: string
           expires_at: string
           id: number
@@ -757,6 +828,7 @@ export type Database = {
           approved_ip?: string | null
           approved_po_number?: string | null
           approved_user_agent?: string | null
+          attached_brochures?: NonNullable<Json>
           created_at?: string
           expires_at: string
           id?: never
@@ -785,6 +857,7 @@ export type Database = {
           approved_ip?: string | null
           approved_po_number?: string | null
           approved_user_agent?: string | null
+          attached_brochures?: NonNullable<Json>
           created_at?: string
           expires_at?: string
           id?: never

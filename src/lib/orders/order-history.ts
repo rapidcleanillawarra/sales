@@ -122,6 +122,7 @@ export interface OrderHistoryMetadata {
 	emailBodyText?: string | null;
 	hasAttachments?: boolean;
 	attachments?: Array<{ name: string; contentType: string; size: number }>;
+	brochureLinks?: Array<{ id: number; title: string; fileName: string; fileSize: number }>;
 	sourceMailbox?: string | null;
 	outlookWebLink?: string | null;
 	backfilled?: boolean;

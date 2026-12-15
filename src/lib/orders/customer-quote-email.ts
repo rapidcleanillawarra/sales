@@ -4,6 +4,7 @@ import {
 	resolveEmailCompanyName,
 	type EmailCompanyBranding
 } from './email-branding.ts';
+import { formatAttachmentFileSize } from './quote-attachments.ts';
 
 export const DEFAULT_TENANT_EMAIL_DOMAINS = ['rapidcleanillawarra.com.au'] as const;
 
@@ -56,6 +57,14 @@ export interface CustomerQuoteSenderInfo {
 	senderName: string | null;
 }
 
+export interface CustomerQuoteBrochureLink {
+	title: string;
+	fileName: string;
+	fileUrl: string;
+	fileSize: number;
+	category?: string | null;
+}
+
 export interface CustomerQuoteEmailContext {
 	orderId: number;
 	orderNumber: string;
@@ -91,6 +100,7 @@ export interface CustomerQuoteEmailContext {
 	lines: CustomerQuoteLineItem[];
 	includeBackorders: boolean;
 	backorders: CustomerQuoteBackorderGroup[];
+	brochureLinks?: CustomerQuoteBrochureLink[];
 	companyBranding?: EmailCompanyBranding | null;
 }
 
@@ -632,6 +642,55 @@ export function buildCustomerQuoteEmail(ctx: CustomerQuoteEmailContext): {
 			</div>`
 		: '';
 
+	const safeBrochureLinks = (ctx.brochureLinks ?? []).filter((item) => {
+		const safeUrl = sanitizeEmailImageUrl(item.fileUrl);
+		return Boolean(safeUrl && item.title?.trim());
+	});
+
+	const brochureLinksHtml =
+		safeBrochureLinks.length > 0
+			? `<div style="margin-top:20px;border:1px solid #cbd5e1;background:#f8fafc;border-radius:10px;padding:16px 18px;">
+				<div style="font-size:13px;font-weight:700;color:#0f172a;">Brochures &amp; Product Sheets</div>
+				<p style="margin:4px 0 12px 0;font-size:12px;line-height:1.5;color:#475569;">
+					Download supporting brochures and technical sheets for the items in this quote:
+				</p>
+				<table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="border-collapse:collapse;">
+					${safeBrochureLinks
+						.map((item) => {
+							const safeUrl = sanitizeEmailImageUrl(item.fileUrl)!;
+							const metaParts = [
+								item.category?.trim() || '',
+								item.fileName?.trim() || '',
+								item.fileSize > 0 ? formatAttachmentFileSize(item.fileSize) : ''
+							].filter(Boolean);
+							return `<tr>
+								<td style="padding:8px 10px;background:#ffffff;border:1px solid #e2e8f0;border-radius:6px;">
+									<table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="border-collapse:collapse;">
+										<tr>
+											<td style="vertical-align:middle;padding-right:12px;">
+												<div style="font-size:13px;font-weight:600;color:#0f172a;">${escapeHtml(item.title.trim())}</div>
+												${
+													metaParts.length > 0
+														? `<div style="margin-top:2px;font-size:11px;color:#64748b;">${escapeHtml(metaParts.join(' · '))}</div>`
+														: ''
+												}
+											</td>
+											<td align="right" style="vertical-align:middle;white-space:nowrap;">
+												<a href="${escapeHtml(safeUrl)}" target="_blank" rel="noopener noreferrer" style="display:inline-block;padding:7px 12px;border-radius:6px;background-color:#047857;font-size:12px;font-weight:600;color:#ffffff;text-decoration:none;">
+													View / Download
+												</a>
+											</td>
+										</tr>
+									</table>
+								</td>
+							</tr>
+							<tr><td style="height:6px;font-size:1px;line-height:1px;">&nbsp;</td></tr>`;
+						})
+						.join('')}
+				</table>
+			</div>`
+			: '';
+
 	const html = `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -698,6 +757,7 @@ ${totalsRowsHtml}
 
 ${backordersHtml}
 ${instructionsHtml}
+${brochureLinksHtml}
 ${approvalCtaHtml}
 
 <div style="margin-top:24px;padding-top:18px;border-top:1px solid #e2e8f0;">
@@ -794,6 +854,14 @@ Kind regards,<br />
 		textLines.push('', 'Customer Instructions:', instructions);
 	}
 
+	if (safeBrochureLinks.length > 0) {
+		textLines.push('', 'Brochures & Product Sheets:');
+		for (const item of safeBrochureLinks) {
+			const sizeLabel = item.fileSize > 0 ? ` (${formatAttachmentFileSize(item.fileSize)})` : '';
+			textLines.push(`- ${item.title.trim()}${sizeLabel}: ${item.fileUrl.trim()}`);
+		}
+	}
+
 	if (safeApprovalUrl && approveUrl && adjustUrl && cancelUrl) {
 		textLines.push(
 			'',
@@ -833,6 +901,7 @@ export function toCustomerQuoteEmailContext(
 		approvalExpiresAt?: string | null;
 		inlineImageCidByUrl?: Record<string, string>;
 		logoCid?: string | null;
+		brochureLinks?: CustomerQuoteBrochureLink[];
 	}
 ): CustomerQuoteEmailContext {
 	const companyBranding =
@@ -878,6 +947,7 @@ export function toCustomerQuoteEmailContext(
 		grandTotal: preview.grandTotal,
 		lines: preview.lines,
 		includeBackorders: options.includeBackorders,
-		backorders: preview.backorders
+		backorders: preview.backorders,
+		brochureLinks: options.brochureLinks
 	};
 }

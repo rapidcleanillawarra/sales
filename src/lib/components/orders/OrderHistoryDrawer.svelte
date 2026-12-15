@@ -399,6 +399,7 @@
 				m.error ||
 				m.emailBodyText ||
 				(m.attachments && m.attachments.length > 0) ||
+				(m.brochureLinks && m.brochureLinks.length > 0) ||
 				m.outlookWebLink ||
 				m.sourceMailbox
 		);
@@ -747,12 +748,21 @@
 														Attachment
 													</span>
 												{/if}
-											{:else if entry.metadata.attachments && entry.metadata.attachments.length > 0}
-												<span
-													class="inline-flex items-center rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-medium text-slate-600 ring-1 ring-slate-300/70 ring-inset"
-												>
-													{entry.metadata.attachments.length} {entry.metadata.attachments.length === 1 ? 'attachment' : 'attachments'}
-												</span>
+											{:else}
+												{#if entry.metadata.attachments && entry.metadata.attachments.length > 0}
+													<span
+														class="inline-flex items-center rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-medium text-slate-600 ring-1 ring-slate-300/70 ring-inset"
+													>
+														{entry.metadata.attachments.length} {entry.metadata.attachments.length === 1 ? 'attachment' : 'attachments'}
+													</span>
+												{/if}
+												{#if entry.metadata.brochureLinks && entry.metadata.brochureLinks.length > 0}
+													<span
+														class="inline-flex items-center rounded-full bg-indigo-50 px-2 py-0.5 text-[10px] font-medium text-indigo-700 ring-1 ring-indigo-600/20 ring-inset"
+													>
+														{entry.metadata.brochureLinks.length} {entry.metadata.brochureLinks.length === 1 ? 'brochure link' : 'brochure links'}
+													</span>
+												{/if}
 											{/if}
 											{#if quoteBadge}
 												<span
@@ -930,6 +940,26 @@
 																		</span>
 																		<span class="shrink-0 text-slate-500">
 																			{formatAttachmentFileSize(att.size)}
+																		</span>
+																	</li>
+																{/each}
+															</ul>
+														</div>
+													{/if}
+
+													{#if entry.metadata.brochureLinks && entry.metadata.brochureLinks.length > 0}
+														<div class="space-y-1">
+															<div class="font-semibold text-slate-800">
+																Brochure Links ({entry.metadata.brochureLinks.length})
+															</div>
+															<ul class="space-y-1">
+																{#each entry.metadata.brochureLinks as br, idx (`${br.id}-${idx}`)}
+																	<li class="flex items-center justify-between gap-2 rounded bg-white px-2 py-1 ring-1 ring-slate-200/80">
+																		<span class="truncate font-medium text-slate-800" title={br.fileName}>
+																			{br.title}
+																		</span>
+																		<span class="shrink-0 text-slate-500">
+																			{formatAttachmentFileSize(br.fileSize)}
 																		</span>
 																	</li>
 																{/each}

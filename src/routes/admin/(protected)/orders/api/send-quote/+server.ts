@@ -1,5 +1,6 @@
 import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
+import type { Json } from '#lib/database.types.ts';
 import { requireAdmin } from '#lib/server/auth.ts';
 import { getSupabaseAdminClient } from '#lib/server/supabase-admin.ts';
 import {
@@ -12,11 +13,17 @@ import {
 	buildInlineCompanyLogoImage,
 	buildInlineQuoteEmailImages
 } from '#lib/server/email-inline-images.ts';
+import {
+	resolveQuoteBrochureDeliveryPlan,
+	type QuoteBrochureSelection,
+	type QuoteBrochureSnapshot
+} from '#lib/orders/brochures.ts';
 import { parseRecipientEmails } from '#lib/orders/for-review-email.ts';
 import {
 	buildCustomerQuoteEmail,
 	canSendQuoteToCustomer,
-	toCustomerQuoteEmailContext
+	toCustomerQuoteEmailContext,
+	type CustomerQuoteBrochureLink
 } from '#lib/orders/customer-quote-email.ts';
 import {
 	QUOTE_ATTACHMENT_FIELD_NAME,
@@ -33,12 +40,64 @@ import {
 	generateQuoteApprovalToken,
 	normalizeQuoteApprovalExpiryDays
 } from '#lib/orders/quote-approval.ts';
+import { getBrochuresByIds } from '#lib/server/brochures.ts';
 import { loadAuthoritativeCustomerQuotePreview } from '#lib/server/customer-quote.ts';
 import { recordOrderHistoryEvent, resolveHistoryActor } from '#lib/server/order-history.ts';
 
 function readFormString(formData: FormData, key: string): string {
 	const value = formData.get(key);
 	return typeof value === 'string' ? value : '';
+}
+
+function parseBrochureSelections(raw: unknown): QuoteBrochureSelection[] {
+	let parsed: unknown = raw;
+	if (typeof raw === 'string') {
+		const trimmed = raw.trim();
+		if (!trimmed) return [];
+		try {
+			parsed = JSON.parse(trimmed);
+		} catch {
+			return [];
+		}
+	}
+	if (!Array.isArray(parsed)) return [];
+
+	const seen = new Set<number>();
+	const result: QuoteBrochureSelection[] = [];
+	for (const entry of parsed) {
+		if (!entry || typeof entry !== 'object') continue;
+		const record = entry as Record<string, unknown>;
+		const brochureId = Number(record.brochureId);
+		if (!Number.isSafeInteger(brochureId) || brochureId <= 0 || seen.has(brochureId)) {
+			continue;
+		}
+		seen.add(brochureId);
+		result.push({
+			brochureId,
+			forceLink: Boolean(record.forceLink)
+		});
+		if (result.length >= 20) break;
+	}
+	return result;
+}
+
+function resolveUniqueAttachmentName(rawName: string, usedLower: Set<string>): string {
+	const cleaned = rawName.trim() || 'attachment.bin';
+	if (!usedLower.has(cleaned.toLowerCase())) {
+		usedLower.add(cleaned.toLowerCase());
+		return cleaned;
+	}
+	const lastDot = cleaned.lastIndexOf('.');
+	const stem = lastDot > 0 ? cleaned.slice(0, lastDot) : cleaned;
+	const ext = lastDot > 0 ? cleaned.slice(lastDot) : '';
+	let counter = 2;
+	let candidate = `${stem} (${counter})${ext}`;
+	while (usedLower.has(candidate.toLowerCase())) {
+		counter += 1;
+		candidate = `${stem} (${counter})${ext}`;
+	}
+	usedLower.add(candidate.toLowerCase());
+	return candidate;
 }
 
 export const POST: RequestHandler = async ({ locals, request, url }) => {
@@ -56,6 +115,7 @@ export const POST: RequestHandler = async ({ locals, request, url }) => {
 		personalMessage?: unknown;
 		includeBackorders?: unknown;
 		expiryDays?: unknown;
+		brochureSelections?: unknown;
 	};
 	let uploadedFiles: File[] = [];
 
@@ -75,7 +135,8 @@ export const POST: RequestHandler = async ({ locals, request, url }) => {
 			subject: readFormString(formData, 'subject'),
 			personalMessage: readFormString(formData, 'personalMessage'),
 			includeBackorders: rawIncludeBackorders === 'true' || rawIncludeBackorders === '1',
-			expiryDays: readFormString(formData, 'expiryDays')
+			expiryDays: readFormString(formData, 'expiryDays'),
+			brochureSelections: readFormString(formData, 'brochureSelections')
 		};
 
 		uploadedFiles = formData
@@ -212,6 +273,115 @@ export const POST: RequestHandler = async ({ locals, request, url }) => {
 	const customSubject = typeof body?.subject === 'string' ? body.subject.trim() : '';
 	const expiryDays = normalizeQuoteApprovalExpiryDays(body?.expiryDays);
 
+	const brochureSelections = parseBrochureSelections(body?.brochureSelections);
+	const loadedBrochures =
+		brochureSelections.length > 0
+			? await getBrochuresByIds(
+					supabase,
+					brochureSelections.map((entry) => entry.brochureId),
+					{ activeOnly: true }
+				)
+			: [];
+	const brochureById = new Map(loadedBrochures.map((b) => [b.id, b]));
+	const selectedBrochuresForPlan = brochureSelections
+		.map((entry) => {
+			const brochure = brochureById.get(entry.brochureId);
+			return brochure ? { brochure, forceLink: entry.forceLink } : null;
+		})
+		.filter((item): item is NonNullable<typeof item> => Boolean(item));
+
+	const brochureDeliveryPlan = resolveQuoteBrochureDeliveryPlan({
+		selectedBrochures: selectedBrochuresForPlan,
+		localAttachmentsTotalBytes: userAttachmentsTotalBytes
+	});
+
+	const usedAttachmentNames = new Set(
+		userEmailAttachments.map((item) => item.name.toLowerCase())
+	);
+	const emailBrochureLinks: CustomerQuoteBrochureLink[] = [];
+	const attachedBrochureSnapshots: QuoteBrochureSnapshot[] = [];
+	const historyBrochureLinks: Array<{
+		id: number;
+		title: string;
+		fileName: string;
+		fileSize: number;
+	}> = [];
+
+	for (const planItem of brochureDeliveryPlan.items) {
+		const b = planItem.brochure;
+		let attachedSuccessfully = false;
+
+		if (planItem.deliveryMode === 'attachment') {
+			try {
+				const fileRes = await fetch(b.fileUrl, {
+					method: 'GET',
+					signal: AbortSignal.timeout(10_000)
+				});
+				if (fileRes.ok) {
+					const bytes = new Uint8Array(await fileRes.arrayBuffer());
+					if (
+						bytes.byteLength > 0 &&
+						userAttachmentsTotalBytes + bytes.byteLength <= QUOTE_ATTACHMENT_MAX_TOTAL_BYTES
+					) {
+						const uniqueName = resolveUniqueAttachmentName(b.fileName, usedAttachmentNames);
+						userAttachmentsTotalBytes += bytes.byteLength;
+						userEmailAttachments.push({
+							name: uniqueName,
+							contentType: b.contentType,
+							content: bytes
+						});
+						attachmentHistoryItems.push({
+							name: uniqueName,
+							contentType: b.contentType,
+							size: bytes.byteLength
+						});
+						attachedBrochureSnapshots.push({
+							id: b.id,
+							title: b.title,
+							fileName: b.fileName,
+							fileUrl: b.fileUrl,
+							contentType: b.contentType,
+							fileSize: b.fileSize,
+							category: b.category,
+							thumbnailUrl: b.thumbnailUrl,
+							deliveryMode: 'attachment'
+						});
+						attachedSuccessfully = true;
+					}
+				}
+			} catch {
+				// Gracefully fall back to download link when brochure fetch fails or times out
+			}
+		}
+
+		if (!attachedSuccessfully) {
+			emailBrochureLinks.push({
+				title: b.title,
+				fileName: b.fileName,
+				fileUrl: b.fileUrl,
+				fileSize: b.fileSize,
+				category: b.category
+			});
+			historyBrochureLinks.push({
+				id: b.id,
+				title: b.title,
+				fileName: b.fileName,
+				fileSize: b.fileSize
+			});
+			attachedBrochureSnapshots.push({
+				id: b.id,
+				title: b.title,
+				fileName: b.fileName,
+				fileUrl: b.fileUrl,
+				contentType: b.contentType,
+				fileSize: b.fileSize,
+				category: b.category,
+				thumbnailUrl: b.thumbnailUrl,
+				deliveryMode: 'link'
+			});
+		}
+	}
+
 	const sentDate = new Date();
 	const sentAt = sentDate.toISOString();
 	const expiresAt = computeQuoteApprovalExpiryIso(expiryDays, sentDate);
@@ -258,7 +428,8 @@ export const POST: RequestHandler = async ({ locals, request, url }) => {
 			approvalUrl,
 			approvalExpiresAt: expiresAt,
 			inlineImageCidByUrl: cidByUrl,
-			logoCid: includedLogoCid
+			logoCid: includedLogoCid,
+			brochureLinks: emailBrochureLinks
 		})
 	);
 
@@ -297,6 +468,7 @@ export const POST: RequestHandler = async ({ locals, request, url }) => {
 				ccRecipients,
 				subject: rendered.subject,
 				...(attachmentHistoryItems.length > 0 ? { attachments: attachmentHistoryItems } : {}),
+				...(historyBrochureLinks.length > 0 ? { brochureLinks: historyBrochureLinks } : {}),
 				error: message
 			}
 		});
@@ -351,6 +523,7 @@ export const POST: RequestHandler = async ({ locals, request, url }) => {
 		token_hash: tokenHash,
 		quote_snapshot_hash: quoteSnapshotHash,
 		included_backorders: includeBackorders,
+		attached_brochures: attachedBrochureSnapshots as unknown as NonNullable<Json>,
 		sent_to_emails: allRecipients,
 		sent_from_email: preview.sender.fromEmail,
 		sent_by: user.id,
@@ -368,10 +541,18 @@ export const POST: RequestHandler = async ({ locals, request, url }) => {
 		updateResult.error ? `failed to update quote timestamp (${updateResult.error.message})` : null
 	].filter((item): item is string => Boolean(item));
 
-	const attachmentSummary =
-		attachmentHistoryItems.length > 0
-			? ` with ${attachmentHistoryItems.length} attachment${attachmentHistoryItems.length === 1 ? '' : 's'}`
-			: '';
+	const summaryExtras: string[] = [];
+	if (attachmentHistoryItems.length > 0) {
+		summaryExtras.push(
+			`${attachmentHistoryItems.length} attachment${attachmentHistoryItems.length === 1 ? '' : 's'}`
+		);
+	}
+	if (historyBrochureLinks.length > 0) {
+		summaryExtras.push(
+			`${historyBrochureLinks.length} brochure link${historyBrochureLinks.length === 1 ? '' : 's'}`
+		);
+	}
+	const attachmentSummary = summaryExtras.length > 0 ? ` with ${summaryExtras.join(' and ')}` : '';
 
 	await recordOrderHistoryEvent(supabase, {
 		orderId,
@@ -391,6 +572,7 @@ export const POST: RequestHandler = async ({ locals, request, url }) => {
 			includedBackorders: includeBackorders,
 			expiresAt,
 			...(attachmentHistoryItems.length > 0 ? { attachments: attachmentHistoryItems } : {}),
+			...(historyBrochureLinks.length > 0 ? { brochureLinks: historyBrochureLinks } : {}),
 			...(warnings.length > 0 ? { warnings } : {})
 		}
 	});
@@ -402,6 +584,7 @@ export const POST: RequestHandler = async ({ locals, request, url }) => {
 		sentTo: recordedTo,
 		fromEmail: preview.sender.fromEmail,
 		attachmentCount: userEmailAttachments.length,
+		brochureCount: attachedBrochureSnapshots.length,
 		warning: warnings.length > 0 ? `Email sent, but ${warnings.join('; ')}.` : null
 	});
 };

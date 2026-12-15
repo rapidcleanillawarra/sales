@@ -1,11 +1,13 @@
 <script lang="ts">
 	import { enhance } from '$app/forms';
+	import { getBrochureFileTypeBadge } from '#lib/orders/brochures.ts';
 	import { resolveGrandTotalTaxLabel } from '#lib/orders/constants.ts';
 	import type { CustomerQuoteAddress } from '#lib/orders/customer-quote-email.ts';
 	import {
 		resolveEmailCompanyName,
 		sanitizeEmailWebsiteUrl
 	} from '#lib/orders/email-branding.ts';
+	import { formatAttachmentFileSize } from '#lib/orders/quote-attachments.ts';
 	import {
 		formatSydneyDateTime,
 		type QuoteResponseAction
@@ -616,6 +618,51 @@
 					{/if}
 				</div>
 			</section>
+
+			{#if (approval.attachedBrochures?.length ?? 0) > 0}
+				<section class="rounded-2xl border border-slate-200 bg-white p-6 shadow-xs">
+					<h2 class="text-base font-bold text-slate-900">Brochures &amp; Product Sheets</h2>
+					<p class="mt-1 text-xs text-slate-500">
+						View or download supporting product catalogues, specifications, and sheets for this quote.
+					</p>
+					<div class="mt-4 grid gap-3 sm:grid-cols-2">
+						{#each approval.attachedBrochures ?? [] as brochure (brochure.id)}
+							{@const badge = getBrochureFileTypeBadge(brochure.contentType, brochure.fileName)}
+							<div class="flex items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50/60 p-3">
+								<div class="flex min-w-0 items-center gap-3">
+									{#if brochure.thumbnailUrl}
+										<img
+											src={brochure.thumbnailUrl}
+											alt={brochure.title}
+											class="h-12 w-12 shrink-0 rounded-lg border border-slate-200 bg-white object-cover"
+										/>
+									{:else}
+										<span class="inline-flex h-12 w-12 shrink-0 items-center justify-center rounded-lg border text-[11px] font-bold {badge.colorClass}">
+											{badge.label}
+										</span>
+									{/if}
+									<div class="min-w-0">
+										<div class="truncate text-sm font-semibold text-slate-900" title={brochure.title}>
+											{brochure.title}
+										</div>
+										<div class="mt-0.5 truncate text-xs text-slate-500">
+											{brochure.category ? `${brochure.category} · ` : ''}{formatAttachmentFileSize(brochure.fileSize)}
+										</div>
+									</div>
+								</div>
+								<a
+									href={brochure.fileUrl}
+									target="_blank"
+									rel="noopener noreferrer"
+									class="inline-flex shrink-0 items-center justify-center rounded-lg bg-emerald-700 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-emerald-800"
+								>
+									View / Download
+								</a>
+							</div>
+						{/each}
+					</div>
+				</section>
+			{/if}
 
 			<!-- Response Form (Only when valid) -->
 			{#if data.state === 'valid'}

@@ -3,6 +3,12 @@
 	import { fade, fly } from 'svelte/transition';
 	import { resolveGrandTotalTaxLabel } from '#lib/orders/constants.ts';
 	import {
+		getBrochureFileTypeBadge,
+		partitionSuggestedBrochures,
+		resolveQuoteBrochureDeliveryPlan,
+		type BrochureRecord
+	} from '#lib/orders/brochures.ts';
+	import {
 		buildCustomerQuoteEmail,
 		toCustomerQuoteEmailContext,
 		type CustomerQuotePreviewData,
@@ -31,6 +37,7 @@
 		sentTo: string;
 		fromEmail: string;
 		attachmentCount?: number;
+		brochureCount?: number;
 		warning: string | null;
 	}
 
@@ -72,6 +79,11 @@
 	let attachmentError = $state<string | null>(null);
 	let isDraggingFiles = $state(false);
 	let fileInputEl = $state<HTMLInputElement | null>(null);
+	let libraryBrochures = $state<BrochureRecord[]>([]);
+	let brochuresLoading = $state(false);
+	let brochuresError = $state<string | null>(null);
+	let brochureSearch = $state('');
+	let selectedBrochureEntries = $state<Array<{ brochureId: number; forceLink: boolean }>>([]);
 
 	let wasOpen = false;
 	let initializedForOrderId: number | null = null;
@@ -95,6 +107,29 @@
 		}
 	}
 
+	async function loadLibraryBrochures() {
+		brochuresLoading = true;
+		brochuresError = null;
+		try {
+			const res = await fetch('/admin/brochures/api/list');
+			const payload = (await res.json().catch(() => ({}))) as {
+				ok?: boolean;
+				brochures?: BrochureRecord[];
+				error?: string;
+			};
+			if (!res.ok || !payload.ok || !Array.isArray(payload.brochures)) {
+				brochuresError = payload.error || 'Could not load brochures library.';
+				return;
+			}
+			libraryBrochures = payload.brochures;
+		} catch (err) {
+			brochuresError =
+				err instanceof Error ? err.message : 'Network error while loading brochures.';
+		} finally {
+			brochuresLoading = false;
+		}
+	}
+
 	onDestroy(() => {
 		revokePreviewUrls(attachedFiles);
 	});
@@ -110,7 +145,12 @@
 			includeBackorders = previewData.backorders.length > 0;
 			expiryDays = DEFAULT_QUOTE_APPROVAL_EXPIRY_DAYS;
 			sendError = null;
-			untrack(() => clearAttachments());
+			brochureSearch = '';
+			selectedBrochureEntries = [];
+			untrack(() => {
+				clearAttachments();
+				void loadLibraryBrochures();
+			});
 		} else if (!open && wasOpen) {
 			wasOpen = false;
 		}
@@ -131,8 +171,55 @@
 	const totalAttachmentBytes = $derived(
 		attachedFiles.reduce((sum, item) => sum + item.size, 0)
 	);
+	const orderSkus = $derived([
+		...previewData.lines.map((line) => line.sku),
+		...(includeBackorders
+			? previewData.backorders.flatMap((group) => group.lines.map((line) => line.sku))
+			: [])
+	]);
+	const filteredLibraryBrochures = $derived.by(() => {
+		const q = brochureSearch.trim().toLowerCase();
+		if (!q) return libraryBrochures;
+		return libraryBrochures.filter(
+			(b) =>
+				b.title.toLowerCase().includes(q) ||
+				b.category.toLowerCase().includes(q) ||
+				b.brand.toLowerCase().includes(q) ||
+				b.fileName.toLowerCase().includes(q) ||
+				b.tags.some((t) => t.toLowerCase().includes(q)) ||
+				b.linkedSkus.some((s) => s.toLowerCase().includes(q))
+		);
+	});
+	const partitionedBrochures = $derived(
+		partitionSuggestedBrochures(filteredLibraryBrochures, orderSkus)
+	);
+	const brochureById = $derived(new Map(libraryBrochures.map((b) => [b.id, b])));
+	const selectedBrochureIdSet = $derived(
+		new Set(selectedBrochureEntries.map((entry) => entry.brochureId))
+	);
+	const deliveryPlan = $derived(
+		resolveQuoteBrochureDeliveryPlan({
+			selectedBrochures: selectedBrochureEntries
+				.map((entry) => {
+					const brochure = brochureById.get(entry.brochureId);
+					return brochure ? { brochure, forceLink: entry.forceLink } : null;
+				})
+				.filter((item): item is { brochure: BrochureRecord; forceLink: boolean } => Boolean(item)),
+			localAttachmentsTotalBytes: totalAttachmentBytes
+		})
+	);
+	const combinedAttachmentBytes = $derived(deliveryPlan.totalAttachmentBytes);
 	const attachmentPercent = $derived(
-		Math.min(100, Math.round((totalAttachmentBytes / QUOTE_ATTACHMENT_MAX_TOTAL_BYTES) * 100))
+		Math.min(100, Math.round((combinedAttachmentBytes / QUOTE_ATTACHMENT_MAX_TOTAL_BYTES) * 100))
+	);
+	const emailBrochureLinks = $derived(
+		deliveryPlan.linkedBrochures.map((item) => ({
+			title: item.brochure.title,
+			fileName: item.brochure.fileName,
+			fileUrl: item.brochure.fileUrl,
+			fileSize: item.brochure.fileSize,
+			category: item.brochure.category
+		}))
 	);
 	const canSubmit = $derived(
 		!sending &&
@@ -151,7 +238,8 @@
 				personalMessage: personalMessageInput,
 				includeBackorders,
 				approvalUrl: '#preview-approval-link',
-				approvalExpiresAt: previewExpiryIso
+				approvalExpiresAt: previewExpiryIso,
+				brochureLinks: emailBrochureLinks
 			})
 		)
 	);
@@ -185,6 +273,24 @@
 			minimumFractionDigits: 2,
 			maximumFractionDigits: 2
 		})}`;
+	}
+
+	function toggleBrochureSelection(brochureId: number) {
+		if (sending) return;
+		if (selectedBrochureIdSet.has(brochureId)) {
+			selectedBrochureEntries = selectedBrochureEntries.filter(
+				(entry) => entry.brochureId !== brochureId
+			);
+		} else {
+			selectedBrochureEntries = [...selectedBrochureEntries, { brochureId, forceLink: false }];
+		}
+	}
+
+	function toggleBrochureForceLink(brochureId: number) {
+		if (sending) return;
+		selectedBrochureEntries = selectedBrochureEntries.map((entry) =>
+			entry.brochureId === brochureId ? { ...entry, forceLink: !entry.forceLink } : entry
+		);
 	}
 
 	function removeAttachment(id: string) {
@@ -339,8 +445,13 @@
 			for (const attachment of attachedFiles) {
 				formData.append(QUOTE_ATTACHMENT_FIELD_NAME, attachment.file, attachment.name);
 			}
+			if (selectedBrochureEntries.length > 0) {
+				formData.set('brochureSelections', JSON.stringify(selectedBrochureEntries));
+			}
 
-			const sentAttachmentCount = attachedFiles.length;
+			const sentAttachmentCount =
+				attachedFiles.length + deliveryPlan.attachedBrochures.length;
+			const sentBrochureCount = selectedBrochureEntries.length;
 			const res = await fetch('/admin/orders/api/send-quote', {
 				method: 'POST',
 				body: formData
@@ -352,6 +463,7 @@
 				sentTo?: string;
 				fromEmail?: string;
 				attachmentCount?: number;
+				brochureCount?: number;
 				warning?: string | null;
 				error?: string;
 			};
@@ -362,6 +474,7 @@
 			}
 
 			clearAttachments();
+			selectedBrochureEntries = [];
 			open = false;
 			if (onSent) {
 				await onSent({
@@ -369,6 +482,7 @@
 					sentTo: payload.sentTo ?? parsedTo.recipients.join(', '),
 					fromEmail: payload.fromEmail ?? previewData.sender.fromEmail,
 					attachmentCount: payload.attachmentCount ?? sentAttachmentCount,
+					brochureCount: payload.brochureCount ?? sentBrochureCount,
 					warning: payload.warning ?? null
 				});
 			}
@@ -594,15 +708,224 @@
 							></textarea>
 						</div>
 
+						<!-- Brochures from Library -->
+						<div class="sm:col-span-2">
+							<div class="flex flex-wrap items-center justify-between gap-2">
+								<div class="text-xs font-medium text-slate-700">
+									Brochures from Library <span class="font-normal text-slate-400">(optional)</span>
+								</div>
+								<div class="flex items-center gap-3 text-[11px]">
+									{#if selectedBrochureEntries.length > 0}
+										<button
+											type="button"
+											disabled={sending}
+											onclick={() => (selectedBrochureEntries = [])}
+											class="font-medium text-red-600 hover:underline disabled:opacity-50"
+										>
+											Clear brochures ({selectedBrochureEntries.length})
+										</button>
+									{/if}
+									<a
+										href="/admin/brochures"
+										target="_blank"
+										rel="noopener noreferrer"
+										class="font-medium text-indigo-700 hover:underline"
+									>
+										Manage Library
+									</a>
+								</div>
+							</div>
+
+							<div class="mt-1.5 rounded-lg border border-slate-200 bg-slate-50/60 p-3">
+								{#if brochuresLoading}
+									<p class="text-xs text-slate-500">Loading brochures library...</p>
+								{:else if brochuresError}
+									<div class="flex items-center justify-between gap-2 text-xs text-red-700">
+										<span>{brochuresError}</span>
+										<button
+											type="button"
+											onclick={() => void loadLibraryBrochures()}
+											class="font-semibold underline"
+										>
+											Retry
+										</button>
+									</div>
+								{:else if libraryBrochures.length === 0}
+									<p class="text-xs text-slate-500">
+										No active brochures in the library yet.{' '}
+										<a href="/admin/brochures" target="_blank" rel="noopener noreferrer" class="font-medium text-indigo-700 underline">
+											Upload brochures
+										</a>
+										{' '}to reuse them across quotes.
+									</p>
+								{:else}
+									<input
+										type="search"
+										bind:value={brochureSearch}
+										disabled={sending}
+										placeholder="Search brochures by title, SKU, brand, or tag..."
+										class="block w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-emerald-600 focus:outline-none"
+									/>
+
+									<div class="mt-2.5 max-h-48 space-y-2.5 overflow-y-auto pr-0.5">
+										{#if partitionedBrochures.suggested.length > 0}
+											<div>
+												<div class="mb-1 text-[10px] font-bold tracking-wider text-emerald-700 uppercase">
+													Suggested for this quote
+												</div>
+												<div class="space-y-1">
+													{#each partitionedBrochures.suggested as brochure (brochure.id)}
+														{@const selected = selectedBrochureIdSet.has(brochure.id)}
+														{@const matchedSkus = partitionedBrochures.matchedSkusByBrochureId[brochure.id] ?? []}
+														{@const badge = getBrochureFileTypeBadge(brochure.contentType, brochure.fileName)}
+														<button
+															type="button"
+															disabled={sending}
+															onclick={() => toggleBrochureSelection(brochure.id)}
+															class="flex w-full items-center justify-between gap-2 rounded-lg border px-2.5 py-2 text-left text-xs transition-colors {selected
+																? 'border-emerald-400 bg-emerald-50/80'
+																: 'border-emerald-200/80 bg-white hover:bg-emerald-50/40'}"
+														>
+															<div class="flex min-w-0 items-center gap-2">
+																<span class="inline-flex h-6 w-8 shrink-0 items-center justify-center rounded border text-[9px] font-bold {badge.colorClass}">
+																	{badge.label}
+																</span>
+																<div class="min-w-0">
+																	<div class="truncate font-semibold text-slate-900">{brochure.title}</div>
+																	<div class="flex flex-wrap items-center gap-1 text-[10px] text-slate-500">
+																		<span>{brochure.category}</span>
+																		<span>· {formatAttachmentFileSize(brochure.fileSize)}</span>
+																		{#each matchedSkus as sku (sku)}
+																			<span class="rounded bg-emerald-100 px-1 py-0.2 font-mono font-semibold text-emerald-800">
+																				{sku}
+																			</span>
+																		{/each}
+																	</div>
+																</div>
+															</div>
+															<span class="shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold {selected
+																? 'bg-emerald-700 text-white'
+																: 'bg-slate-100 text-slate-700'}">
+																{selected ? '✓ Added' : '+ Add'}
+															</span>
+														</button>
+													{/each}
+												</div>
+											</div>
+										{/if}
+
+										{#if partitionedBrochures.other.length > 0}
+											<div>
+												{#if partitionedBrochures.suggested.length > 0}
+													<div class="mb-1 text-[10px] font-bold tracking-wider text-slate-500 uppercase">
+														All Library Brochures
+													</div>
+												{/if}
+												<div class="space-y-1">
+													{#each partitionedBrochures.other as brochure (brochure.id)}
+														{@const selected = selectedBrochureIdSet.has(brochure.id)}
+														{@const badge = getBrochureFileTypeBadge(brochure.contentType, brochure.fileName)}
+														<button
+															type="button"
+															disabled={sending}
+															onclick={() => toggleBrochureSelection(brochure.id)}
+															class="flex w-full items-center justify-between gap-2 rounded-lg border px-2.5 py-2 text-left text-xs transition-colors {selected
+																? 'border-emerald-400 bg-emerald-50/80'
+																: 'border-slate-200 bg-white hover:bg-slate-50'}"
+														>
+															<div class="flex min-w-0 items-center gap-2">
+																<span class="inline-flex h-6 w-8 shrink-0 items-center justify-center rounded border text-[9px] font-bold {badge.colorClass}">
+																	{badge.label}
+																</span>
+																<div class="min-w-0">
+																	<div class="truncate font-medium text-slate-900">{brochure.title}</div>
+																	<div class="truncate text-[10px] text-slate-500">
+																		{brochure.category}{brochure.brand ? ` · ${brochure.brand}` : ''} · {formatAttachmentFileSize(brochure.fileSize)}
+																	</div>
+																</div>
+															</div>
+															<span class="shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold {selected
+																? 'bg-emerald-700 text-white'
+																: 'bg-slate-100 text-slate-700'}">
+																{selected ? '✓ Added' : '+ Add'}
+															</span>
+														</button>
+													{/each}
+												</div>
+											</div>
+										{:else if partitionedBrochures.suggested.length === 0}
+											<p class="py-2 text-center text-xs text-slate-500">
+												No brochures match "{brochureSearch}".
+											</p>
+										{/if}
+									</div>
+
+									{#if deliveryPlan.items.length > 0}
+										<div class="mt-3 space-y-1.5 border-t border-slate-200 pt-2.5">
+											<div class="text-[11px] font-semibold text-slate-700">
+												Selected Brochures ({deliveryPlan.items.length}) — also downloadable on the quote page
+											</div>
+											{#each deliveryPlan.items as item (item.brochure.id)}
+												<div class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs">
+													<div class="min-w-0 flex-1">
+														<div class="flex flex-wrap items-center gap-1.5">
+															<span class="truncate font-medium text-slate-900">{item.brochure.title}</span>
+															<span class="text-[11px] text-slate-500">({formatAttachmentFileSize(item.brochure.fileSize)})</span>
+															{#if item.deliveryMode === 'attachment'}
+																<span class="rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-700 ring-1 ring-emerald-600/20 ring-inset">
+																	Email attachment
+																</span>
+															{:else}
+																<span class="rounded-full bg-indigo-50 px-2 py-0.5 text-[10px] font-semibold text-indigo-700 ring-1 ring-indigo-600/20 ring-inset">
+																	Download link
+																</span>
+															{/if}
+														</div>
+														{#if item.autoLinkedDueToSize}
+															<p class="mt-0.5 text-[10px] text-slate-500">
+																Sent as download link because remaining 2.50 MB email attachment budget is full.
+															</p>
+														{/if}
+													</div>
+
+													<div class="flex items-center gap-2">
+														{#if item.canAttachAsFile}
+															<button
+																type="button"
+																disabled={sending}
+																onclick={() => toggleBrochureForceLink(item.brochure.id)}
+																class="text-[11px] font-medium text-indigo-700 hover:underline disabled:opacity-50"
+															>
+																{item.forceLink ? 'Attach file' : 'Send as link'}
+															</button>
+														{/if}
+														<button
+															type="button"
+															disabled={sending}
+															onclick={() => toggleBrochureSelection(item.brochure.id)}
+															aria-label={`Remove ${item.brochure.title}`}
+															class="text-slate-400 hover:text-red-600 disabled:opacity-50"
+														>
+															&times;
+														</button>
+													</div>
+												</div>
+											{/each}
+										</div>
+									{/if}
+								{/if}
+							</div>
+						</div>
+
 						<!-- Attachments Picker -->
 						<div class="sm:col-span-2">
 							<div class="flex flex-wrap items-center justify-between gap-2">
 								<label for="quote-attachments-input" class="block text-xs font-medium text-slate-700">
-									Attachments <span class="font-normal text-slate-400">(optional)</span>
+									Additional File Attachments <span class="font-normal text-slate-400">(optional)</span>
 								</label>
 								<div class="flex items-center gap-2.5 text-[11px] text-slate-500">
 									<span>
-										{attachedFiles.length} / {QUOTE_ATTACHMENT_MAX_FILES} files · {formatAttachmentFileSize(totalAttachmentBytes)} / {formatAttachmentFileSize(QUOTE_ATTACHMENT_MAX_TOTAL_BYTES)}
+										{attachedFiles.length} / {QUOTE_ATTACHMENT_MAX_FILES} files · {formatAttachmentFileSize(combinedAttachmentBytes)} / {formatAttachmentFileSize(QUOTE_ATTACHMENT_MAX_TOTAL_BYTES)} email budget
 									</span>
 									{#if attachedFiles.length > 0}
 										<button
@@ -650,7 +973,7 @@
 								</p>
 							</button>
 
-							{#if attachedFiles.length > 0}
+							{#if attachedFiles.length > 0 || deliveryPlan.attachedBrochures.length > 0}
 								<div class="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-slate-200">
 									<div
 										class="h-full rounded-full transition-all {attachmentPercent >= 80 ? 'bg-amber-500' : 'bg-emerald-600'}"
@@ -750,17 +1073,40 @@
 							<span class="font-medium text-slate-700">Subject:</span>
 							<span class="ml-1 font-medium text-slate-900">{renderedPreview.subject}</span>
 						</div>
-						{#if attachedFiles.length > 0}
-							<div class="flex flex-wrap items-center gap-1.5 border-b border-slate-200 bg-slate-50/70 px-3.5 py-2 text-[11px] text-slate-600">
-								<span class="font-medium text-slate-700">
-									Attachments ({attachedFiles.length}):
-								</span>
-								{#each attachedFiles as item (item.id)}
-									<span class="inline-flex max-w-full items-center gap-1 rounded-full border border-slate-200 bg-white px-2 py-0.5 text-[11px] text-slate-700">
-										<span class="truncate max-w-[180px]" title={item.name}>{item.name}</span>
-										<span class="shrink-0 text-slate-400">({formatAttachmentFileSize(item.size)})</span>
-									</span>
-								{/each}
+						{#if attachedFiles.length > 0 || deliveryPlan.attachedBrochures.length > 0 || deliveryPlan.linkedBrochures.length > 0}
+							<div class="space-y-1 border-b border-slate-200 bg-slate-50/70 px-3.5 py-2 text-[11px] text-slate-600">
+								{#if attachedFiles.length > 0 || deliveryPlan.attachedBrochures.length > 0}
+									<div class="flex flex-wrap items-center gap-1.5">
+										<span class="font-medium text-slate-700">
+											Email Attachments ({attachedFiles.length + deliveryPlan.attachedBrochures.length}):
+										</span>
+										{#each attachedFiles as item (item.id)}
+											<span class="inline-flex max-w-full items-center gap-1 rounded-full border border-slate-200 bg-white px-2 py-0.5 text-[11px] text-slate-700">
+												<span class="max-w-[180px] truncate" title={item.name}>{item.name}</span>
+												<span class="shrink-0 text-slate-400">({formatAttachmentFileSize(item.size)})</span>
+											</span>
+										{/each}
+										{#each deliveryPlan.attachedBrochures as item (item.brochure.id)}
+											<span class="inline-flex max-w-full items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] text-emerald-800">
+												<span class="max-w-[180px] truncate" title={item.brochure.fileName}>{item.brochure.title}</span>
+												<span class="shrink-0 text-emerald-600">({formatAttachmentFileSize(item.brochure.fileSize)})</span>
+											</span>
+										{/each}
+									</div>
+								{/if}
+								{#if deliveryPlan.linkedBrochures.length > 0}
+									<div class="flex flex-wrap items-center gap-1.5">
+										<span class="font-medium text-indigo-700">
+											Brochure Links ({deliveryPlan.linkedBrochures.length}):
+										</span>
+										{#each deliveryPlan.linkedBrochures as item (item.brochure.id)}
+											<span class="inline-flex max-w-full items-center gap-1 rounded-full border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-[11px] text-indigo-800">
+												<span class="max-w-[180px] truncate" title={item.brochure.title}>{item.brochure.title}</span>
+												<span class="shrink-0 text-indigo-500">({formatAttachmentFileSize(item.brochure.fileSize)})</span>
+											</span>
+										{/each}
+									</div>
+								{/if}
 							</div>
 						{/if}
 						<iframe

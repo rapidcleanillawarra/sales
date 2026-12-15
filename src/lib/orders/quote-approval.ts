@@ -1,4 +1,5 @@
 import type { CustomerQuotePreviewData } from './customer-quote-email.ts';
+import type { QuoteBrochureSnapshot } from './brochures.ts';
 import { extractFirstName, resolveGrandTotalTaxLabel, type OrderType } from './constants.ts';
 import {
 	renderEmailBrandBarTableRow,
@@ -42,6 +43,7 @@ export interface OrderQuoteApprovalSummary {
 	respondedAt: string | null;
 	respondedByName: string | null;
 	responseNote: string | null;
+	attachedBrochures?: QuoteBrochureSnapshot[];
 	createdAt: string;
 }
 

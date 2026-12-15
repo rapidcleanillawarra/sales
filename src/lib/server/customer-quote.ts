@@ -5,6 +5,7 @@ import {
 	buildOrderCustomerDisplayName,
 	type OrderType
 } from '#lib/orders/constants.ts';
+import { normalizeQuoteBrochureSnapshots } from '#lib/orders/brochures.ts';
 import {
 	buildDefaultCustomerQuoteSubject,
 	resolveCustomerQuoteSender,
@@ -486,6 +487,7 @@ function mapOrderQuoteApprovalRow(row: QuoteApprovalRow): OrderQuoteApprovalSumm
 		respondedAt: row.responded_at ?? row.approved_at,
 		respondedByName: row.responded_by_name ?? row.approved_by_name,
 		responseNote: row.response_note ?? row.approval_note,
+		attachedBrochures: normalizeQuoteBrochureSnapshots(row.attached_brochures),
 		createdAt: row.created_at
 	};
 }

@@ -405,13 +405,19 @@
 		sentTo: string;
 		fromEmail: string;
 		attachmentCount?: number;
+		brochureCount?: number;
 		warning: string | null;
 	}) {
-		const attachmentSuffix =
-			result.attachmentCount && result.attachmentCount > 0
-				? ` · ${result.attachmentCount} attachment${result.attachmentCount === 1 ? '' : 's'}`
-				: '';
-		toast.success(`Quote sent to ${result.sentTo}`, `From ${result.fromEmail}${attachmentSuffix}`);
+		const parts = [`From ${result.fromEmail}`];
+		if (result.attachmentCount && result.attachmentCount > 0) {
+			parts.push(
+				`${result.attachmentCount} attachment${result.attachmentCount === 1 ? '' : 's'}`
+			);
+		}
+		if (result.brochureCount && result.brochureCount > 0) {
+			parts.push(`${result.brochureCount} brochure${result.brochureCount === 1 ? '' : 's'}`);
+		}
+		toast.success(`Quote sent to ${result.sentTo}`, parts.join(' · '));
 		if (result.warning) {
 			toast.warning('Quote tracking warning', result.warning);
 		}

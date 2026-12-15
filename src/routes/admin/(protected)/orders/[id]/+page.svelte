@@ -391,6 +391,10 @@
 				return 'bg-teal-50 text-teal-700 ring-teal-600/20';
 			case 'Quote':
 				return 'bg-cyan-50 text-cyan-700 ring-cyan-600/20';
+			case 'Quote Sent':
+				return 'bg-violet-50 text-violet-700 ring-violet-600/20';
+			case 'Quote Adjustment':
+				return 'bg-rose-50 text-rose-700 ring-rose-600/20';
 			case 'Backorder':
 				return 'bg-orange-50 text-orange-700 ring-orange-600/20';
 			case 'For Review':
@@ -1081,7 +1085,7 @@
 			<p class="mt-2 text-sm text-slate-600">
 				This will update Maropost order{' '}
 				<span class="font-mono font-semibold text-slate-900">{data.maropostOrderId}</span> from{' '}
-				<span class="font-semibold text-cyan-700">Quote</span> to{' '}
+				<span class="font-semibold text-cyan-700">{data.status}</span> to{' '}
 				<span class="font-semibold text-indigo-700">New</span> in both Maropost and this app. Save
 				any unsaved form edits before continuing.
 			</p>

@@ -281,6 +281,10 @@
 				return 'bg-teal-50 text-teal-700 ring-teal-600/20';
 			case 'Quote':
 				return 'bg-cyan-50 text-cyan-700 ring-cyan-600/20';
+			case 'Quote Sent':
+				return 'bg-violet-50 text-violet-700 ring-violet-600/20';
+			case 'Quote Adjustment':
+				return 'bg-rose-50 text-rose-700 ring-rose-600/20';
 			case 'Backorder':
 				return 'bg-orange-50 text-orange-700 ring-orange-600/20';
 			case 'For Review':
@@ -406,7 +410,7 @@
 	<!-- Quick Status Queue Tabs -->
 	<div class="flex flex-wrap items-center justify-between gap-2">
 		<div class="flex flex-wrap items-center gap-2">
-			{#each ['', 'For Review', 'Under Review', 'Quote Ready', 'Quote', 'Backorder'] as quickStatus (quickStatus || 'ALL')}
+			{#each ['', 'For Review', 'Under Review', 'Quote Ready', 'Quote', 'Quote Sent', 'Quote Adjustment', 'Backorder'] as quickStatus (quickStatus || 'ALL')}
 				{@const isSelected = data.filters.status === quickStatus}
 				<a
 					href={buildStatusTabHref(quickStatus)}

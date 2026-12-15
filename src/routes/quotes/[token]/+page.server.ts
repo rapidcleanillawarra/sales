@@ -586,6 +586,11 @@ export const actions: Actions = {
 			});
 		}
 
+		const { error: statusUpdateError } = await adminClient
+			.from('orders')
+			.update({ status: 'Quote Adjustment' })
+			.eq('id', resolved.lookup.approval.orderId);
+
 		const { branding: companyBranding, attachments: emailAttachments } =
 			await resolveQuoteResponseBranding(resolved.lookup.preview.companyBranding);
 
@@ -640,6 +645,17 @@ export const actions: Actions = {
 					approvalId: resolved.lookup.approval.id,
 					quoteLogId: resolved.lookup.approval.quoteLogId,
 					responseAction: 'adjust',
+					...(!statusUpdateError && resolved.lookup.orderStatus !== 'Quote Adjustment'
+						? {
+								previousStatus: resolved.lookup.orderStatus,
+								nextStatus: 'Quote Adjustment'
+							}
+						: {}),
+					...(statusUpdateError
+						? {
+								warning: `failed to update order status to Quote Adjustment (${statusUpdateError.message})`
+							}
+						: {}),
 					note: adjustmentDetails
 				}
 			}

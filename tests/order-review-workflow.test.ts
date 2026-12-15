@@ -1010,9 +1010,11 @@ describe('Order email conversation helpers', () => {
 });
 
 describe('Customer quote email builder & sender resolution', () => {
-	it('only enables sending customer quotes for Quote Ready and Quote statuses', () => {
+	it('enables sending customer quotes for Quote Ready, Quote, Quote Sent, and Quote Adjustment statuses', () => {
 		assert.equal(canSendQuoteToCustomer('Quote Ready'), true);
 		assert.equal(canSendQuoteToCustomer('Quote'), true);
+		assert.equal(canSendQuoteToCustomer('Quote Sent'), true);
+		assert.equal(canSendQuoteToCustomer('Quote Adjustment'), true);
 		assert.equal(canSendQuoteToCustomer(' Quote Ready '), true);
 		assert.equal(canSendQuoteToCustomer('For Review'), false);
 		assert.equal(canSendQuoteToCustomer('Under Review'), false);

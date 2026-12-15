@@ -1122,7 +1122,11 @@
 			<!-- Sticky Footer -->
 			<div class="flex shrink-0 flex-wrap items-center justify-between gap-3 border-t border-slate-200 bg-white px-5 py-3.5">
 				<p class="text-xs text-slate-500">
-					Sending a quote is optional. Order status stays <span class="font-medium text-slate-700">{previewData.status}</span>.
+					{#if previewData.status === 'Quote Sent'}
+						Sending a quote is optional. Order status stays <span class="font-medium text-slate-700">Quote Sent</span>.
+					{:else}
+						Sending this quote will update the order status to <span class="font-medium text-slate-700">Quote Sent</span>.
+					{/if}
 				</p>
 				<div class="flex items-center gap-2.5">
 					<button

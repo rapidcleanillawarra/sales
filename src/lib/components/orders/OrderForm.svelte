@@ -38,7 +38,10 @@
 		findMissingRequiredCustomerAddressFields
 	} from '#lib/orders/customer-drawer.ts';
 	import { buildOrderErrorToastPayload, summarizeInvalidFieldLabels } from '#lib/orders/error-toast.ts';
-	import type { LinkedBackorderSummary } from '#lib/orders/maropost-order.ts';
+	import {
+		isMaropostQuoteSyncStatus,
+		type LinkedBackorderSummary
+	} from '#lib/orders/maropost-order.ts';
 	import type { ProductStockInfo } from '#lib/orders/product-stock.ts';
 	import { requiresRequestedLinePricing } from '#lib/orders/validation.ts';
 	import {
@@ -1298,7 +1301,7 @@
 			{/if}
 		{/if}
 
-		{#if mode === 'edit' && !readOnly && hasMaropostOrder && orderStatus === 'Quote'}
+		{#if mode === 'edit' && !readOnly && hasMaropostOrder && isMaropostQuoteSyncStatus(orderStatus)}
 			<div class="rounded-lg border border-cyan-200 bg-cyan-50/70 px-4 py-2.5 text-xs text-cyan-900">
 				Synced with <span class="font-semibold">Maropost</span>: address, note, and status edits update this Quote ID in place; line item, quantity, price, discount, or shipping changes create a new Maropost Quote ID and cancel the previous one.
 			</div>

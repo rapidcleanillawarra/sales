@@ -77,8 +77,17 @@ describe('isMaropostCustomerNotFoundMessage', () => {
 });
 
 describe('canSubmitOrderToMaropost', () => {
-	it('allows un-synced Quote Ready, Quote, Approved, Backorder, Pending, and New orders', () => {
-		for (const status of ['Quote Ready', 'Quote', 'Approved', 'Backorder', 'Pending', 'New']) {
+	it('allows un-synced Quote Ready, Quote, Quote Sent, Quote Adjustment, Approved, Backorder, Pending, and New orders', () => {
+		for (const status of [
+			'Quote Ready',
+			'Quote',
+			'Quote Sent',
+			'Quote Adjustment',
+			'Approved',
+			'Backorder',
+			'Pending',
+			'New'
+		]) {
 			assert.equal(canSubmitOrderToMaropost({ status, maropostOrderId: null }), true);
 		}
 	});
@@ -95,15 +104,13 @@ describe('canSubmitOrderToMaropost', () => {
 });
 
 describe('canConvertMaropostQuoteToNewOrder and buildMaropostChangeOrderStatusPayload', () => {
-	it('allows converting only when already synced to Maropost and local status is Quote', () => {
-		assert.equal(
-			canConvertMaropostQuoteToNewOrder({ status: 'Quote', maropostOrderId: '26-0015643' }),
-			true
-		);
-		assert.equal(
-			canConvertMaropostQuoteToNewOrder({ status: ' Quote ', maropostOrderId: ' 26-0015643 ' }),
-			true
-		);
+	it('allows converting when already synced to Maropost and local status is Quote, Quote Sent, or Quote Adjustment', () => {
+		for (const status of ['Quote', ' Quote ', 'Quote Sent', 'Quote Adjustment']) {
+			assert.equal(
+				canConvertMaropostQuoteToNewOrder({ status, maropostOrderId: ' 26-0015643 ' }),
+				true
+			);
+		}
 	});
 
 	it('blocks converting un-synced orders or non-Quote statuses', () => {
@@ -570,11 +577,27 @@ describe('computeDraftBackorderItems', () => {
 });
 
 describe('synced Maropost Quote classification and UpdateOrder builders', () => {
-	it('triggers quote re-sync only when already synced and either existing or effective status is Quote', () => {
+	it('triggers quote re-sync only when already synced and either existing or effective status is Quote, Quote Sent, or Quote Adjustment', () => {
 		assert.equal(
 			shouldSyncExistingMaropostQuoteOnSave({
 				existingStatus: 'Quote',
 				effectiveStatus: 'Quote',
+				existingMaropostOrderId: '26-0015643'
+			}),
+			true
+		);
+		assert.equal(
+			shouldSyncExistingMaropostQuoteOnSave({
+				existingStatus: 'Quote Sent',
+				effectiveStatus: 'Quote Adjustment',
+				existingMaropostOrderId: '26-0015643'
+			}),
+			true
+		);
+		assert.equal(
+			shouldSyncExistingMaropostQuoteOnSave({
+				existingStatus: 'Quote Adjustment',
+				effectiveStatus: 'Cancelled',
 				existingMaropostOrderId: '26-0015643'
 			}),
 			true
@@ -611,6 +634,8 @@ describe('synced Maropost Quote classification and UpdateOrder builders', () => 
 		assert.equal(parseMaropostOrderLineNumericId(4), 4);
 		assert.equal(parseMaropostOrderLineNumericId(''), null);
 		assert.equal(mapLocalStatusToMaropostOrderStatus('Approved'), 'New');
+		assert.equal(mapLocalStatusToMaropostOrderStatus('Quote Sent'), 'Quote');
+		assert.equal(mapLocalStatusToMaropostOrderStatus('Quote Adjustment'), 'Quote');
 		assert.equal(mapLocalStatusToMaropostOrderStatus('For Review'), null);
 	});
 
@@ -836,7 +861,16 @@ describe('Maropost source-of-truth pull-sync helpers and mappers', () => {
 			assert.equal(isOrderMaropostSourceOfTruth({ status, maropostOrderId: null }), false);
 			assert.equal(isOrderMaropostSourceOfTruth({ status, maropostOrderId: '   ' }), false);
 		}
-		for (const status of ['Quote', 'Quote Ready', 'Approved', 'Backorder', 'For Review', 'Under Review']) {
+		for (const status of [
+			'Quote',
+			'Quote Ready',
+			'Quote Sent',
+			'Quote Adjustment',
+			'Approved',
+			'Backorder',
+			'For Review',
+			'Under Review'
+		]) {
 			assert.equal(
 				isOrderMaropostSourceOfTruth({ status, maropostOrderId: '26-0015643' }),
 				false

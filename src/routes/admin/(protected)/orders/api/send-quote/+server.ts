@@ -261,7 +261,7 @@ export const POST: RequestHandler = async ({ locals, request, url }) => {
 	if (!canSendQuoteToCustomer(preview.status)) {
 		return json(
 			{
-				error: `Quotes can only be sent when status is "Quote Ready" or "Quote" (current status: "${preview.status}").`
+				error: `Quotes can only be sent when status is "Quote Ready", "Quote", "Quote Sent", or "Quote Adjustment" (current status: "${preview.status}").`
 			},
 			{ status: 400 }
 		);
@@ -510,6 +510,7 @@ export const POST: RequestHandler = async ({ locals, request, url }) => {
 		writer
 			.from('orders')
 			.update({
+				status: 'Quote Sent',
 				quote_sent_at: sentAt,
 				quote_sent_to: recordedTo,
 				quote_sent_by: user.id
@@ -538,7 +539,7 @@ export const POST: RequestHandler = async ({ locals, request, url }) => {
 		approvalInsertError
 			? `failed to save quote approval link (${approvalInsertError.message})`
 			: null,
-		updateResult.error ? `failed to update quote timestamp (${updateResult.error.message})` : null
+		updateResult.error ? `failed to update quote status/timestamp (${updateResult.error.message})` : null
 	].filter((item): item is string => Boolean(item));
 
 	const summaryExtras: string[] = [];
@@ -571,6 +572,12 @@ export const POST: RequestHandler = async ({ locals, request, url }) => {
 			subject: rendered.subject,
 			includedBackorders: includeBackorders,
 			expiresAt,
+			...(!updateResult.error && preview.status !== 'Quote Sent'
+				? {
+						previousStatus: preview.status,
+						nextStatus: 'Quote Sent'
+					}
+				: {}),
 			...(attachmentHistoryItems.length > 0 ? { attachments: attachmentHistoryItems } : {}),
 			...(historyBrochureLinks.length > 0 ? { brochureLinks: historyBrochureLinks } : {}),
 			...(warnings.length > 0 ? { warnings } : {})
@@ -579,6 +586,7 @@ export const POST: RequestHandler = async ({ locals, request, url }) => {
 
 	return json({
 		ok: true,
+		status: updateResult.error ? preview.status : 'Quote Sent',
 		sentAt,
 		expiresAt,
 		sentTo: recordedTo,

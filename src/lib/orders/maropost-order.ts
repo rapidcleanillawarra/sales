@@ -313,11 +313,25 @@ export interface MaropostOrderSplitPreview {
 const SUBMITTABLE_ORDER_STATUSES = new Set([
 	'Quote Ready',
 	'Quote',
+	'Quote Sent',
+	'Quote Adjustment',
 	'Approved',
 	'Backorder',
 	'Pending',
 	'New'
 ]);
+
+export const MAROPOST_QUOTE_SYNC_STATUSES = [
+	'Quote',
+	'Quote Sent',
+	'Quote Adjustment'
+] as const;
+
+const MAROPOST_QUOTE_SYNC_STATUS_SET = new Set<string>(MAROPOST_QUOTE_SYNC_STATUSES);
+
+export function isMaropostQuoteSyncStatus(status: string): boolean {
+	return MAROPOST_QUOTE_SYNC_STATUS_SET.has(status.trim());
+}
 
 export function canSubmitOrderToMaropost(params: {
 	status: string;
@@ -336,7 +350,7 @@ export function canConvertMaropostQuoteToNewOrder(params: {
 	return (
 		typeof params.maropostOrderId === 'string' &&
 		params.maropostOrderId.trim().length > 0 &&
-		params.status.trim() === 'Quote'
+		isMaropostQuoteSyncStatus(params.status)
 	);
 }
 
@@ -431,13 +445,16 @@ export function shouldSyncExistingMaropostQuoteOnSave(params: {
 		return false;
 	}
 	return (
-		params.existingStatus.trim() === 'Quote' || params.effectiveStatus.trim() === 'Quote'
+		isMaropostQuoteSyncStatus(params.existingStatus) ||
+		isMaropostQuoteSyncStatus(params.effectiveStatus)
 	);
 }
 
 const LOCAL_TO_MAROPOST_STATUS_MAP: Record<string, string> = {
 	Quote: 'Quote',
 	'Quote Ready': 'Quote',
+	'Quote Sent': 'Quote',
+	'Quote Adjustment': 'Quote',
 	Cancelled: 'Cancelled',
 	New: 'New',
 	Approved: 'New',

@@ -1589,6 +1589,8 @@ export const actions: Actions = {
 			});
 		}
 
+		const previousStatus = result.previousStatus;
+
 		await recordOrderHistoryEvents(supabase, [
 			{
 				orderId,
@@ -1596,10 +1598,10 @@ export const actions: Actions = {
 				category: 'status',
 				severity: 'info',
 				title: 'Status changed to New',
-				description: 'Quote → New',
+				description: `${previousStatus} → New`,
 				actor,
 				metadata: {
-					previousStatus: 'Quote',
+					previousStatus,
 					nextStatus: 'New',
 					maropostOrderId: result.maropostOrderId
 				}
@@ -1612,10 +1614,10 @@ export const actions: Actions = {
 				title: 'Converted Maropost Quote to New order',
 				description: result.alreadyNewInMaropost
 					? `Maropost Order ID: ${result.maropostOrderId} (already New in Maropost)`
-					: `Maropost Order ID: ${result.maropostOrderId} (Quote → New)`,
+					: `Maropost Order ID: ${result.maropostOrderId} (${previousStatus} → New)`,
 				actor,
 				metadata: {
-					previousStatus: 'Quote',
+					previousStatus,
 					nextStatus: 'New',
 					maropostOrderId: result.maropostOrderId,
 					warnings: result.warnings

@@ -45,6 +45,8 @@ export const ORDER_STATUS_OPTIONS = [
 	'Under Review',
 	'Quote Ready',
 	'Quote',
+	'Quote Sent',
+	'Quote Adjustment',
 	'Backorder',
 	'New',
 	'Pending',

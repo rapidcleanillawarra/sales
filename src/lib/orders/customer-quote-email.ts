@@ -141,7 +141,12 @@ export interface CustomerQuotePreviewData {
 export function canSendQuoteToCustomer(status: string | null | undefined): boolean {
 	if (typeof status !== 'string') return false;
 	const trimmed = status.trim();
-	return trimmed === 'Quote Ready' || trimmed === 'Quote';
+	return (
+		trimmed === 'Quote Ready' ||
+		trimmed === 'Quote' ||
+		trimmed === 'Quote Sent' ||
+		trimmed === 'Quote Adjustment'
+	);
 }
 
 export function buildDefaultCustomerQuoteSubject(

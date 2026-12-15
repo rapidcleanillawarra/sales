@@ -106,6 +106,10 @@ describe('order list filter helpers & localStorage persistence', () => {
 			shipping: '',
 			creator: 'all'
 		});
+
+		for (const validStatus of ['Quote Sent', 'Quote Adjustment'] as const) {
+			assert.equal(normalizeOrderListFilters({ status: validStatus }).status, validStatus);
+		}
 	});
 
 	it('detects active filters and explicit query params (ignoring deleted=1)', () => {

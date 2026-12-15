@@ -12,7 +12,9 @@ import {
 	classifyMaropostQuoteSyncStrategy,
 	computeOrderStockSplit,
 	isMaropostCustomerNotFoundMessage,
+	isMaropostQuoteSyncStatus,
 	isOrderMaropostSourceOfTruth,
+	MAROPOST_QUOTE_SYNC_STATUSES,
 	mapLocalStatusToMaropostOrderStatus,
 	mapMaropostOrderToLocalSyncPatch,
 	type MaropostOrderSplitPreview,
@@ -95,6 +97,7 @@ export type ConvertMaropostQuoteToNewResult =
 			orderId: number;
 			orderNumber: string;
 			maropostOrderId: string;
+			previousStatus: string;
 			alreadyNewInMaropost: boolean;
 			warnings: string[];
 	  }
@@ -1547,11 +1550,11 @@ export async function convertMaropostQuoteToNewOrder(params: {
 		};
 	}
 
-	if (order.status.trim() !== 'Quote') {
+	if (!isMaropostQuoteSyncStatus(order.status)) {
 		return {
 			ok: false,
 			status: 409,
-			error: `Order ${order.order_number} currently has status "${order.status}" and can only be changed from Quote to New.`
+			error: `Order ${order.order_number} currently has status "${order.status}" and can only be changed to New from Quote, Quote Sent, or Quote Adjustment.`
 		};
 	}
 
@@ -1654,7 +1657,7 @@ export async function convertMaropostQuoteToNewOrder(params: {
 			...(updateRes ? { maropost_response: updateRes as unknown as NonNullable<Json> } : {})
 		})
 		.eq('id', order.id)
-		.eq('status', 'Quote')
+		.in('status', [...MAROPOST_QUOTE_SYNC_STATUSES])
 		.select('id')
 		.maybeSingle();
 
@@ -1678,6 +1681,7 @@ export async function convertMaropostQuoteToNewOrder(params: {
 		orderId: order.id,
 		orderNumber: order.order_number,
 		maropostOrderId: existingMaropostId,
+		previousStatus: order.status,
 		alreadyNewInMaropost,
 		warnings
 	};

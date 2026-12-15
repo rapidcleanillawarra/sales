@@ -7,6 +7,7 @@ import {
 	sanitizeEmailWebsiteUrl,
 	type EmailCompanyBranding
 } from '#lib/orders/email-branding.ts';
+import { isOrderMaropostSourceOfTruth } from '#lib/orders/maropost-order.ts';
 import {
 	buildQuoteAdjustmentCustomerEmail,
 	buildQuoteAdjustmentRepEmail,
@@ -439,7 +440,7 @@ export const actions: Actions = {
 		}
 
 		const orderPatch: { status: string; purchase_order_number?: string } = {
-			status: 'Approved'
+			status: 'Quote Approved'
 		};
 		if (purchaseOrderNumber) {
 			orderPatch.purchase_order_number = purchaseOrderNumber;
@@ -448,6 +449,22 @@ export const actions: Actions = {
 
 		const effectivePo =
 			purchaseOrderNumber || resolved.lookup.preview.purchaseOrderNumber || null;
+
+		const canUpdateToCancelled = !isOrderMaropostSourceOfTruth({
+			status: resolved.lookup.orderStatus,
+			maropostOrderId: resolved.lookup.orderMaropostId
+		});
+
+		let cancelStatusUpdateError: { message: string } | null = null;
+		if (canUpdateToCancelled && resolved.lookup.orderStatus !== 'Cancelled') {
+			const { error: statusUpdateErr } = await adminClient
+				.from('orders')
+				.update({ status: 'Cancelled' })
+				.eq('id', resolved.lookup.approval.orderId);
+			if (statusUpdateErr) {
+				cancelStatusUpdateError = { message: statusUpdateErr.message };
+			}
+		}
 
 		const { branding: companyBranding, attachments: emailAttachments } =
 			await resolveQuoteResponseBranding(resolved.lookup.preview.companyBranding);
@@ -506,7 +523,7 @@ export const actions: Actions = {
 					quoteLogId: resolved.lookup.approval.quoteLogId,
 					responseAction: 'approve',
 					previousStatus: resolved.lookup.orderStatus,
-					nextStatus: 'Approved',
+					nextStatus: 'Quote Approved',
 					purchaseOrderNumber: purchaseOrderNumber || null,
 					note: approvalNote || null
 				}
@@ -590,6 +607,22 @@ export const actions: Actions = {
 			.from('orders')
 			.update({ status: 'Quote Adjustment' })
 			.eq('id', resolved.lookup.approval.orderId);
+
+		const canUpdateToCancelled = !isOrderMaropostSourceOfTruth({
+			status: resolved.lookup.orderStatus,
+			maropostOrderId: resolved.lookup.orderMaropostId
+		});
+
+		let cancelStatusUpdateError: { message: string } | null = null;
+		if (canUpdateToCancelled && resolved.lookup.orderStatus !== 'Cancelled') {
+			const { error: statusUpdateErr } = await adminClient
+				.from('orders')
+				.update({ status: 'Cancelled' })
+				.eq('id', resolved.lookup.approval.orderId);
+			if (statusUpdateErr) {
+				cancelStatusUpdateError = { message: statusUpdateErr.message };
+			}
+		}
 
 		const { branding: companyBranding, attachments: emailAttachments } =
 			await resolveQuoteResponseBranding(resolved.lookup.preview.companyBranding);
@@ -735,6 +768,22 @@ export const actions: Actions = {
 			});
 		}
 
+		const canUpdateToCancelled = !isOrderMaropostSourceOfTruth({
+			status: resolved.lookup.orderStatus,
+			maropostOrderId: resolved.lookup.orderMaropostId
+		});
+
+		let cancelStatusUpdateError: { message: string } | null = null;
+		if (canUpdateToCancelled && resolved.lookup.orderStatus !== 'Cancelled') {
+			const { error: statusUpdateErr } = await adminClient
+				.from('orders')
+				.update({ status: 'Cancelled' })
+				.eq('id', resolved.lookup.approval.orderId);
+			if (statusUpdateErr) {
+				cancelStatusUpdateError = { message: statusUpdateErr.message };
+			}
+		}
+
 		const { branding: companyBranding, attachments: emailAttachments } =
 			await resolveQuoteResponseBranding(resolved.lookup.preview.companyBranding);
 
@@ -777,7 +826,7 @@ export const actions: Actions = {
 				eventType: 'quote_cancellation_requested',
 				category: 'quote',
 				severity: 'warning',
-				title: 'Customer requested quote cancellation',
+				title: 'Customer cancelled quote',
 				description: cancellationReason,
 				actor: {
 					type: 'customer',
@@ -789,6 +838,19 @@ export const actions: Actions = {
 					approvalId: resolved.lookup.approval.id,
 					quoteLogId: resolved.lookup.approval.quoteLogId,
 					responseAction: 'cancel',
+					...(canUpdateToCancelled &&
+					!cancelStatusUpdateError &&
+					resolved.lookup.orderStatus !== 'Cancelled'
+						? {
+								previousStatus: resolved.lookup.orderStatus,
+								nextStatus: 'Cancelled'
+							}
+						: {}),
+					...(cancelStatusUpdateError
+						? {
+								warning: `failed to update order status to Cancelled (${cancelStatusUpdateError.message})`
+							}
+						: {}),
 					note: cancellationReason
 				}
 			}

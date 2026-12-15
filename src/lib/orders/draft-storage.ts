@@ -179,7 +179,8 @@ function sanitizeOrderFormValues(
 		? (orderTypeRaw as OrderType)
 		: defaults.order_type;
 
-	const statusRaw = readString(raw.status, defaults.status);
+	const rawStatus = readString(raw.status, defaults.status);
+	const statusRaw = rawStatus === 'Approved' ? 'Quote Approved' : rawStatus;
 	const status: OrderStatus = ORDER_STATUS_OPTIONS.includes(statusRaw as OrderStatus)
 		? (statusRaw as OrderStatus)
 		: defaults.status;

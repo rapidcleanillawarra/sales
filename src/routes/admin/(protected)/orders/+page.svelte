@@ -8,6 +8,7 @@
 		formatCurrency,
 		isOrderLockedForRole
 	} from '#lib/orders/constants.ts';
+	import { getOrderStatusBadgeClass } from '#lib/orders/status-flow.ts';
 	import {
 		buildOrderDraftStorageKey,
 		clearOrderDraft,
@@ -265,34 +266,7 @@
 	}
 
 	function statusBadgeClass(status: string): string {
-		switch (status) {
-			case 'Completed':
-			case 'Dispatched':
-				return 'bg-emerald-50 text-emerald-700 ring-emerald-600/20';
-			case 'Cancelled':
-				return 'bg-red-50 text-red-700 ring-red-600/20';
-			case 'Approved':
-			case 'Pick':
-			case 'Pack':
-				return 'bg-indigo-50 text-indigo-700 ring-indigo-600/20';
-			case 'Under Review':
-				return 'bg-sky-50 text-sky-700 ring-sky-600/20';
-			case 'Quote Ready':
-				return 'bg-teal-50 text-teal-700 ring-teal-600/20';
-			case 'Quote':
-				return 'bg-cyan-50 text-cyan-700 ring-cyan-600/20';
-			case 'Quote Sent':
-				return 'bg-violet-50 text-violet-700 ring-violet-600/20';
-			case 'Quote Adjustment':
-				return 'bg-rose-50 text-rose-700 ring-rose-600/20';
-			case 'Backorder':
-				return 'bg-orange-50 text-orange-700 ring-orange-600/20';
-			case 'For Review':
-			case 'Pending':
-				return 'bg-amber-50 text-amber-800 ring-amber-600/20';
-			default:
-				return 'bg-slate-100 text-slate-700 ring-slate-500/20';
-		}
+		return getOrderStatusBadgeClass(status);
 	}
 </script>
 

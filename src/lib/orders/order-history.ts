@@ -126,6 +126,10 @@ export interface OrderHistoryMetadata {
 	sourceMailbox?: string | null;
 	outlookWebLink?: string | null;
 	backfilled?: boolean;
+	override?: boolean;
+	reason?: string | null;
+	manualApproval?: boolean;
+	reopened?: boolean;
 	[key: string]: unknown;
 }
 
@@ -861,7 +865,35 @@ export function deriveOrderMilestones(params: {
 	]);
 
 	let customerMilestone: OrderMilestoneItem;
-	if (latestApproval) {
+	const latestApprovalTs = latestApproval
+		? Date.parse(latestApproval.respondedAt ?? latestApproval.approvedAt ?? latestApproval.createdAt) || 0
+		: -1;
+	const latestCustomerEntryTs = latestCustomerEntry
+		? Date.parse(latestCustomerEntry.occurredAt) || 0
+		: -1;
+	const useCustomerEntryFirst =
+		Boolean(latestCustomerEntry) &&
+		(!latestApproval ||
+			latestCustomerEntry?.metadata.manualApproval === true ||
+			latestCustomerEntryTs > latestApprovalTs);
+
+	if (useCustomerEntryFirst && latestCustomerEntry) {
+		const isApprove = latestCustomerEntry.eventType === 'quote_approved';
+		const isAdjust = latestCustomerEntry.eventType === 'quote_adjustment_requested';
+		customerMilestone = {
+			key: 'customer_response',
+			label: latestCustomerEntry.metadata.manualApproval ? 'Quote Approval' : 'Customer',
+			state: isApprove ? 'completed' : isAdjust ? 'warning' : 'error',
+			statusText: isApprove ? 'Quote Approved' : isAdjust ? 'Adjust Req.' : 'Cancelled',
+			timestamp: latestCustomerEntry.occurredAt,
+			actorText: formatActorLabel(latestCustomerEntry),
+			detail: latestCustomerEntry.metadata.purchaseOrderNumber
+				? `PO: ${latestCustomerEntry.metadata.purchaseOrderNumber}`
+				: latestCustomerEntry.metadata.manualApproval
+					? 'Marked manually'
+					: null
+		};
+	} else if (latestApproval) {
 		const action =
 			latestApproval.responseAction ?? (latestApproval.approvedAt ? 'approve' : null);
 		const ts = latestApproval.respondedAt ?? latestApproval.approvedAt ?? latestApproval.createdAt;
@@ -874,7 +906,7 @@ export function deriveOrderMilestones(params: {
 				key: 'customer_response',
 				label: 'Customer',
 				state: 'completed',
-				statusText: 'Approved',
+				statusText: 'Quote Approved',
 				timestamp: ts,
 				actorText: responder,
 				detail: latestApproval.approvedPoNumber ? `PO: ${latestApproval.approvedPoNumber}` : null
@@ -894,25 +926,21 @@ export function deriveOrderMilestones(params: {
 				key: 'customer_response',
 				label: 'Customer',
 				state: 'error',
-				statusText: 'Cancel Req.',
+				statusText: 'Cancelled',
 				timestamp: ts,
 				actorText: responder,
 				detail: null
 			};
 		}
-	} else if (latestCustomerEntry) {
-		const isApprove = latestCustomerEntry.eventType === 'quote_approved';
-		const isAdjust = latestCustomerEntry.eventType === 'quote_adjustment_requested';
+	} else if (status === 'Quote Approved') {
 		customerMilestone = {
 			key: 'customer_response',
-			label: 'Customer',
-			state: isApprove ? 'completed' : isAdjust ? 'warning' : 'error',
-			statusText: isApprove ? 'Approved' : isAdjust ? 'Adjust Req.' : 'Cancel Req.',
-			timestamp: latestCustomerEntry.occurredAt,
-			actorText: formatActorLabel(latestCustomerEntry),
-			detail: latestCustomerEntry.metadata.purchaseOrderNumber
-				? `PO: ${latestCustomerEntry.metadata.purchaseOrderNumber}`
-				: null
+			label: 'Quote Approval',
+			state: 'completed',
+			statusText: 'Quote Approved',
+			timestamp: null,
+			actorText: null,
+			detail: null
 		};
 	} else {
 		customerMilestone = {

@@ -71,7 +71,8 @@ export function normalizeOrderListFilters(
 
 	const validStatuses = options?.validStatuses ?? ORDER_STATUS_OPTIONS;
 	const rawStatus = typeof raw?.status === 'string' ? raw.status.trim() : '';
-	const status = rawStatus && validStatuses.includes(rawStatus) ? rawStatus : '';
+	const migratedStatus = rawStatus === 'Approved' ? 'Quote Approved' : rawStatus;
+	const status = migratedStatus && validStatuses.includes(migratedStatus) ? migratedStatus : '';
 
 	const rawShipping = typeof raw?.shipping === 'string' ? raw.shipping.trim() : '';
 	const shipping =

@@ -771,6 +771,20 @@
 													{quoteBadge.label}
 												</span>
 											{/if}
+											{#if entry.metadata.override === true}
+												<span
+													class="inline-flex items-center rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-semibold text-amber-900 ring-1 ring-amber-600/25 ring-inset"
+												>
+													Override
+												</span>
+											{/if}
+											{#if entry.metadata.manualApproval === true}
+												<span
+													class="inline-flex items-center rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-800 ring-1 ring-emerald-600/25 ring-inset"
+												>
+													Manual
+												</span>
+											{/if}
 											{#if entry.severity === 'error'}
 												<span
 													class="inline-flex items-center rounded-full bg-red-50 px-2 py-0.5 text-[10px] font-semibold text-red-700 ring-1 ring-red-600/20 ring-inset"

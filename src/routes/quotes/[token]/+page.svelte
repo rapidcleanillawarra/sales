@@ -213,7 +213,7 @@
 							</span>
 						{:else if data.state === 'cancellation_requested'}
 							<span class="inline-flex items-center rounded-full bg-red-100 px-3 py-1 text-xs font-semibold text-red-900">
-								Cancellation Requested
+								Quote Cancelled
 							</span>
 						{:else if data.state === 'valid'}
 							<span class="inline-flex items-center rounded-full bg-emerald-600 px-3 py-1 text-xs font-semibold text-white ring-1 ring-white/30">
@@ -313,10 +313,10 @@
 				<div class="rounded-2xl border border-red-200 bg-red-50 p-6 shadow-xs" role="status">
 					<div class="flex flex-wrap items-start justify-between gap-4">
 						<div>
-							<h2 class="text-base font-bold text-red-950">Cancellation Request Submitted</h2>
+							<h2 class="text-base font-bold text-red-950">Quote Cancelled</h2>
 							<p class="mt-1 text-sm text-red-900">
-								Your cancellation request for Quote <strong class="font-mono">{quote.orderNumber}</strong> was
-								submitted by <strong>{approval.respondedByName || 'Customer'}</strong> on{' '}
+								Quote <strong class="font-mono">{quote.orderNumber}</strong> was cancelled by{' '}
+								<strong>{approval.respondedByName || 'Customer'}</strong> on{' '}
 								<strong>{formatSydneyDateTime(approval.respondedAt)}</strong> (Sydney time).
 							</p>
 							{#if approval.responseNote}
@@ -327,11 +327,11 @@
 							{/if}
 						</div>
 						<span class="inline-flex items-center rounded-full bg-red-700 px-3 py-1 text-xs font-semibold text-white">
-							Cancellation Requested
+							Cancelled
 						</span>
 					</div>
 					<p class="mt-3 text-xs text-red-800">
-						Our sales team has received your cancellation request and will follow up if needed.
+						Our sales team has been notified. Please reach out if you would like to reopen or revise this quote.
 					</p>
 				</div>
 			{:else if data.state === 'expired'}

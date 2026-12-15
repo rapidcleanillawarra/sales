@@ -301,7 +301,7 @@ async function evaluateOrderSplit(params: {
 		return {
 			ok: false,
 			status: 400,
-			error: `Orders with status "${order.status}" cannot be created in Maropost. Move the order to Quote Ready or Approved first.`
+			error: `Orders with status "${order.status}" cannot be created in Maropost. Move the order to Quote Approved or Backorder first.`
 		};
 	}
 

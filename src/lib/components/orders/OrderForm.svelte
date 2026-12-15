@@ -5,7 +5,6 @@
 	import { calculateLineMetrics, calculateOrderTotals, roundTo } from '#lib/orders/calculations.ts';
 	import {
 		DEFAULT_TAX_RATE,
-		ORDER_STATUS_OPTIONS,
 		SHIPPING_OPTION_OPTIONS,
 		USER_GROUP_OPTIONS,
 		applyCustomerToOrderFormValues,
@@ -42,6 +41,11 @@
 		isMaropostQuoteSyncStatus,
 		type LinkedBackorderSummary
 	} from '#lib/orders/maropost-order.ts';
+	import type {
+		OrderFooterPrimaryAction,
+		OrderFooterSaveButton,
+		OrderFooterSecondaryAction
+	} from '#lib/orders/footer-actions.ts';
 	import type { ProductStockInfo } from '#lib/orders/product-stock.ts';
 	import { requiresRequestedLinePricing } from '#lib/orders/validation.ts';
 	import {
@@ -70,7 +74,6 @@
 		shippingOptions: ShippingOptionItem[];
 		canManageShipping?: boolean;
 		readOnly?: boolean;
-		canSetUnderReview?: boolean;
 		fieldErrors?: Record<string, string>;
 		formError?: string | null;
 		cancelHref?: string;
@@ -78,8 +81,9 @@
 		creatorSummary?: { name: string | null; email: string } | null;
 		historyCount?: number | null;
 		onOpenHistory?: (() => void) | null;
-		canCreateMaropostOrder?: boolean;
-		onCreateMaropostOrder?: (() => void) | null;
+		footerPrimaryAction?: OrderFooterPrimaryAction | null;
+		footerSecondaryActions?: readonly OrderFooterSecondaryAction[];
+		onUnresolvedRequestedCountChange?: ((count: number) => void) | null;
 	}
 
 	let {
@@ -95,7 +99,6 @@
 		shippingOptions,
 		canManageShipping = false,
 		readOnly = false,
-		canSetUnderReview = true,
 		fieldErrors = {},
 		formError = null,
 		cancelHref = '/admin/orders',
@@ -103,8 +106,9 @@
 		creatorSummary = null,
 		historyCount = null,
 		onOpenHistory = null,
-		canCreateMaropostOrder = false,
-		onCreateMaropostOrder = null
+		footerPrimaryAction = null,
+		footerSecondaryActions = [],
+		onUnresolvedRequestedCountChange = null
 	}: Props = $props();
 
 	let selectedCustomer = $state<CustomerSearchOption | null>(null);
@@ -534,6 +538,29 @@
 		shippingAddressId = null;
 		saveToAccount = false;
 		saveToAddressBook = false;
+		billingFirstName = '';
+		billingLastName = '';
+		billingCompany = '';
+		billingStreetAddress = '';
+		billingStreetAddress2 = '';
+		billingCountry = 'Australia';
+		billingPostalCode = '';
+		billingSuburbCity = '';
+		billingState = '';
+		billingPhone = '';
+		billingFax = '';
+		billingEmail = '';
+		shippingFirstName = '';
+		shippingLastName = '';
+		shippingCompany = '';
+		shippingStreetAddress = '';
+		shippingStreetAddress2 = '';
+		shippingCountry = 'Australia';
+		shippingPostalCode = '';
+		shippingSuburbCity = '';
+		shippingState = '';
+		shippingPhone = '';
+		shippingFax = '';
 	}
 
 	function handleStartCreateNewCustomer() {
@@ -793,12 +820,6 @@
 		};
 	});
 
-	const availableOrderStatusOptions = $derived(
-		canSetUnderReview || orderStatus === 'Under Review'
-			? [...ORDER_STATUS_OPTIONS]
-			: ORDER_STATUS_OPTIONS.filter((option) => option !== 'Under Review')
-	);
-
 	const isSuperadminReviewMode = $derived(
 		mode === 'edit' && isSuperadmin && orderStatus === 'Under Review'
 	);
@@ -815,6 +836,10 @@
 		}).length
 	);
 
+	$effect(() => {
+		onUnresolvedRequestedCountChange?.(unresolvedRequestedLineCount);
+	});
+
 	const submitLabel = $derived(
 		mode === 'edit'
 			? submitting
@@ -827,6 +852,69 @@
 				: creatingNewCustomer && newCustomerUsernameChecking
 					? 'Checking Username...'
 					: 'Submit for Review'
+	);
+
+	const effectiveFooterSaveButton = $derived<OrderFooterSaveButton | null>(
+		mode !== 'edit' || readOnly
+			? null
+			: isSuperadminReviewMode
+				? {
+						label:
+							submitting && activeSubmitIntent === 'save_draft'
+								? 'Saving Draft...'
+								: 'Save Draft',
+						disabled:
+							submitting ||
+							(creatingNewCustomer && (newCustomerUsernameTaken || newCustomerUsernameChecking)),
+						submitIntent: 'save_draft',
+						formNoValidate: true,
+						tone: 'white'
+					}
+				: {
+						label: submitLabel,
+						disabled:
+							submitting ||
+							(creatingNewCustomer && (newCustomerUsernameTaken || newCustomerUsernameChecking)),
+						submitIntent: 'default',
+						formNoValidate: false,
+						tone: 'blue'
+					}
+	);
+
+	const effectiveFooterPrimaryAction = $derived<OrderFooterPrimaryAction | null>(
+		mode === 'edit' && isSuperadminReviewMode && !readOnly
+			? {
+					label: 'Submit & Mark Quote Ready',
+					loadingLabel: 'Submitting Quote Ready...',
+					icon: 'check',
+					loading: submitting && activeSubmitIntent === 'quote_ready',
+					tone: 'green',
+					submitIntent: 'quote_ready',
+					disabled:
+						submitting ||
+						unresolvedRequestedLineCount > 0 ||
+						(creatingNewCustomer && (newCustomerUsernameTaken || newCustomerUsernameChecking)),
+					title:
+						unresolvedRequestedLineCount > 0
+							? 'Create or replace all "Will be requested" products in Maropost first'
+							: 'Mark Quote Ready and notify creator'
+				}
+			: footerPrimaryAction
+	);
+
+	const effectiveFooterSecondaryActions = $derived<OrderFooterSecondaryAction[]>(
+		mode === 'edit' && isSuperadminReviewMode && !readOnly
+			? [
+					{
+						id: 'review-cancel-order',
+						label: 'Cancel Order',
+						tone: 'danger',
+						disabled: submitting,
+						onClick: () => (cancelOrderModalOpen = true)
+					},
+					...footerSecondaryActions
+				]
+			: [...footerSecondaryActions]
 	);
 
 	function resolveIntentFromSubmitter(
@@ -863,7 +951,7 @@
 	method="POST"
 	{action}
 	enctype="multipart/form-data"
-	class="space-y-6"
+	class="min-w-0 space-y-6"
 	use:enhance={({ formData, submitter, cancel }) => {
 		if (readOnly) {
 			cancel();
@@ -1234,7 +1322,7 @@
 		</div>
 	{/if}
 
-	<fieldset disabled={readOnly} class="space-y-6">
+	<fieldset disabled={readOnly} class="min-w-0 space-y-6">
 	<OrderLinesSection
 		{mode}
 		{orderId}
@@ -1283,136 +1371,65 @@
 	/>
 	</fieldset>
 
-	<div class="space-y-3 border-t border-slate-200 pt-5">
-		{#if isSuperadminReviewMode && !readOnly}
-			{#if unresolvedRequestedLineCount > 0}
-				<div class="rounded-lg border border-amber-200 bg-amber-50 px-4 py-2.5 text-xs text-amber-900">
-					Resolve all {unresolvedRequestedLineCount} <span class="font-semibold">"Will be requested"</span> product{unresolvedRequestedLineCount === 1 ? '' : 's'} (create in Maropost or replace with catalog items) before marking <span class="font-semibold">Quote Ready</span>. You can still use <span class="font-semibold">Save Draft</span> to save progress while <span class="font-semibold">Under Review</span>.
-				</div>
-			{:else}
-				<div class="rounded-lg border border-teal-200 bg-teal-50 px-4 py-2.5 text-xs text-teal-900">
-					Submitting will change the status to <span class="font-semibold">Quote Ready</span>
-					{#if creatorSummary}
-						and notify <span class="font-semibold">{creatorSummary.name ? `${creatorSummary.name} (${creatorSummary.email})` : creatorSummary.email}</span> by email so they can send the quote to the customer.
-					{:else}
-						and email the order creator so they can send the quote to the customer.
-					{/if}
-				</div>
-			{/if}
-		{/if}
-
-		{#if mode === 'edit' && !readOnly && hasMaropostOrder && isMaropostQuoteSyncStatus(orderStatus)}
-			<div class="rounded-lg border border-cyan-200 bg-cyan-50/70 px-4 py-2.5 text-xs text-cyan-900">
-				Synced with <span class="font-semibold">Maropost</span>: address, note, and status edits update this Quote ID in place; line item, quantity, price, discount, or shipping changes create a new Maropost Quote ID and cancel the previous one.
-			</div>
-		{/if}
-
-		<div class="flex flex-col-reverse gap-3 sm:flex-row sm:items-center sm:justify-end">
+	{#if (isSuperadminReviewMode && !readOnly) || (mode === 'edit' && !readOnly && hasMaropostOrder && isMaropostQuoteSyncStatus(orderStatus)) || mode === 'create'}
+		<div class="space-y-3 border-t border-slate-200 pt-5">
 			{#if isSuperadminReviewMode && !readOnly}
-				<a
-					href={cancelHref}
-					class="inline-flex min-h-11 items-center justify-center rounded-lg border border-slate-300 bg-white px-5 py-2.5 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50"
-				>
-					Back
-				</a>
-				<button
-					type="button"
-					disabled={submitting}
-					onclick={() => (cancelOrderModalOpen = true)}
-					class="inline-flex min-h-11 items-center justify-center rounded-lg border border-red-200 bg-red-50 px-5 py-2.5 text-sm font-medium text-red-700 transition-colors hover:bg-red-100 disabled:opacity-60"
-				>
-					Cancel Order
-				</button>
-				<button
-					type="submit"
-					formnovalidate
-					data-submit-intent="save_draft"
-					disabled={submitting || (creatingNewCustomer && (newCustomerUsernameTaken || newCustomerUsernameChecking))}
-					class="inline-flex min-h-11 items-center justify-center rounded-lg border border-slate-300 bg-white px-5 py-2.5 text-sm font-semibold text-slate-800 transition-colors hover:bg-slate-50 disabled:opacity-60"
-				>
-					{submitting && activeSubmitIntent === 'save_draft' ? 'Saving Draft...' : 'Save Draft'}
-				</button>
-				<button
-					type="submit"
-					data-submit-intent="quote_ready"
-					disabled={submitting || unresolvedRequestedLineCount > 0 || (creatingNewCustomer && (newCustomerUsernameTaken || newCustomerUsernameChecking))}
-					title={unresolvedRequestedLineCount > 0
-						? 'Create or replace all "Will be requested" products in Maropost first'
-						: 'Mark Quote Ready and notify creator'}
-					class="inline-flex min-h-11 items-center justify-center rounded-lg bg-green-700 px-6 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-green-800 disabled:cursor-not-allowed disabled:opacity-60"
-				>
-					{submitting && activeSubmitIntent === 'quote_ready'
-						? 'Submitting Quote Ready...'
-						: 'Submit & Mark Quote Ready'}
-				</button>
-				<button
-					bind:this={cancelOrderSubmitBtnEl}
-					type="submit"
-					formnovalidate
-					data-submit-intent="cancel"
-					class="hidden"
-					aria-hidden="true"
-					tabindex="-1"
-				></button>
-			{:else}
-				<a
-					href={cancelHref}
-					class="inline-flex min-h-11 items-center justify-center rounded-lg border border-slate-300 bg-white px-5 py-2.5 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50"
-				>
-					{readOnly ? 'Back to Orders' : 'Cancel'}
-				</a>
-				{#if !readOnly}
-					<button
-						type="submit"
-						data-submit-intent="default"
-						disabled={submitting || (creatingNewCustomer && (newCustomerUsernameTaken || newCustomerUsernameChecking))}
-						class="inline-flex min-h-11 items-center justify-center rounded-lg px-6 py-2.5 text-sm font-semibold text-white transition-colors disabled:opacity-60 {mode === 'edit'
-							? 'bg-blue-600 hover:bg-blue-700'
-							: 'bg-green-700 hover:bg-green-800'}"
-					>
-						{submitLabel}
-					</button>
-					{#if canCreateMaropostOrder && onCreateMaropostOrder}
-						<button
-							type="button"
-							disabled={submitting}
-							onclick={onCreateMaropostOrder}
-							class="inline-flex min-h-11 items-center justify-center gap-1.5 rounded-lg bg-green-700 px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-green-800 disabled:opacity-60"
-						>
-							Create Order in Maropost
-						</button>
-					{/if}
+				{#if unresolvedRequestedLineCount > 0}
+					<div class="rounded-lg border border-amber-200 bg-amber-50 px-4 py-2.5 text-xs text-amber-900">
+						Resolve all {unresolvedRequestedLineCount} <span class="font-semibold">"Will be requested"</span> product{unresolvedRequestedLineCount === 1 ? '' : 's'} (create in Maropost or replace with catalog items) before marking <span class="font-semibold">Quote Ready</span>. You can still use <span class="font-semibold">Save Draft</span> to save progress while <span class="font-semibold">Under Review</span>.
+					</div>
+				{:else}
+					<div class="rounded-lg border border-teal-200 bg-teal-50 px-4 py-2.5 text-xs text-teal-900">
+						Submitting will change the status to <span class="font-semibold">Quote Ready</span>
+						{#if creatorSummary}
+							and notify <span class="font-semibold">{creatorSummary.name ? `${creatorSummary.name} (${creatorSummary.email})` : creatorSummary.email}</span> by email so they can send the quote to the customer.
+						{:else}
+							and email the order creator so they can send the quote to the customer.
+						{/if}
+					</div>
 				{/if}
 			{/if}
-		</div>
-	</div>
 
-	<OrderCustomerFooter
-		{selectedCustomer}
-		{creatingNewCustomer}
-		{newCustomerUsername}
-		{newCustomerUsernameTaken}
-		{newCustomerUsernameChecking}
-		{billingFirstName}
-		{billingLastName}
-		{billingCompany}
-		{billingEmail}
-		{shippingSuburbCity}
-		{shippingState}
-		{readOnly}
-		{customerAddressErrorCount}
-		showStatusControl={mode === 'edit'}
-		bind:orderStatus
-		orderStatusOptions={availableOrderStatusOptions}
-		statusError={fieldErrors.status ?? null}
-		{historyCount}
-		{onOpenHistory}
-		onSelectCustomer={handleSelectCustomer}
-		onClearCustomer={handleClearCustomer}
-		onStartCreateNew={handleStartCreateNewCustomer}
-		onCancelCreateNew={handleCancelCreateNewCustomer}
-		onOpenDrawer={() => (customerDrawerOpen = true)}
-	/>
+			{#if mode === 'edit' && !readOnly && hasMaropostOrder && isMaropostQuoteSyncStatus(orderStatus)}
+				<div class="rounded-lg border border-cyan-200 bg-cyan-50/70 px-4 py-2.5 text-xs text-cyan-900">
+					Synced with <span class="font-semibold">Maropost</span>: address, note, and status edits update this Quote ID in place; line item, quantity, price, discount, or shipping changes create a new Maropost Quote ID and cancel the previous one.
+				</div>
+			{/if}
+
+			{#if mode === 'create'}
+				<div class="flex flex-col-reverse gap-3 sm:flex-row sm:items-center sm:justify-end">
+					<a
+						href={cancelHref}
+						class="inline-flex min-h-11 items-center justify-center rounded-lg border border-slate-300 bg-white px-5 py-2.5 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50"
+					>
+						Cancel
+					</a>
+					{#if !readOnly}
+						<button
+							type="submit"
+							data-submit-intent="default"
+							disabled={submitting || (creatingNewCustomer && (newCustomerUsernameTaken || newCustomerUsernameChecking))}
+							class="inline-flex min-h-11 items-center justify-center rounded-lg bg-green-700 px-6 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-green-800 disabled:opacity-60"
+						>
+							{submitLabel}
+						</button>
+					{/if}
+				</div>
+			{/if}
+		</div>
+	{/if}
+
+	{#if isSuperadminReviewMode && !readOnly}
+		<button
+			bind:this={cancelOrderSubmitBtnEl}
+			type="submit"
+			formnovalidate
+			data-submit-intent="cancel"
+			class="hidden"
+			aria-hidden="true"
+			tabindex="-1"
+		></button>
+	{/if}
 
 	<OrderCustomerDrawer
 		bind:this={customerDrawerRef}
@@ -1463,6 +1480,35 @@
 		onCancelCreateNew={handleCancelCreateNewCustomer}
 		onSelectAddressBook={handleSelectAddressBook}
 		onCopyBillingToShipping={handleCopyBillingToShipping}
+	/>
+
+	<OrderCustomerFooter
+		{selectedCustomer}
+		{creatingNewCustomer}
+		{newCustomerUsername}
+		{newCustomerUsernameTaken}
+		{newCustomerUsernameChecking}
+		{billingFirstName}
+		{billingLastName}
+		{billingCompany}
+		{billingPhone}
+		{billingEmail}
+		{shippingSuburbCity}
+		{shippingState}
+		{readOnly}
+		{customerAddressErrorCount}
+		showStatusControl={mode === 'edit'}
+		{orderStatus}
+		saveButton={effectiveFooterSaveButton}
+		primaryAction={effectiveFooterPrimaryAction}
+		secondaryActions={effectiveFooterSecondaryActions}
+		{historyCount}
+		{onOpenHistory}
+		onSelectCustomer={handleSelectCustomer}
+		onClearCustomer={handleClearCustomer}
+		onStartCreateNew={handleStartCreateNewCustomer}
+		onCancelCreateNew={handleCancelCreateNewCustomer}
+		onOpenDrawer={() => (customerDrawerOpen = true)}
 	/>
 </form>
 

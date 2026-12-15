@@ -588,7 +588,7 @@
 						{#if readOnly}
 							Order is Under Review and locked for editing. You can inspect customer and address details below.
 						{:else if creatingNewCustomer}
-							Set account credentials and enter billing &amp; shipping details. Everything saves together when you save the order.
+							Enter billing &amp; shipping details and review the auto-filled account credentials below. Everything saves together when you save the order.
 						{:else}
 							Edit order metadata, billing address, and shipping address details. Changes save when you save the order.
 						{/if}
@@ -610,242 +610,7 @@
 			<!-- Drawer Scrollable Body -->
 			<div bind:this={drawerBodyEl} class="flex-1 space-y-5 overflow-y-auto bg-slate-50/70 p-5">
 				<fieldset disabled={readOnly} class="space-y-5">
-					{#if creatingNewCustomer}
-						<!-- Card 1: New Customer Account Credentials -->
-						<section class="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs">
-							<div class="flex flex-wrap items-center justify-between gap-3 border-b border-green-100 bg-green-50/90 px-4 py-3 sm:px-5">
-								<div class="flex items-center gap-3">
-									<div
-										class="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-green-600 text-white shadow-2xs"
-										aria-hidden="true"
-									>
-										<svg class="h-4.5 w-4.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
-											<path
-												stroke-linecap="round"
-												stroke-linejoin="round"
-												d="M19 7.5v3m0 0v3m0-3h3m-3 0h-3m-2.25-4.125a3.375 3.375 0 11-6.75 0 3.375 3.375 0 016.75 0zM4 19.235v-.11a6.375 6.375 0 0112.75 0v.109A12.318 12.318 0 0110.374 21c-2.331 0-4.512-.645-6.374-1.766z"
-											/>
-										</svg>
-									</div>
-									<div>
-										<h3 class="text-sm font-bold text-green-950">New Customer Account</h3>
-										<p class="text-xs text-slate-600">
-											Username and password for the new customer profile.
-										</p>
-									</div>
-								</div>
-
-								{#if !readOnly}
-									<button
-										type="button"
-										onclick={onCancelCreateNew}
-										class="inline-flex min-h-8.5 items-center gap-1.5 rounded-xl border border-green-700/30 bg-white px-3 py-1 text-xs font-semibold text-slate-700 transition-colors hover:bg-green-50"
-									>
-										<svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
-											<path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" />
-										</svg>
-										<span>Cancel New Customer</span>
-									</button>
-								{/if}
-							</div>
-
-							<div class="space-y-4 p-4 sm:p-5">
-								<input type="hidden" name="new_customer_is_active" value="true" />
-
-								<div class="grid gap-4 sm:grid-cols-2">
-									<!-- Username -->
-									<div class="space-y-1.5 text-sm">
-										<label for="new-customer-username" class="block text-xs font-semibold text-slate-800">
-											Username <span class="text-red-600">*</span>
-										</label>
-										<div class="flex gap-1.5">
-											<input
-												id="new-customer-username"
-												name="new_customer_username"
-												type="text"
-												required
-												maxlength={MAROPOST_USERNAME_MAX_LENGTH}
-												bind:value={newCustomerUsername}
-												oninput={() => (usernameManuallyEdited = true)}
-												placeholder="e.g. jandoe4821"
-												autocomplete="off"
-												class="block min-w-0 flex-1 rounded-xl border bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-green-700 focus:ring-2 focus:ring-green-600/15 focus:outline-none {fieldErrors.new_customer_username ||
-												isUsernameTooLong ||
-												usernameHasSpaces ||
-												isUsernameTaken
-													? 'border-red-400'
-													: 'border-slate-300'}"
-											/>
-											<button
-												type="button"
-												onclick={handleGenerateUsername}
-												title="Generate username"
-												aria-label="Generate username"
-												class="inline-flex h-9.5 w-9.5 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-slate-50 text-slate-600 transition-colors hover:bg-green-50 hover:text-green-700"
-											>
-												<svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-													<path stroke-linecap="round" stroke-linejoin="round" d="M16 3h5v5M4 20L21 3M21 16v5h-5M15 15l6 6M4 4l5 5" />
-												</svg>
-											</button>
-										</div>
-										<p class="text-xs {isUsernameTooLong ? 'text-red-600' : 'text-slate-500'}">
-											{formatRemaining(MAROPOST_USERNAME_MAX_LENGTH, newCustomerUsername)}
-										</p>
-										{#if usernameHasSpaces && !fieldErrors.new_customer_username}
-											<p class="text-xs text-red-600">Username cannot contain spaces.</p>
-										{/if}
-										{#if fieldErrors.new_customer_username}
-											<p class="text-xs text-red-600">{fieldErrors.new_customer_username}</p>
-										{/if}
-										{#if usernameCheck}
-											{#if usernameCheck.status === 'checking'}
-												<p class="text-xs text-slate-500">Checking username in Maropost...</p>
-											{:else if usernameCheck.status === 'error'}
-												<p class="text-xs text-amber-700">{usernameCheck.message}</p>
-											{:else if usernameCheck.result.existsInMaropost || usernameCheck.result.existsLocally}
-												{@const matches = combineAvailabilityMatches(usernameCheck.result)}
-												<div
-													role="alert"
-													class="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800"
-												>
-													<div class="flex flex-wrap items-center justify-between gap-2">
-														<p class="font-semibold">
-															Username already exists
-															{#if usernameCheck.result.existsInMaropost && usernameCheck.result.existsLocally}
-																in Maropost and locally.
-															{:else if usernameCheck.result.existsInMaropost}
-																in Maropost.
-															{:else}
-																in local customers.
-															{/if}
-														</p>
-														<button
-															type="button"
-															onclick={handleGenerateUsername}
-															class="rounded border border-red-300 bg-white px-2 py-0.5 text-[11px] font-semibold text-red-700 transition-colors hover:bg-red-100"
-														>
-															Generate another
-														</button>
-													</div>
-													<ul class="mt-1 space-y-1">
-														{#each matches as match (`${match.source}-${match.username}`)}
-															<li class="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-red-700">
-																<span class="font-medium">{match.displayName}</span>
-																<span class="font-mono text-red-900">@{match.username}</span>
-																{#if match.email}
-																	<span>· {match.email}</span>
-																{/if}
-																<span class="rounded bg-white px-1.5 py-0.5 text-[10px] font-medium ring-1 ring-red-300">
-																	{match.source === 'maropost' ? 'Maropost' : 'Local'}
-																</span>
-																{#if match.localCustomerId}
-																	<a
-																		href={`/admin/customers/${match.localCustomerId}`}
-																		target="_blank"
-																		rel="noopener noreferrer"
-																		class="font-semibold underline hover:text-red-900"
-																	>
-																		Open customer
-																	</a>
-																{/if}
-															</li>
-														{/each}
-													</ul>
-												</div>
-											{:else if usernameCheck.result.maropostError}
-												<p class="text-xs text-amber-700">
-													Could not check Maropost: {usernameCheck.result.maropostError}
-												</p>
-											{:else}
-												<p class="text-xs text-emerald-700">
-													{usernameCheck.isMaropostConfigured
-														? 'Available in Maropost'
-														: 'Available locally'}
-												</p>
-											{/if}
-										{/if}
-									</div>
-
-									<!-- Password -->
-									<div class="space-y-1.5 text-sm">
-										<label for="new-customer-password" class="block text-xs font-semibold text-slate-800">
-											Password <span class="text-red-600">*</span>
-										</label>
-										<div class="flex gap-1.5">
-											<div class="relative flex min-w-0 flex-1">
-												<input
-													id="new-customer-password"
-													name="new_customer_password"
-													type={showPassword ? 'text' : 'password'}
-													required
-													maxlength={CUSTOMER_FIELD_LIMITS.password}
-													bind:value={newCustomerPassword}
-													placeholder="Enter password"
-													autocomplete="new-password"
-													class="block min-w-0 flex-1 rounded-xl border bg-white py-2 pr-10 pl-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-green-700 focus:ring-2 focus:ring-green-600/15 focus:outline-none {fieldErrors.new_customer_password
-														? 'border-red-400'
-														: 'border-slate-300'}"
-												/>
-												<button
-													type="button"
-													onclick={() => (showPassword = !showPassword)}
-													aria-label={showPassword ? 'Hide password' : 'Show password'}
-													title={showPassword ? 'Hide password' : 'Show password'}
-													class="absolute inset-y-0 right-1.5 inline-flex items-center justify-center px-2 text-slate-500 transition-colors hover:text-slate-800"
-												>
-													{#if showPassword}
-														<svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-															<path stroke-linecap="round" stroke-linejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
-															<path stroke-linecap="round" stroke-linejoin="round" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z" />
-														</svg>
-													{:else}
-														<svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-															<path stroke-linecap="round" stroke-linejoin="round" d="M3 3l18 18M10.584 10.587a2 2 0 002.828 2.83M9.363 5.365A9.466 9.466 0 0112 5c4.478 0 8.268 2.943 9.543 7a9.97 9.97 0 01-1.563 3.029m-5.858.908a3 3 0 01-4.243-4.243" />
-														</svg>
-													{/if}
-												</button>
-											</div>
-											{#if newCustomerPassword}
-												<button
-													type="button"
-													onclick={handleCopyPassword}
-													title="Copy password"
-													class="inline-flex h-9.5 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-slate-50 px-2.5 text-xs font-medium text-slate-600 transition-colors hover:bg-green-50 hover:text-green-700"
-												>
-													{passwordCopied ? 'Copied' : 'Copy'}
-												</button>
-											{/if}
-											<button
-												type="button"
-												onclick={handleGeneratePassword}
-												title="Generate random password"
-												aria-label="Generate random password"
-												class="inline-flex h-9.5 w-9.5 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-slate-50 text-slate-600 transition-colors hover:bg-green-50 hover:text-green-700"
-											>
-												<svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-													<path stroke-linecap="round" stroke-linejoin="round" d="M16 3h5v5M4 20L21 3M21 16v5h-5M15 15l6 6M4 4l5 5" />
-												</svg>
-											</button>
-										</div>
-										{#if fieldErrors.new_customer_password}
-											<p class="text-xs text-red-600">{fieldErrors.new_customer_password}</p>
-										{/if}
-									</div>
-								</div>
-
-								<div class="flex items-center gap-2.5 rounded-xl border border-green-100 bg-green-50/90 px-3.5 py-2.5 text-xs text-green-950">
-									<svg class="h-4 w-4 shrink-0 text-green-700" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-										<path stroke-linecap="round" stroke-linejoin="round" d="M11.25 11.25l.041-.02a.75.75 0 011.063.852l-.708 2.836a.75.75 0 001.063.853l.041-.021M21 12a9 9 0 11-18 0 9 9 0 0118 0zm-9-3.75h.008v.008H12V8.25z" />
-									</svg>
-									<p>
-										Billing &amp; shipping details below (name, phone, email, company, fax, and addresses) will be saved to this new customer when you save the order.
-									</p>
-								</div>
-							</div>
-						</section>
-					{/if}
-
-					<!-- Card 2: Billing Address & Order Metadata -->
+					<!-- Card 1: Billing Address & Order Metadata -->
 					<section class="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs">
 						<div class="flex flex-wrap items-center justify-between gap-2 border-b border-green-200/70 bg-green-100/75 px-4 py-3 sm:px-5">
 							<div class="flex items-center gap-2">
@@ -1280,7 +1045,7 @@
 						</div>
 					</section>
 
-					<!-- Card 3: Shipping Address -->
+					<!-- Card 2: Shipping Address -->
 					<section class="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs">
 						<div class="flex flex-wrap items-center justify-between gap-2 border-b border-green-200/70 bg-green-100/75 px-4 py-2.5 sm:px-5">
 							<div class="flex items-center gap-2">
@@ -1627,6 +1392,228 @@
 							</div>
 						</div>
 					</section>
+
+					{#if creatingNewCustomer}
+						<!-- Card 3: New Customer Account Credentials -->
+						<section class="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs">
+							<div class="flex flex-wrap items-center justify-between gap-3 border-b border-green-100 bg-green-50/90 px-4 py-3 sm:px-5">
+								<div class="flex items-center gap-3">
+									<div
+										class="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-green-600 text-white shadow-2xs"
+										aria-hidden="true"
+									>
+										<svg class="h-4.5 w-4.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+											<path
+												stroke-linecap="round"
+												stroke-linejoin="round"
+												d="M19 7.5v3m0 0v3m0-3h3m-3 0h-3m-2.25-4.125a3.375 3.375 0 11-6.75 0 3.375 3.375 0 016.75 0zM4 19.235v-.11a6.375 6.375 0 0112.75 0v.109A12.318 12.318 0 0110.374 21c-2.331 0-4.512-.645-6.374-1.766z"
+											/>
+										</svg>
+									</div>
+									<div>
+										<h3 class="text-sm font-bold text-green-950">New Customer Account</h3>
+										<p class="text-xs text-slate-600">
+											Username and password for the new customer profile.
+										</p>
+									</div>
+								</div>
+							</div>
+
+							<div class="space-y-4 p-4 sm:p-5">
+								<input type="hidden" name="new_customer_is_active" value="true" />
+
+								<div class="grid gap-4 sm:grid-cols-2">
+									<!-- Username -->
+									<div class="space-y-1.5 text-sm">
+										<label for="new-customer-username" class="block text-xs font-semibold text-slate-800">
+											Username <span class="text-red-600">*</span>
+										</label>
+										<div class="flex gap-1.5">
+											<input
+												id="new-customer-username"
+												name="new_customer_username"
+												type="text"
+												required
+												maxlength={MAROPOST_USERNAME_MAX_LENGTH}
+												bind:value={newCustomerUsername}
+												oninput={() => (usernameManuallyEdited = true)}
+												placeholder="e.g. jandoe4821"
+												autocomplete="off"
+												class="block min-w-0 flex-1 rounded-xl border bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-green-700 focus:ring-2 focus:ring-green-600/15 focus:outline-none {fieldErrors.new_customer_username ||
+												isUsernameTooLong ||
+												usernameHasSpaces ||
+												isUsernameTaken
+													? 'border-red-400'
+													: 'border-slate-300'}"
+											/>
+											<button
+												type="button"
+												onclick={handleGenerateUsername}
+												title="Generate username"
+												aria-label="Generate username"
+												class="inline-flex h-9.5 w-9.5 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-slate-50 text-slate-600 transition-colors hover:bg-green-50 hover:text-green-700"
+											>
+												<svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+													<path stroke-linecap="round" stroke-linejoin="round" d="M16 3h5v5M4 20L21 3M21 16v5h-5M15 15l6 6M4 4l5 5" />
+												</svg>
+											</button>
+										</div>
+										<p class="text-xs {isUsernameTooLong ? 'text-red-600' : 'text-slate-500'}">
+											{formatRemaining(MAROPOST_USERNAME_MAX_LENGTH, newCustomerUsername)}
+										</p>
+										{#if usernameHasSpaces && !fieldErrors.new_customer_username}
+											<p class="text-xs text-red-600">Username cannot contain spaces.</p>
+										{/if}
+										{#if fieldErrors.new_customer_username}
+											<p class="text-xs text-red-600">{fieldErrors.new_customer_username}</p>
+										{/if}
+										{#if usernameCheck}
+											{#if usernameCheck.status === 'checking'}
+												<p class="text-xs text-slate-500">Checking username in Maropost...</p>
+											{:else if usernameCheck.status === 'error'}
+												<p class="text-xs text-amber-700">{usernameCheck.message}</p>
+											{:else if usernameCheck.result.existsInMaropost || usernameCheck.result.existsLocally}
+												{@const matches = combineAvailabilityMatches(usernameCheck.result)}
+												<div
+													role="alert"
+													class="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800"
+												>
+													<div class="flex flex-wrap items-center justify-between gap-2">
+														<p class="font-semibold">
+															Username already exists
+															{#if usernameCheck.result.existsInMaropost && usernameCheck.result.existsLocally}
+																in Maropost and locally.
+															{:else if usernameCheck.result.existsInMaropost}
+																in Maropost.
+															{:else}
+																in local customers.
+															{/if}
+														</p>
+														<button
+															type="button"
+															onclick={handleGenerateUsername}
+															class="rounded border border-red-300 bg-white px-2 py-0.5 text-[11px] font-semibold text-red-700 transition-colors hover:bg-red-100"
+														>
+															Generate another
+														</button>
+													</div>
+													<ul class="mt-1 space-y-1">
+														{#each matches as match (`${match.source}-${match.username}`)}
+															<li class="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-red-700">
+																<span class="font-medium">{match.displayName}</span>
+																<span class="font-mono text-red-900">@{match.username}</span>
+																{#if match.email}
+																	<span>· {match.email}</span>
+																{/if}
+																<span class="rounded bg-white px-1.5 py-0.5 text-[10px] font-medium ring-1 ring-red-300">
+																	{match.source === 'maropost' ? 'Maropost' : 'Local'}
+																</span>
+																{#if match.localCustomerId}
+																	<a
+																		href={`/admin/customers/${match.localCustomerId}`}
+																		target="_blank"
+																		rel="noopener noreferrer"
+																		class="font-semibold underline hover:text-red-900"
+																	>
+																		Open customer
+																	</a>
+																{/if}
+															</li>
+														{/each}
+													</ul>
+												</div>
+											{:else if usernameCheck.result.maropostError}
+												<p class="text-xs text-amber-700">
+													Could not check Maropost: {usernameCheck.result.maropostError}
+												</p>
+											{:else}
+												<p class="text-xs text-emerald-700">
+													{usernameCheck.isMaropostConfigured
+														? 'Available in Maropost'
+														: 'Available locally'}
+												</p>
+											{/if}
+										{/if}
+									</div>
+
+									<!-- Password -->
+									<div class="space-y-1.5 text-sm">
+										<label for="new-customer-password" class="block text-xs font-semibold text-slate-800">
+											Password <span class="text-red-600">*</span>
+										</label>
+										<div class="flex gap-1.5">
+											<div class="relative flex min-w-0 flex-1">
+												<input
+													id="new-customer-password"
+													name="new_customer_password"
+													type={showPassword ? 'text' : 'password'}
+													required
+													maxlength={CUSTOMER_FIELD_LIMITS.password}
+													bind:value={newCustomerPassword}
+													placeholder="Enter password"
+													autocomplete="new-password"
+													class="block min-w-0 flex-1 rounded-xl border bg-white py-2 pr-10 pl-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-green-700 focus:ring-2 focus:ring-green-600/15 focus:outline-none {fieldErrors.new_customer_password
+														? 'border-red-400'
+														: 'border-slate-300'}"
+												/>
+												<button
+													type="button"
+													onclick={() => (showPassword = !showPassword)}
+													aria-label={showPassword ? 'Hide password' : 'Show password'}
+													title={showPassword ? 'Hide password' : 'Show password'}
+													class="absolute inset-y-0 right-1.5 inline-flex items-center justify-center px-2 text-slate-500 transition-colors hover:text-slate-800"
+												>
+													{#if showPassword}
+														<svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+															<path stroke-linecap="round" stroke-linejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
+															<path stroke-linecap="round" stroke-linejoin="round" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z" />
+														</svg>
+													{:else}
+														<svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+															<path stroke-linecap="round" stroke-linejoin="round" d="M3 3l18 18M10.584 10.587a2 2 0 002.828 2.83M9.363 5.365A9.466 9.466 0 0112 5c4.478 0 8.268 2.943 9.543 7a9.97 9.97 0 01-1.563 3.029m-5.858.908a3 3 0 01-4.243-4.243" />
+														</svg>
+													{/if}
+												</button>
+											</div>
+											{#if newCustomerPassword}
+												<button
+													type="button"
+													onclick={handleCopyPassword}
+													title="Copy password"
+													class="inline-flex h-9.5 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-slate-50 px-2.5 text-xs font-medium text-slate-600 transition-colors hover:bg-green-50 hover:text-green-700"
+												>
+													{passwordCopied ? 'Copied' : 'Copy'}
+												</button>
+											{/if}
+											<button
+												type="button"
+												onclick={handleGeneratePassword}
+												title="Generate random password"
+												aria-label="Generate random password"
+												class="inline-flex h-9.5 w-9.5 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-slate-50 text-slate-600 transition-colors hover:bg-green-50 hover:text-green-700"
+											>
+												<svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+													<path stroke-linecap="round" stroke-linejoin="round" d="M16 3h5v5M4 20L21 3M21 16v5h-5M15 15l6 6M4 4l5 5" />
+												</svg>
+											</button>
+										</div>
+										{#if fieldErrors.new_customer_password}
+											<p class="text-xs text-red-600">{fieldErrors.new_customer_password}</p>
+										{/if}
+									</div>
+								</div>
+
+								<div class="flex items-center gap-2.5 rounded-xl border border-green-100 bg-green-50/90 px-3.5 py-2.5 text-xs text-green-950">
+									<svg class="h-4 w-4 shrink-0 text-green-700" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+										<path stroke-linecap="round" stroke-linejoin="round" d="M11.25 11.25l.041-.02a.75.75 0 011.063.852l-.708 2.836a.75.75 0 001.063.853l.041-.021M21 12a9 9 0 11-18 0 9 9 0 0118 0zm-9-3.75h.008v.008H12V8.25z" />
+									</svg>
+									<p>
+										Billing &amp; shipping details above (name, phone, email, company, fax, and addresses) will be saved to this new customer when you save the order.
+									</p>
+								</div>
+							</div>
+						</section>
+					{/if}
 				</fieldset>
 			</div>
 
@@ -1642,13 +1629,28 @@
 					{/if}
 				</p>
 
-				<button
-					type="button"
-					onclick={closeDrawer}
-					class="inline-flex min-h-9.5 items-center justify-center rounded-lg bg-slate-900 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-slate-800"
-				>
-					{readOnly ? 'Close' : 'Done'}
-				</button>
+				<div class="flex flex-wrap items-center gap-2">
+					{#if creatingNewCustomer && !readOnly}
+						<button
+							type="button"
+							onclick={onCancelCreateNew}
+							class="inline-flex min-h-9.5 items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50"
+						>
+							<svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
+								<path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" />
+							</svg>
+							<span>Cancel New Customer</span>
+						</button>
+					{/if}
+
+					<button
+						type="button"
+						onclick={closeDrawer}
+						class="inline-flex min-h-9.5 items-center justify-center rounded-lg bg-slate-900 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-slate-800"
+					>
+						{readOnly ? 'Close' : 'Done'}
+					</button>
+				</div>
 			</div>
 		</div>
 	</div>

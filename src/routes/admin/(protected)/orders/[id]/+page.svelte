@@ -16,11 +16,27 @@
 	import { clearLocalLineImagesForScope } from '#lib/orders/local-image-storage.ts';
 	import {
 		canConvertMaropostQuoteToNewOrder,
-		canSubmitOrderToMaropost,
 		recomputeMaropostSplitPreview,
 		type MaropostOrderSplitPreview
 	} from '#lib/orders/maropost-order.ts';
 	import { formatSydneyDateTime } from '#lib/orders/quote-approval.ts';
+	import {
+		LOCAL_OVERRIDE_STATUS_OPTIONS,
+		canCancelOrder,
+		canCreateOrderInMaropostAction,
+		canMarkQuoteApproved,
+		canOverrideOrderStatus,
+		canReopenCancelledOrder,
+		canStartReview,
+		canSubmitForReview,
+		getOrderStatusBadgeClass,
+		isOrderLocallyCancelled,
+		isOrderReadOnlyForUser
+	} from '#lib/orders/status-flow.ts';
+	import type {
+		OrderFooterPrimaryAction,
+		OrderFooterSecondaryAction
+	} from '#lib/orders/footer-actions.ts';
 	import { toast } from '#lib/toast.svelte.ts';
 	import type { PageProps } from './$types';
 
@@ -40,6 +56,32 @@
 	let convertingQuoteToNew = $state(false);
 	let convertQuoteToNewError = $state<string | null>(null);
 	let refreshingFromMaropost = $state(false);
+	let liveUnresolvedRequestedCount = $state(0);
+
+	let submitForReviewModalOpen = $state(false);
+	let submittingForReview = $state(false);
+	let submitForReviewError = $state<string | null>(null);
+
+	let markApprovedModalOpen = $state(false);
+	let markingApproved = $state(false);
+	let markApprovedError = $state<string | null>(null);
+	let markApprovedPoNumber = $state('');
+	let markApprovedNote = $state('');
+
+	let cancelOrderModalOpen = $state(false);
+	let cancellingOrder = $state(false);
+	let cancelOrderError = $state<string | null>(null);
+	let cancelOrderReason = $state('');
+
+	let reopenOrderModalOpen = $state(false);
+	let reopeningOrder = $state(false);
+	let reopenOrderError = $state<string | null>(null);
+
+	let overrideStatusModalOpen = $state(false);
+	let overridingStatus = $state(false);
+	let overrideStatusError = $state<string | null>(null);
+	let overrideTargetStatus = $state('');
+	let overrideReason = $state('');
 
 	let maropostModalOpen = $state(false);
 	let maropostPreviewLoading = $state(false);
@@ -59,7 +101,19 @@
 	const isSuperadminUser = $derived(isSuperAdmin(data.role));
 	const isReadOnlyForSales = $derived(isOrderLockedForRole(data.status, data.role));
 	const isMaropostSourceOfTruth = $derived(data.maropostPullSync.isSourceOfTruth);
-	const isOrderReadOnly = $derived(isReadOnlyForSales || isMaropostSourceOfTruth);
+	const isLocallyCancelled = $derived(
+		isOrderLocallyCancelled({
+			status: data.status,
+			maropostOrderId: data.maropostOrderId
+		})
+	);
+	const isOrderReadOnly = $derived(
+		isOrderReadOnlyForUser({
+			status: data.status,
+			role: data.role,
+			maropostOrderId: data.maropostOrderId
+		})
+	);
 	const showRawMaropostStatusBadge = $derived(
 		Boolean(
 			data.maropostPullSync.rawMaropostStatus &&
@@ -67,7 +121,51 @@
 					data.status.trim().toLowerCase()
 		)
 	);
-	const canSendQuote = $derived(canSendQuoteToCustomer(data.status));
+	const hasUnresolvedRequestedSkus = $derived(
+		data.unresolvedRequestedSkus.length > 0 || liveUnresolvedRequestedCount > 0
+	);
+	const showStartReviewAction = $derived(
+		canStartReview({ status: data.status, role: data.role })
+	);
+	const canSendQuote = $derived(!isOrderReadOnly && canSendQuoteToCustomer(data.status));
+	const showMarkQuoteApprovedAction = $derived(
+		canMarkQuoteApproved({
+			status: data.status,
+			role: data.role,
+			maropostOrderId: data.maropostOrderId
+		})
+	);
+	const showSubmitForReviewAction = $derived(
+		canSubmitForReview({
+			status: data.status,
+			role: data.role,
+			maropostOrderId: data.maropostOrderId
+		})
+	);
+	const showHeaderCancelOrderAction = $derived(
+		!(isSuperadminUser && data.status === 'Under Review') &&
+			canCancelOrder({
+				status: data.status,
+				role: data.role,
+				maropostOrderId: data.maropostOrderId
+			})
+	);
+	const showReopenOrderAction = $derived(
+		canReopenCancelledOrder({
+			status: data.status,
+			maropostOrderId: data.maropostOrderId
+		})
+	);
+	const canOverrideStatusAction = $derived(
+		canOverrideOrderStatus({
+			status: data.status,
+			role: data.role,
+			maropostOrderId: data.maropostOrderId
+		})
+	);
+	const availableOverrideStatuses = $derived(
+		LOCAL_OVERRIDE_STATUS_OPTIONS.filter((option) => option !== data.status)
+	);
 	const canConvertQuoteToNew = $derived(
 		!isOrderReadOnly &&
 			canConvertMaropostQuoteToNewOrder({
@@ -76,13 +174,216 @@
 			})
 	);
 	const canCreateMaropostOrder = $derived(
-		!isOrderReadOnly &&
-			data.status === 'Approved' &&
-			canSubmitOrderToMaropost({
-				status: data.status,
-				maropostOrderId: data.maropostOrderId
-			})
+		canCreateOrderInMaropostAction({
+			status: data.status,
+			role: data.role,
+			maropostOrderId: data.maropostOrderId
+		})
 	);
+
+	const unresolvedSkuTooltip =
+		'Resolve all "Will be requested" products first (submit for review and save changes)';
+
+	const footerPrimaryAction = $derived.by<OrderFooterPrimaryAction | null>(() => {
+		if (isMaropostSourceOfTruth) {
+			return {
+				label: 'Refresh from Maropost',
+				loadingLabel: 'Refreshing...',
+				icon: 'refresh',
+				loading: refreshingFromMaropost,
+				tone: 'slate',
+				onClick: () => void handleRefreshFromMaropost()
+			};
+		}
+
+		if (showReopenOrderAction) {
+			return {
+				label: 'Reopen for Review',
+				icon: 'reopen',
+				tone: 'amber',
+				onClick: () => {
+					reopenOrderError = null;
+					reopenOrderModalOpen = true;
+				}
+			};
+		}
+
+		if (isOrderReadOnly) {
+			return null;
+		}
+
+		if (showStartReviewAction) {
+			return {
+				label: 'Start Review',
+				icon: 'review',
+				tone: 'sky',
+				onClick: () => (reviewModalOpen = true)
+			};
+		}
+
+		if (data.status === 'Quote Ready' || data.status === 'Quote Adjustment') {
+			return {
+				label: 'Send Quote to Customer',
+				icon: 'send',
+				tone: 'indigo',
+				disabled: hasUnresolvedRequestedSkus,
+				title: hasUnresolvedRequestedSkus ? unresolvedSkuTooltip : 'Send quote to customer',
+				onClick: () => (sendQuoteDrawerOpen = true)
+			};
+		}
+
+		if (data.status === 'Quote Sent') {
+			return {
+				label: 'Mark Quote Approved',
+				icon: 'check',
+				tone: 'emerald',
+				disabled: hasUnresolvedRequestedSkus,
+				title: hasUnresolvedRequestedSkus
+					? unresolvedSkuTooltip
+					: 'Mark quote as approved offline',
+				onClick: openMarkApprovedModal
+			};
+		}
+
+		if (data.status === 'Quote') {
+			if (canConvertQuoteToNew) {
+				return {
+					label: 'Change to New Order',
+					icon: 'check',
+					tone: 'green',
+					onClick: () => {
+						convertQuoteToNewError = null;
+						convertQuoteToNewModalOpen = true;
+					}
+				};
+			}
+			if (canSendQuote) {
+				return {
+					label: 'Send Quote to Customer',
+					icon: 'send',
+					tone: 'indigo',
+					disabled: hasUnresolvedRequestedSkus,
+					title: hasUnresolvedRequestedSkus ? unresolvedSkuTooltip : 'Send quote to customer',
+					onClick: () => (sendQuoteDrawerOpen = true)
+				};
+			}
+		}
+
+		if (canCreateMaropostOrder) {
+			return {
+				label: 'Create Order in Maropost',
+				icon: 'create',
+				tone: 'green',
+				onClick: () => void openMaropostModal()
+			};
+		}
+
+		return null;
+	});
+
+	const footerSecondaryActions = $derived.by<OrderFooterSecondaryAction[]>(() => {
+		if (isMaropostSourceOfTruth) {
+			return [];
+		}
+
+		if (showReopenOrderAction) {
+			return canOverrideStatusAction
+				? [
+						{
+							id: 'override-status',
+							label: 'Override Status',
+							tone: 'warning',
+							onClick: openOverrideStatusModal
+						}
+					]
+				: [];
+		}
+
+		if (isOrderReadOnly) {
+			return [];
+		}
+
+		const items: OrderFooterSecondaryAction[] = [];
+
+		if (data.status === 'Quote Sent' && canSendQuote) {
+			items.push({
+				id: 'resend-quote',
+				label: 'Resend Quote to Customer',
+				disabled: hasUnresolvedRequestedSkus,
+				title: hasUnresolvedRequestedSkus ? unresolvedSkuTooltip : 'Resend quote email to customer',
+				onClick: () => (sendQuoteDrawerOpen = true)
+			});
+		} else if (data.status === 'Quote' && canConvertQuoteToNew && canSendQuote) {
+			items.push({
+				id: 'send-quote',
+				label: 'Send Quote to Customer',
+				disabled: hasUnresolvedRequestedSkus,
+				title: hasUnresolvedRequestedSkus ? unresolvedSkuTooltip : 'Send quote to customer',
+				onClick: () => (sendQuoteDrawerOpen = true)
+			});
+		}
+
+		if (
+			showMarkQuoteApprovedAction &&
+			data.status !== 'Quote Sent'
+		) {
+			items.push({
+				id: 'mark-quote-approved',
+				label: 'Mark Quote Approved',
+				disabled: hasUnresolvedRequestedSkus,
+				title: hasUnresolvedRequestedSkus
+					? unresolvedSkuTooltip
+					: 'Mark quote as approved offline',
+				onClick: openMarkApprovedModal
+			});
+		}
+
+		if (showSubmitForReviewAction) {
+			items.push({
+				id: 'submit-for-review',
+				label: 'Submit for Review',
+				onClick: () => {
+					submitForReviewError = null;
+					submitForReviewModalOpen = true;
+				}
+			});
+		}
+
+		if (showHeaderCancelOrderAction) {
+			items.push({
+				id: 'cancel-order',
+				label: 'Cancel Order',
+				tone: 'danger',
+				onClick: () => {
+					cancelOrderError = null;
+					cancelOrderReason = '';
+					cancelOrderModalOpen = true;
+				}
+			});
+		}
+
+		const utilityItems: OrderFooterSecondaryAction[] = [];
+		if (canOverrideStatusAction) {
+			utilityItems.push({
+				id: 'override-status',
+				label: 'Override Status',
+				tone: 'warning',
+				dividerBefore: true,
+				onClick: openOverrideStatusModal
+			});
+		}
+		if (!isOrderReadOnly) {
+			utilityItems.push({
+				id: 'delete-order',
+				label: `Delete ${data.orderType}`,
+				tone: 'danger',
+				dividerBefore: utilityItems.length === 0,
+				onClick: () => (deleteModalOpen = true)
+			});
+		}
+
+		return [...items, ...utilityItems];
+	});
 	const hasRelatedOrders = $derived(
 		Boolean(data.parentOrder) || data.childBackorders.length > 0
 	);
@@ -256,6 +557,16 @@
 	);
 
 	const updateSucceeded = $derived(Boolean(form && 'success' in form && form.success));
+	const statusAction = $derived(
+		form && 'statusAction' in form && typeof form.statusAction === 'string'
+			? form.statusAction
+			: null
+	);
+	const overrideResultTargetStatus = $derived(
+		form && 'overrideTargetStatus' in form && typeof form.overrideTargetStatus === 'string'
+			? form.overrideTargetStatus
+			: null
+	);
 	const reviewJustStarted = $derived(Boolean(form && 'reviewStarted' in form && form.reviewStarted));
 	const quoteConvertedToNew = $derived(
 		form &&
@@ -379,30 +690,21 @@
 	}
 
 	function statusBadgeClass(status: string): string {
-		switch (status) {
-			case 'Completed':
-			case 'Dispatched':
-				return 'bg-emerald-50 text-emerald-700 ring-emerald-600/20';
-			case 'Cancelled':
-				return 'bg-red-50 text-red-700 ring-red-600/20';
-			case 'Under Review':
-				return 'bg-sky-50 text-sky-700 ring-sky-600/20';
-			case 'Quote Ready':
-				return 'bg-teal-50 text-teal-700 ring-teal-600/20';
-			case 'Quote':
-				return 'bg-cyan-50 text-cyan-700 ring-cyan-600/20';
-			case 'Quote Sent':
-				return 'bg-violet-50 text-violet-700 ring-violet-600/20';
-			case 'Quote Adjustment':
-				return 'bg-rose-50 text-rose-700 ring-rose-600/20';
-			case 'Backorder':
-				return 'bg-orange-50 text-orange-700 ring-orange-600/20';
-			case 'For Review':
-			case 'Pending':
-				return 'bg-amber-50 text-amber-800 ring-amber-600/20';
-			default:
-				return 'bg-indigo-50 text-indigo-700 ring-indigo-600/20';
-		}
+		return getOrderStatusBadgeClass(status);
+	}
+
+	function openMarkApprovedModal() {
+		markApprovedError = null;
+		markApprovedPoNumber = initialValues.purchase_order_number ?? '';
+		markApprovedNote = '';
+		markApprovedModalOpen = true;
+	}
+
+	function openOverrideStatusModal() {
+		overrideStatusError = null;
+		overrideTargetStatus = availableOverrideStatuses[0] ?? '';
+		overrideReason = '';
+		overrideStatusModalOpen = true;
 	}
 	async function handleQuoteSent(result: {
 		sentAt: string;
@@ -469,6 +771,16 @@
 				sendQuoteDrawerOpen = false;
 			} else if (historyDrawerOpen) {
 				historyDrawerOpen = false;
+			} else if (overrideStatusModalOpen && !overridingStatus) {
+				overrideStatusModalOpen = false;
+			} else if (markApprovedModalOpen && !markingApproved) {
+				markApprovedModalOpen = false;
+			} else if (submitForReviewModalOpen && !submittingForReview) {
+				submitForReviewModalOpen = false;
+			} else if (cancelOrderModalOpen && !cancellingOrder) {
+				cancelOrderModalOpen = false;
+			} else if (reopenOrderModalOpen && !reopeningOrder) {
+				reopenOrderModalOpen = false;
 			} else if (maropostModalOpen && !maropostSubmitting) {
 				closeMaropostModal();
 			} else if (convertQuoteToNewModalOpen && !convertingQuoteToNew) {
@@ -521,90 +833,6 @@
 				{/if}
 			</div>
 			<p class="mt-1 text-sm text-slate-600">{data.displayName}</p>
-		</div>
-
-		<div class="flex flex-wrap items-center gap-2">
-			{#if isSuperadminUser && data.status === 'For Review'}
-				<button
-					type="button"
-					onclick={() => (reviewModalOpen = true)}
-					class="inline-flex min-h-10 items-center justify-center rounded-lg bg-sky-600 px-3.5 py-2 text-sm font-semibold text-white transition-colors hover:bg-sky-700"
-				>
-					Start Review
-				</button>
-			{/if}
-
-			{#if canConvertQuoteToNew}
-				<button
-					type="button"
-					onclick={() => {
-						convertQuoteToNewError = null;
-						convertQuoteToNewModalOpen = true;
-					}}
-					class="inline-flex min-h-10 items-center justify-center gap-1.5 rounded-lg bg-green-700 px-3.5 py-2 text-sm font-semibold text-white transition-colors hover:bg-green-800"
-				>
-					<svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true">
-						<path
-							stroke-linecap="round"
-							stroke-linejoin="round"
-							d="M9 12.75 11.25 15 15 9.75M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z"
-						/>
-					</svg>
-					Change to New Order
-				</button>
-			{/if}
-
-			{#if canSendQuote}
-				<button
-					type="button"
-					onclick={() => (sendQuoteDrawerOpen = true)}
-					class="inline-flex min-h-10 items-center justify-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 py-2 text-sm font-semibold text-white transition-colors hover:bg-indigo-700"
-				>
-					<svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
-						<path
-							stroke-linecap="round"
-							stroke-linejoin="round"
-							d="M21.75 6.75v10.5a2.25 2.25 0 0 1-2.25 2.25h-15a2.25 2.25 0 0 1-2.25-2.25V6.75m19.5 0A2.25 2.25 0 0 0 19.5 4.5h-15a2.25 2.25 0 0 0-2.25 2.25m19.5 0v.243a2.25 2.25 0 0 1-1.07 1.916l-7.5 4.615a2.25 2.25 0 0 1-2.36 0L3.32 8.91a2.25 2.25 0 0 1-1.07-1.916V6.75"
-						/>
-					</svg>
-					Send Quote to Customer
-				</button>
-			{/if}
-
-			{#if isMaropostSourceOfTruth}
-				<button
-					type="button"
-					disabled={refreshingFromMaropost}
-					onclick={() => void handleRefreshFromMaropost()}
-					class="inline-flex min-h-10 items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm font-semibold text-slate-700 transition-colors hover:bg-slate-50 disabled:opacity-60"
-				>
-					<svg
-						class="h-4 w-4 {refreshingFromMaropost ? 'animate-spin text-emerald-700' : 'text-slate-500'}"
-						fill="none"
-						viewBox="0 0 24 24"
-						stroke="currentColor"
-						stroke-width="2"
-						aria-hidden="true"
-					>
-						<path
-							stroke-linecap="round"
-							stroke-linejoin="round"
-							d="M16.023 9.348h4.992v-.001M2.985 19.644v-4.992m0 0h4.992m-4.993 0 3.181 3.183a8.25 8.25 0 0 0 13.803-3.7M4.031 9.865a8.25 8.25 0 0 1 13.803-3.7l3.181 3.182m0-4.991v4.99"
-						/>
-					</svg>
-					{refreshingFromMaropost ? 'Refreshing...' : 'Refresh from Maropost'}
-				</button>
-			{/if}
-
-			{#if !isOrderReadOnly}
-				<button
-					type="button"
-					onclick={() => (deleteModalOpen = true)}
-					class="inline-flex min-h-10 items-center justify-center rounded-lg border border-red-200 bg-red-50 px-3.5 py-2 text-sm font-medium text-red-700 transition-colors hover:bg-red-100"
-				>
-					Delete {data.orderType}
-				</button>
-			{/if}
 		</div>
 	</div>
 
@@ -695,6 +923,19 @@
 		<div class="rounded-lg border border-sky-200 bg-sky-50 p-4 text-sm text-sky-900" role="status">
 			This order is currently <strong>Under Review</strong> by an administrator. Editing is locked for sales users.
 		</div>
+	{:else if isLocallyCancelled}
+		<div class="rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-900" role="status">
+			This order is <strong>Cancelled</strong> and is read-only. Click{' '}
+			<strong>Reopen for Review</strong> in the footer below to unlock it and return it to{' '}
+			<strong>For Review</strong>.
+		</div>
+	{/if}
+
+	{#if !isOrderReadOnly && (canSendQuote || showMarkQuoteApprovedAction) && hasUnresolvedRequestedSkus}
+		<div class="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-900" role="status">
+			<strong>Action needed:</strong> This order has unresolved <strong>"Will be requested"</strong> line items.
+			Save any product replacements or click <strong>Submit for Review</strong> so a superadmin can create them in Maropost before sending the quote or marking it Quote Approved.
+		</div>
 	{/if}
 
 	{#if isMaropostSourceOfTruth}
@@ -774,6 +1015,51 @@
 	{#if reviewJustStarted}
 		<div class="rounded-lg border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-800" role="status">
 			Review started. This order is now <strong>Under Review</strong> and locked for sales users.
+		</div>
+	{:else if statusAction === 'mark_quote_approved'}
+		<div class="rounded-lg border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-800" role="status">
+			Quote marked as <strong>Quote Approved</strong>. You can now click{' '}
+			<strong>Create Order in Maropost</strong> when ready.
+		</div>
+	{:else if statusAction === 'submit_for_review'}
+		<div class="space-y-2">
+			<div class="rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900" role="status">
+				Order submitted back to <strong>For Review</strong>.
+				{#if forReviewNotification?.sent}
+					Notification email sent to{' '}
+					<strong>{forReviewNotification.recipients?.join(', ') || 'the review team'}</strong>.
+				{/if}
+			</div>
+			{#if forReviewNotification && !forReviewNotification.sent}
+				<div class="rounded-lg border border-amber-200 bg-amber-50 p-3.5 text-sm text-amber-900" role="alert">
+					Status updated to For Review, but the notification email could not be sent:
+					{forReviewNotification.warning || 'Unknown email error.'}
+				</div>
+			{/if}
+		</div>
+	{:else if statusAction === 'cancel_order'}
+		<div class="rounded-lg border border-slate-200 bg-slate-50 p-4 text-sm text-slate-800" role="status">
+			Order marked as <strong>Cancelled</strong>.
+		</div>
+	{:else if statusAction === 'reopen_order'}
+		<div class="space-y-2">
+			<div class="rounded-lg border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-800" role="status">
+				Order reopened and moved to <strong>For Review</strong>.
+				{#if forReviewNotification?.sent}
+					Notification email sent to{' '}
+					<strong>{forReviewNotification.recipients?.join(', ') || 'the review team'}</strong>.
+				{/if}
+			</div>
+			{#if forReviewNotification && !forReviewNotification.sent}
+				<div class="rounded-lg border border-amber-200 bg-amber-50 p-3.5 text-sm text-amber-900" role="alert">
+					Order reopened, but the For Review notification email could not be sent:
+					{forReviewNotification.warning || 'Unknown email error.'}
+				</div>
+			{/if}
+		</div>
+	{:else if statusAction === 'override_status'}
+		<div class="rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900" role="status">
+			Superadmin overrode status to <strong>{overrideResultTargetStatus ?? data.status}</strong> (logged in Order History).
 		</div>
 	{:else if quoteConvertedToNew}
 		<div class="rounded-lg border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-800" role="status">
@@ -1043,14 +1329,14 @@
 		shippingOptions={data.shippingOptions}
 		{canManageShipping}
 		readOnly={isOrderReadOnly}
-		canSetUnderReview={isSuperadminUser}
 		{fieldErrors}
 		formError={formError && formError !== displayedMaropostError ? formError : null}
 		cancelHref="/admin/orders"
 		historyCount={historyEntryCount ?? data.orderHistory.length + data.orderEmails.length}
 		onOpenHistory={() => (historyDrawerOpen = true)}
-		{canCreateMaropostOrder}
-		onCreateMaropostOrder={() => void openMaropostModal()}
+		{footerPrimaryAction}
+		{footerSecondaryActions}
+		onUnresolvedRequestedCountChange={(count) => (liveUnresolvedRequestedCount = count)}
 	/>
 </div>
 
@@ -1599,6 +1885,530 @@
 					</button>
 				</div>
 			{/if}
+		</div>
+	</div>
+{/if}
+
+{#if markApprovedModalOpen}
+	<div class="fixed inset-0 z-50 flex items-center justify-center p-4">
+		<button
+			type="button"
+			aria-label="Close mark quote approved modal"
+			onclick={() => {
+				if (!markingApproved) markApprovedModalOpen = false;
+			}}
+			class="fixed inset-0 bg-slate-900/50 backdrop-blur-[1px]"
+		></button>
+
+		<div
+			role="dialog"
+			aria-modal="true"
+			aria-labelledby="mark-approved-order-title"
+			class="relative z-10 w-full max-w-md rounded-xl border border-slate-200 bg-white p-6 shadow-xl"
+		>
+			<h2 id="mark-approved-order-title" class="text-lg font-semibold text-slate-900">
+				Mark {displayOrderNumber} as Quote Approved?
+			</h2>
+			<p class="mt-2 text-sm text-slate-600">
+				Use this when the customer has approved the quote offline (e.g. by phone or email reply).
+				Any open customer approval links will be superseded. Save any unsaved form edits first.
+			</p>
+
+			{#if markApprovedError}
+				<div class="mt-3 rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-700" role="alert">
+					{markApprovedError}
+				</div>
+			{/if}
+
+			<form
+				method="POST"
+				action="?/markQuoteApproved"
+				class="mt-4 space-y-3"
+				use:enhance={() => {
+					markingApproved = true;
+					markApprovedError = null;
+					return async ({ result, update }) => {
+						markingApproved = false;
+						if (result.type === 'success') {
+							markApprovedModalOpen = false;
+							await update();
+							toast.success('Quote marked as Quote Approved', {
+								message: `${displayOrderNumber} is ready to create in Maropost.`
+							});
+							return;
+						}
+						if (result.type === 'failure') {
+							const errMsg =
+								result.data &&
+								typeof result.data === 'object' &&
+								'error' in result.data &&
+								typeof result.data.error === 'string'
+									? result.data.error
+									: 'Unable to mark quote as approved.';
+							markApprovedError = errMsg;
+							toast.error('Unable to mark Quote Approved', { message: errMsg });
+						} else if (result.type === 'error') {
+							const errMsg = 'An unexpected error occurred while marking the quote approved.';
+							markApprovedError = errMsg;
+							toast.error('Unable to mark Quote Approved', { message: errMsg });
+						}
+						await update({ reset: false });
+					};
+				}}
+			>
+				<div>
+					<label for="mark-approved-po" class="block text-xs font-medium text-slate-700">
+						Purchase Order # <span class="font-normal text-slate-400">(optional)</span>
+					</label>
+					<input
+						id="mark-approved-po"
+						name="purchase_order_number"
+						type="text"
+						maxlength="100"
+						bind:value={markApprovedPoNumber}
+						placeholder="e.g. PO-12345"
+						class="mt-1 block min-h-10 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-emerald-700 focus:ring-2 focus:ring-emerald-600/15 focus:outline-none"
+					/>
+				</div>
+
+				<div>
+					<label for="mark-approved-note" class="block text-xs font-medium text-slate-700">
+						Approval Note <span class="font-normal text-slate-400">(optional)</span>
+					</label>
+					<textarea
+						id="mark-approved-note"
+						name="approval_note"
+						rows="3"
+						maxlength="1000"
+						bind:value={markApprovedNote}
+						placeholder="e.g. Confirmed via phone call with customer"
+						class="mt-1 block w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-emerald-700 focus:ring-2 focus:ring-emerald-600/15 focus:outline-none"
+					></textarea>
+				</div>
+
+				<div class="flex items-center justify-end gap-2 pt-2">
+					<button
+						type="button"
+						disabled={markingApproved}
+						onclick={() => (markApprovedModalOpen = false)}
+						class="min-h-10 rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-60"
+					>
+						Cancel
+					</button>
+					<button
+						type="submit"
+						disabled={markingApproved}
+						class="min-h-10 rounded-lg bg-emerald-700 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-800 disabled:opacity-60"
+					>
+						{markingApproved ? 'Saving...' : 'Confirm Quote Approved'}
+					</button>
+				</div>
+			</form>
+		</div>
+	</div>
+{/if}
+
+{#if submitForReviewModalOpen}
+	<div class="fixed inset-0 z-50 flex items-center justify-center p-4">
+		<button
+			type="button"
+			aria-label="Close submit for review confirmation"
+			onclick={() => {
+				if (!submittingForReview) submitForReviewModalOpen = false;
+			}}
+			class="fixed inset-0 bg-slate-900/50 backdrop-blur-[1px]"
+		></button>
+
+		<div
+			role="dialog"
+			aria-modal="true"
+			aria-labelledby="submit-for-review-title"
+			class="relative z-10 w-full max-w-md rounded-xl border border-slate-200 bg-white p-6 shadow-xl"
+		>
+			<h2 id="submit-for-review-title" class="text-lg font-semibold text-slate-900">
+				Submit {displayOrderNumber} for Review?
+			</h2>
+			<p class="mt-2 text-sm text-slate-600">
+				This will change the status from <span class="font-semibold text-slate-900">{data.status}</span> to{' '}
+				<span class="font-semibold text-amber-800">For Review</span>, notify the review team by email, and
+				supersede any open customer quote links. Save any unsaved form edits first.
+			</p>
+
+			{#if submitForReviewError}
+				<div class="mt-3 rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-700" role="alert">
+					{submitForReviewError}
+				</div>
+			{/if}
+
+			<form
+				method="POST"
+				action="?/submitForReview"
+				class="mt-5 flex items-center justify-end gap-2"
+				use:enhance={() => {
+					submittingForReview = true;
+					submitForReviewError = null;
+					return async ({ result, update }) => {
+						submittingForReview = false;
+						if (result.type === 'success') {
+							submitForReviewModalOpen = false;
+							await update();
+							toast.success('Submitted for review', {
+								message: `${displayOrderNumber} is now For Review.`
+							});
+							return;
+						}
+						if (result.type === 'failure') {
+							const errMsg =
+								result.data &&
+								typeof result.data === 'object' &&
+								'error' in result.data &&
+								typeof result.data.error === 'string'
+									? result.data.error
+									: 'Unable to submit order for review.';
+							submitForReviewError = errMsg;
+							toast.error('Unable to submit for review', { message: errMsg });
+						} else if (result.type === 'error') {
+							const errMsg = 'An unexpected error occurred while submitting for review.';
+							submitForReviewError = errMsg;
+							toast.error('Unable to submit for review', { message: errMsg });
+						}
+						await update({ reset: false });
+					};
+				}}
+			>
+				<button
+					type="button"
+					disabled={submittingForReview}
+					onclick={() => (submitForReviewModalOpen = false)}
+					class="min-h-10 rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-60"
+				>
+					Cancel
+				</button>
+				<button
+					type="submit"
+					disabled={submittingForReview}
+					class="min-h-10 rounded-lg bg-amber-600 px-4 py-2 text-sm font-semibold text-white hover:bg-amber-700 disabled:opacity-60"
+				>
+					{submittingForReview ? 'Submitting...' : 'Confirm Submit for Review'}
+				</button>
+			</form>
+		</div>
+	</div>
+{/if}
+
+{#if cancelOrderModalOpen}
+	<div class="fixed inset-0 z-50 flex items-center justify-center p-4">
+		<button
+			type="button"
+			aria-label="Close cancel order modal"
+			onclick={() => {
+				if (!cancellingOrder) cancelOrderModalOpen = false;
+			}}
+			class="fixed inset-0 bg-slate-900/50 backdrop-blur-[1px]"
+		></button>
+
+		<div
+			role="dialog"
+			aria-modal="true"
+			aria-labelledby="cancel-order-modal-title"
+			class="relative z-10 w-full max-w-md rounded-xl border border-slate-200 bg-white p-6 shadow-xl"
+		>
+			<h2 id="cancel-order-modal-title" class="text-lg font-semibold text-slate-900">
+				Cancel {displayOrderNumber}?
+			</h2>
+			<p class="mt-2 text-sm text-slate-600">
+				This will set the status from <span class="font-semibold text-slate-900">{data.status}</span> to{' '}
+				<span class="font-semibold text-red-700">Cancelled</span>, lock editing, and revoke any open quote links.
+				You can reopen it later if needed.
+			</p>
+
+			{#if cancelOrderError}
+				<div class="mt-3 rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-700" role="alert">
+					{cancelOrderError}
+				</div>
+			{/if}
+
+			<form
+				method="POST"
+				action="?/cancelOrder"
+				class="mt-4 space-y-3"
+				use:enhance={() => {
+					cancellingOrder = true;
+					cancelOrderError = null;
+					return async ({ result, update }) => {
+						cancellingOrder = false;
+						if (result.type === 'success') {
+							cancelOrderModalOpen = false;
+							await update();
+							toast.success('Order cancelled', {
+								message: `${displayOrderNumber} is now Cancelled.`
+							});
+							return;
+						}
+						if (result.type === 'failure') {
+							const errMsg =
+								result.data &&
+								typeof result.data === 'object' &&
+								'error' in result.data &&
+								typeof result.data.error === 'string'
+									? result.data.error
+									: 'Unable to cancel order.';
+							cancelOrderError = errMsg;
+							toast.error('Unable to cancel order', { message: errMsg });
+						} else if (result.type === 'error') {
+							const errMsg = 'An unexpected error occurred while cancelling the order.';
+							cancelOrderError = errMsg;
+							toast.error('Unable to cancel order', { message: errMsg });
+						}
+						await update({ reset: false });
+					};
+				}}
+			>
+				<div>
+					<label for="cancel-order-reason" class="block text-xs font-medium text-slate-700">
+						Cancellation Reason <span class="font-normal text-slate-400">(optional)</span>
+					</label>
+					<textarea
+						id="cancel-order-reason"
+						name="cancellation_reason"
+						rows="3"
+						maxlength="1000"
+						bind:value={cancelOrderReason}
+						placeholder="e.g. Customer no longer requires items"
+						class="mt-1 block w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-red-600 focus:ring-2 focus:ring-red-600/15 focus:outline-none"
+					></textarea>
+				</div>
+
+				<div class="flex items-center justify-end gap-2 pt-2">
+					<button
+						type="button"
+						disabled={cancellingOrder}
+						onclick={() => (cancelOrderModalOpen = false)}
+						class="min-h-10 rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-60"
+					>
+						Keep Order
+					</button>
+					<button
+						type="submit"
+						disabled={cancellingOrder}
+						class="min-h-10 rounded-lg bg-red-600 px-4 py-2 text-sm font-semibold text-white hover:bg-red-700 disabled:opacity-60"
+					>
+						{cancellingOrder ? 'Cancelling...' : 'Confirm Cancel Order'}
+					</button>
+				</div>
+			</form>
+		</div>
+	</div>
+{/if}
+
+{#if reopenOrderModalOpen}
+	<div class="fixed inset-0 z-50 flex items-center justify-center p-4">
+		<button
+			type="button"
+			aria-label="Close reopen order confirmation"
+			onclick={() => {
+				if (!reopeningOrder) reopenOrderModalOpen = false;
+			}}
+			class="fixed inset-0 bg-slate-900/50 backdrop-blur-[1px]"
+		></button>
+
+		<div
+			role="dialog"
+			aria-modal="true"
+			aria-labelledby="reopen-order-modal-title"
+			class="relative z-10 w-full max-w-md rounded-xl border border-slate-200 bg-white p-6 shadow-xl"
+		>
+			<h2 id="reopen-order-modal-title" class="text-lg font-semibold text-slate-900">
+				Reopen {displayOrderNumber} for Review?
+			</h2>
+			<p class="mt-2 text-sm text-slate-600">
+				This will unlock the order, move its status from{' '}
+				<span class="font-semibold text-red-700">Cancelled</span> to{' '}
+				<span class="font-semibold text-amber-800">For Review</span>, and notify the review team.
+			</p>
+
+			{#if reopenOrderError}
+				<div class="mt-3 rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-700" role="alert">
+					{reopenOrderError}
+				</div>
+			{/if}
+
+			<form
+				method="POST"
+				action="?/reopenOrder"
+				class="mt-5 flex items-center justify-end gap-2"
+				use:enhance={() => {
+					reopeningOrder = true;
+					reopenOrderError = null;
+					return async ({ result, update }) => {
+						reopeningOrder = false;
+						if (result.type === 'success') {
+							reopenOrderModalOpen = false;
+							await update();
+							toast.success('Order reopened', {
+								message: `${displayOrderNumber} is now For Review.`
+							});
+							return;
+						}
+						if (result.type === 'failure') {
+							const errMsg =
+								result.data &&
+								typeof result.data === 'object' &&
+								'error' in result.data &&
+								typeof result.data.error === 'string'
+									? result.data.error
+									: 'Unable to reopen order.';
+							reopenOrderError = errMsg;
+							toast.error('Unable to reopen order', { message: errMsg });
+						} else if (result.type === 'error') {
+							const errMsg = 'An unexpected error occurred while reopening the order.';
+							reopenOrderError = errMsg;
+							toast.error('Unable to reopen order', { message: errMsg });
+						}
+						await update({ reset: false });
+					};
+				}}
+			>
+				<button
+					type="button"
+					disabled={reopeningOrder}
+					onclick={() => (reopenOrderModalOpen = false)}
+					class="min-h-10 rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-60"
+				>
+					Cancel
+				</button>
+				<button
+					type="submit"
+					disabled={reopeningOrder}
+					class="min-h-10 rounded-lg bg-amber-600 px-4 py-2 text-sm font-semibold text-white hover:bg-amber-700 disabled:opacity-60"
+				>
+					{reopeningOrder ? 'Reopening...' : 'Confirm Reopen'}
+				</button>
+			</form>
+		</div>
+	</div>
+{/if}
+
+{#if overrideStatusModalOpen}
+	<div class="fixed inset-0 z-50 flex items-center justify-center p-4">
+		<button
+			type="button"
+			aria-label="Close superadmin status override modal"
+			onclick={() => {
+				if (!overridingStatus) overrideStatusModalOpen = false;
+			}}
+			class="fixed inset-0 bg-slate-900/50 backdrop-blur-[1px]"
+		></button>
+
+		<div
+			role="dialog"
+			aria-modal="true"
+			aria-labelledby="override-status-modal-title"
+			class="relative z-10 w-full max-w-md rounded-xl border border-slate-200 bg-white p-6 shadow-xl"
+		>
+			<h2 id="override-status-modal-title" class="text-lg font-semibold text-slate-900">
+				Superadmin Status Override
+			</h2>
+			<div class="mt-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
+				Manual overrides bypass normal workflow checks (current status: <strong>{data.status}</strong>).
+				Only local workflow statuses are allowed; Maropost fulfillment statuses cannot be set manually.
+				This action and your reason are recorded in Order History.
+			</div>
+
+			{#if overrideStatusError}
+				<div class="mt-3 rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-700" role="alert">
+					{overrideStatusError}
+				</div>
+			{/if}
+
+			<form
+				method="POST"
+				action="?/overrideStatus"
+				class="mt-4 space-y-3"
+				use:enhance={() => {
+					overridingStatus = true;
+					overrideStatusError = null;
+					return async ({ result, update }) => {
+						overridingStatus = false;
+						if (result.type === 'success') {
+							overrideStatusModalOpen = false;
+							await update();
+							toast.success('Status overridden', {
+								message: `${displayOrderNumber} status updated to ${overrideTargetStatus || data.status}.`
+							});
+							return;
+						}
+						if (result.type === 'failure') {
+							const errMsg =
+								result.data &&
+								typeof result.data === 'object' &&
+								'error' in result.data &&
+								typeof result.data.error === 'string'
+									? result.data.error
+									: 'Unable to override status.';
+							overrideStatusError = errMsg;
+							toast.error('Status override failed', { message: errMsg });
+						} else if (result.type === 'error') {
+							const errMsg = 'An unexpected error occurred while overriding status.';
+							overrideStatusError = errMsg;
+							toast.error('Status override failed', { message: errMsg });
+						}
+						await update({ reset: false });
+					};
+				}}
+			>
+				<div>
+					<label for="override-target-status" class="block text-xs font-medium text-slate-700">
+						Target Local Status
+					</label>
+					<select
+						id="override-target-status"
+						name="target_status"
+						required
+						bind:value={overrideTargetStatus}
+						class="mt-1 block min-h-10 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-amber-700 focus:ring-2 focus:ring-amber-600/15 focus:outline-none"
+					>
+						{#each availableOverrideStatuses as statusOption (statusOption)}
+							<option value={statusOption}>{statusOption}</option>
+						{/each}
+					</select>
+				</div>
+
+				<div>
+					<label for="override-reason" class="block text-xs font-medium text-slate-700">
+						Reason for Override <span class="text-red-600">*</span>
+					</label>
+					<textarea
+						id="override-reason"
+						name="reason"
+						rows="3"
+						required
+						minlength="3"
+						maxlength="1000"
+						bind:value={overrideReason}
+						placeholder="Explain why this status override is needed (min 3 characters)..."
+						class="mt-1 block w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-amber-700 focus:ring-2 focus:ring-amber-600/15 focus:outline-none"
+					></textarea>
+				</div>
+
+				<div class="flex items-center justify-end gap-2 pt-2">
+					<button
+						type="button"
+						disabled={overridingStatus}
+						onclick={() => (overrideStatusModalOpen = false)}
+						class="min-h-10 rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-60"
+					>
+						Cancel
+					</button>
+					<button
+						type="submit"
+						disabled={overridingStatus || !overrideTargetStatus || overrideReason.trim().length < 3}
+						class="min-h-10 rounded-lg bg-amber-600 px-4 py-2 text-sm font-semibold text-white hover:bg-amber-700 disabled:cursor-not-allowed disabled:opacity-60"
+					>
+						{overridingStatus ? 'Applying Override...' : 'Apply Status Override'}
+					</button>
+				</div>
+			</form>
 		</div>
 	</div>
 {/if}

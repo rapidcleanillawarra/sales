@@ -311,14 +311,8 @@ export interface MaropostOrderSplitPreview {
 }
 
 const SUBMITTABLE_ORDER_STATUSES = new Set([
-	'Quote Ready',
-	'Quote',
-	'Quote Sent',
-	'Quote Adjustment',
-	'Approved',
-	'Backorder',
-	'Pending',
-	'New'
+	'Quote Approved',
+	'Backorder'
 ]);
 
 export const MAROPOST_QUOTE_SYNC_STATUSES = [
@@ -457,7 +451,7 @@ const LOCAL_TO_MAROPOST_STATUS_MAP: Record<string, string> = {
 	'Quote Adjustment': 'Quote',
 	Cancelled: 'Cancelled',
 	New: 'New',
-	Approved: 'New',
+	'Quote Approved': 'New',
 	Pick: 'Pick',
 	Pack: 'Pack',
 	Dispatched: 'Dispatched',

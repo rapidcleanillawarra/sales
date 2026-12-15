@@ -1,7 +1,10 @@
 import { error, fail, redirect } from '@sveltejs/kit';
+import type { SupabaseClient } from '@supabase/supabase-js';
+import type { Database } from '#lib/database.types.ts';
 import { isSuperAdmin } from '#lib/auth/rbac.ts';
 import { calculateOrderTotals } from '#lib/orders/calculations.ts';
 import {
+	ORDER_FIELD_LIMITS,
 	ORDER_LINE_STATUS_OPTIONS,
 	ORDER_STATUS_OPTIONS,
 	ORDER_TYPE_OPTIONS,
@@ -18,10 +21,20 @@ import {
 import { shouldNotifyOrderForReview } from '#lib/orders/for-review-email.ts';
 import {
 	extractRemoteMaropostStatusFromResponse,
+	isMaropostQuoteSyncStatus,
 	isOrderMaropostSourceOfTruth,
 	shouldCreateMaropostOrderOnSave,
 	shouldSyncExistingMaropostQuoteOnSave
 } from '#lib/orders/maropost-order.ts';
+import {
+	canCancelOrder,
+	canMarkQuoteApproved,
+	canOverrideOrderStatus,
+	canReopenCancelledOrder,
+	canSubmitForReview,
+	isOrderLocallyCancelled,
+	isValidOverrideTargetStatus
+} from '#lib/orders/status-flow.ts';
 import {
 	findUnresolvedRequestedSkus,
 	normalizeUnderReviewSubmitIntent,
@@ -90,6 +103,37 @@ function parseOrderId(raw: string): number | null {
 	if (!/^\d+$/.test(raw)) return null;
 	const parsed = Number.parseInt(raw, 10);
 	return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
+}
+
+async function revokeOpenQuoteApprovalLinks(
+	supabase: SupabaseClient<Database>,
+	orderId: number,
+	revokedAt: string
+): Promise<void> {
+	const writer = getSupabaseAdminClient() ?? supabase;
+	await writer
+		.from('order_quote_approvals')
+		.update({ revoked_at: revokedAt })
+		.eq('order_id', orderId)
+		.is('approved_at', null)
+		.is('responded_at', null)
+		.is('revoked_at', null);
+}
+
+async function loadOrderAndLinesForAction(
+	supabase: SupabaseClient<Database>,
+	orderId: number
+) {
+	const [orderRes, linesRes] = await Promise.all([
+		supabase.from('orders').select('*').eq('id', orderId).maybeSingle(),
+		supabase
+			.from('order_lines')
+			.select('*')
+			.eq('order_id', orderId)
+			.order('sort_order', { ascending: true })
+			.order('id', { ascending: true })
+	]);
+	return { orderRes, linesRes };
 }
 
 export const load: PageServerLoad = async ({ locals, params, url, parent, fetch }) => {
@@ -501,11 +545,17 @@ export const load: PageServerLoad = async ({ locals, params, url, parent, fetch 
 		computeQuoteSnapshotHash(quotePreviewData, true)
 	]);
 
+	const unresolvedRequestedSkus = findUnresolvedRequestedSkus(
+		dbLines.filter((line) => Number(line.qty) > 0),
+		matchedCatalogProducts.map((product) => product.sku)
+	);
+
 	return {
 		orderId: order.id,
 		orderNumber: order.order_number,
 		orderType,
 		status: orderStatus,
+		unresolvedRequestedSkus,
 		displayName: buildOrderCustomerDisplayName(order),
 		createdAt: order.created_at,
 		updatedAt: order.updated_at,
@@ -607,12 +657,12 @@ export const actions: Actions = {
 			submitIntent
 		});
 
-		const validated = parseAndValidateOrderForm(
-			formData,
-			submissionPlan.mode !== 'standard'
-				? { statusOverride: submissionPlan.effectiveStatus }
-				: undefined
-		);
+		const validated = parseAndValidateOrderForm(formData, {
+			statusOverride:
+				submissionPlan.mode !== 'standard'
+					? submissionPlan.effectiveStatus
+					: existingOrderStatus
+		});
 
 		const failureValues = (): OrderFormValues =>
 			existingOrder.status === 'Under Review'
@@ -627,6 +677,19 @@ export const actions: Actions = {
 		) {
 			return fail(403, {
 				error: 'This order is managed in Maropost and is read-only in this app.',
+				fieldErrors: {},
+				values: failureValues()
+			});
+		}
+
+		if (
+			isOrderLocallyCancelled({
+				status: existingOrder.status,
+				maropostOrderId: existingOrder.maropost_order_id
+			})
+		) {
+			return fail(403, {
+				error: 'This order is Cancelled. Reopen it for review before editing.',
 				fieldErrors: {},
 				values: failureValues()
 			});
@@ -1631,6 +1694,593 @@ export const actions: Actions = {
 				alreadyNewInMaropost: result.alreadyNewInMaropost,
 				warnings: result.warnings
 			}
+		};
+	},
+
+	submitForReview: async ({ locals, params, url }) => {
+		const { user, role } = await requireAdmin(locals, url);
+		const supabase = locals.supabase!;
+
+		const orderId = parseOrderId(params.id);
+		if (!orderId) {
+			return fail(404, { error: 'Order not found.' });
+		}
+
+		const { orderRes, linesRes } = await loadOrderAndLinesForAction(supabase, orderId);
+		if (orderRes.error) {
+			return fail(500, { error: orderRes.error.message });
+		}
+		if (!orderRes.data) {
+			return fail(404, { error: 'Order not found.' });
+		}
+		if (linesRes.error) {
+			return fail(500, { error: linesRes.error.message });
+		}
+
+		const existingOrder = orderRes.data;
+		const existingLines = linesRes.data ?? [];
+
+		if (
+			!canSubmitForReview({
+				status: existingOrder.status,
+				role,
+				maropostOrderId: existingOrder.maropost_order_id
+			})
+		) {
+			return fail(409, {
+				error: `Orders with status "${existingOrder.status}" cannot be submitted for review.`
+			});
+		}
+
+		const nowIso = new Date().toISOString();
+		const { error: updateError } = await supabase
+			.from('orders')
+			.update({ status: 'For Review' })
+			.eq('id', orderId);
+
+		if (updateError) {
+			return fail(500, { error: updateError.message });
+		}
+
+		await revokeOpenQuoteApprovalLinks(supabase, orderId, nowIso);
+
+		const orderType: OrderType = ORDER_TYPE_OPTIONS.includes(existingOrder.order_type as OrderType)
+			? (existingOrder.order_type as OrderType)
+			: 'Sales Order';
+		const actor = await resolveHistoryActor(supabase, user, role);
+
+		const forReviewNotification = await notifyOrderForReview({
+			supabase,
+			orderId,
+			orderNumber: existingOrder.order_number,
+			maropostOrderId: existingOrder.maropost_order_id,
+			orderType,
+			trigger: 'status_changed',
+			previousStatus: existingOrder.status,
+			customerDisplayName: buildOrderCustomerDisplayName(existingOrder),
+			actorUserId: user.id,
+			actorEmail: user.email ?? null,
+			salesChannel: existingOrder.sales_channel,
+			purchaseOrderNumber: existingOrder.purchase_order_number,
+			dateRequired: existingOrder.date_required,
+			shippingOption: existingOrder.shipping_option,
+			shippingCost: Number(existingOrder.shipping_cost ?? 0),
+			lines: existingLines
+				.filter((line) => Number(line.qty) > 0)
+				.map((line) => ({
+					sku: line.sku,
+					name: line.name,
+					qty: Number(line.qty ?? 0),
+					unit_price: Number(line.unit_price ?? 0),
+					line_total: Number(line.line_total ?? 0),
+					tax_free: Boolean(line.tax_free),
+					line_note: line.line_note ?? null
+				})),
+			grandTotal: Number(existingOrder.grand_total ?? 0),
+			taxAmount: Number(existingOrder.tax_amount ?? 0),
+			taxInclusive: Boolean(existingOrder.tax_inclusive),
+			customerInstructions: existingOrder.customer_instructions,
+			internalNotes: existingOrder.internal_notes,
+			origin: url.origin
+		});
+
+		const events: RecordOrderHistoryInput[] = [
+			{
+				orderId,
+				eventType: 'status_changed',
+				category: 'status',
+				severity: 'info',
+				title: 'Status changed to For Review',
+				description: `${existingOrder.status} → For Review`,
+				actor,
+				metadata: {
+					previousStatus: existingOrder.status,
+					nextStatus: 'For Review'
+				}
+			}
+		];
+		if (forReviewNotification.sent) {
+			events.push({
+				orderId,
+				eventType: 'email_for_review_sent',
+				category: 'email',
+				severity: 'info',
+				title: 'For Review email sent',
+				description: `Notified ${forReviewNotification.recipients.join(', ')}`,
+				actor,
+				metadata: {
+					recipients: forReviewNotification.recipients,
+					fromEmail: forReviewNotification.fromEmail ?? null
+				}
+			});
+		} else {
+			events.push({
+				orderId,
+				eventType: 'email_for_review_failed',
+				category: 'email',
+				severity: 'warning',
+				title: 'For Review email not sent',
+				description:
+					forReviewNotification.warning ?? 'For Review notification was not sent.',
+				actor,
+				metadata: {
+					recipients: forReviewNotification.recipients,
+					warning: forReviewNotification.warning
+				}
+			});
+		}
+		await recordOrderHistoryEvents(supabase, events);
+
+		return {
+			statusAction: 'submit_for_review' as const,
+			forReviewNotification
+		};
+	},
+
+	markQuoteApproved: async ({ request, locals, params, url }) => {
+		const { user, role } = await requireAdmin(locals, url);
+		const supabase = locals.supabase!;
+
+		const orderId = parseOrderId(params.id);
+		if (!orderId) {
+			return fail(404, { error: 'Order not found.' });
+		}
+
+		const [formData, loaded] = await Promise.all([
+			request.formData(),
+			loadOrderAndLinesForAction(supabase, orderId)
+		]);
+
+		if (loaded.orderRes.error) {
+			return fail(500, { error: loaded.orderRes.error.message });
+		}
+		if (!loaded.orderRes.data) {
+			return fail(404, { error: 'Order not found.' });
+		}
+		if (loaded.linesRes.error) {
+			return fail(500, { error: loaded.linesRes.error.message });
+		}
+
+		const existingOrder = loaded.orderRes.data;
+		const existingLines = (loaded.linesRes.data ?? []).filter((line) => Number(line.qty) > 0);
+
+		if (
+			!canMarkQuoteApproved({
+				status: existingOrder.status,
+				role,
+				maropostOrderId: existingOrder.maropost_order_id
+			})
+		) {
+			return fail(409, {
+				error: `Orders with status "${existingOrder.status}" cannot be marked as Quote Approved.`
+			});
+		}
+
+		const purchaseOrderNumber = String(formData.get('purchase_order_number') ?? '').trim();
+		const approvalNote = String(formData.get('approval_note') ?? '').trim();
+
+		if (purchaseOrderNumber.length > ORDER_FIELD_LIMITS.purchase_order_number) {
+			return fail(400, {
+				error: `Purchase Order # must be ${ORDER_FIELD_LIMITS.purchase_order_number} characters or fewer.`
+			});
+		}
+		if (approvalNote.length > 1000) {
+			return fail(400, {
+				error: 'Approval note must be 1,000 characters or fewer.'
+			});
+		}
+
+		const lineSkus = existingLines.map((line) => line.sku).filter(Boolean);
+		const activeCatalogProducts =
+			lineSkus.length > 0 ? await lookupActiveProductsBySkus(supabase, lineSkus) : [];
+		const unresolvedSkus = findUnresolvedRequestedSkus(
+			existingLines,
+			activeCatalogProducts.map((product) => product.sku)
+		);
+		if (unresolvedSkus.length > 0) {
+			return fail(400, {
+				error: `All "Will be requested" products must be resolved before marking as Quote Approved. Unresolved SKU${unresolvedSkus.length === 1 ? '' : 's'}: ${unresolvedSkus.join(', ')}.`
+			});
+		}
+
+		const orderPatch: { status: string; purchase_order_number?: string } = {
+			status: 'Quote Approved'
+		};
+		if (purchaseOrderNumber) {
+			orderPatch.purchase_order_number = purchaseOrderNumber;
+		}
+
+		const nowIso = new Date().toISOString();
+		const { error: updateError } = await supabase
+			.from('orders')
+			.update(orderPatch)
+			.eq('id', orderId);
+
+		if (updateError) {
+			return fail(500, { error: updateError.message });
+		}
+
+		await revokeOpenQuoteApprovalLinks(supabase, orderId, nowIso);
+
+		const actor = await resolveHistoryActor(supabase, user, role);
+		const descParts = [
+			purchaseOrderNumber ? `PO #: ${purchaseOrderNumber}` : null,
+			approvalNote || null
+		].filter(Boolean);
+
+		await recordOrderHistoryEvent(supabase, {
+			orderId,
+			eventType: 'quote_approved',
+			category: 'quote',
+			severity: 'success',
+			title: 'Quote marked as approved',
+			description: descParts.length > 0 ? descParts.join(' · ') : `${existingOrder.status} → Quote Approved`,
+			actor,
+			occurredAt: nowIso,
+			metadata: {
+				previousStatus: existingOrder.status,
+				nextStatus: 'Quote Approved',
+				manualApproval: true,
+				purchaseOrderNumber: purchaseOrderNumber || null,
+				note: approvalNote || null
+			}
+		});
+
+		return {
+			statusAction: 'mark_quote_approved' as const
+		};
+	},
+
+	cancelOrder: async ({ request, locals, params, url, fetch }) => {
+		const { user, role } = await requireAdmin(locals, url);
+		const supabase = locals.supabase!;
+
+		const orderId = parseOrderId(params.id);
+		if (!orderId) {
+			return fail(404, { error: 'Order not found.' });
+		}
+
+		const [formData, orderRes] = await Promise.all([
+			request.formData(),
+			supabase.from('orders').select('*').eq('id', orderId).maybeSingle()
+		]);
+
+		if (orderRes.error) {
+			return fail(500, { error: orderRes.error.message });
+		}
+		if (!orderRes.data) {
+			return fail(404, { error: 'Order not found.' });
+		}
+
+		const existingOrder = orderRes.data;
+		if (
+			!canCancelOrder({
+				status: existingOrder.status,
+				role,
+				maropostOrderId: existingOrder.maropost_order_id
+			})
+		) {
+			return fail(409, {
+				error: `Orders with status "${existingOrder.status}" cannot be cancelled here.`
+			});
+		}
+
+		const cancellationReason = String(formData.get('cancellation_reason') ?? '').trim();
+		if (cancellationReason.length > 1000) {
+			return fail(400, {
+				error: 'Cancellation reason must be 1,000 characters or fewer.'
+			});
+		}
+
+		const actor = await resolveHistoryActor(supabase, user, role);
+		const nowIso = new Date().toISOString();
+
+		if (existingOrder.maropost_order_id && isMaropostQuoteSyncStatus(existingOrder.status)) {
+			const writeClient = getSupabaseAdminClient() ?? supabase;
+			const maropostSync = await syncUpdatedQuoteToMaropost({
+				supabase,
+				writeClient,
+				fetch,
+				orderId,
+				targetStatus: 'Cancelled'
+			});
+
+			if (!maropostSync.ok) {
+				await recordOrderHistoryEvent(supabase, {
+					orderId,
+					eventType: 'maropost_sync_failed',
+					category: 'maropost',
+					severity: 'error',
+					title: 'Maropost quote cancellation failed',
+					description: maropostSync.error,
+					actor,
+					metadata: { error: maropostSync.error }
+				});
+				return fail(maropostSync.status, {
+					error: maropostSync.error,
+					maropostError: maropostSync.error
+				});
+			}
+		} else {
+			const { error: updateError } = await supabase
+				.from('orders')
+				.update({ status: 'Cancelled' })
+				.eq('id', orderId);
+
+			if (updateError) {
+				return fail(500, { error: updateError.message });
+			}
+		}
+
+		await revokeOpenQuoteApprovalLinks(supabase, orderId, nowIso);
+
+		await recordOrderHistoryEvent(supabase, {
+			orderId,
+			eventType: 'status_changed',
+			category: 'status',
+			severity: 'warning',
+			title: 'Order cancelled',
+			description: cancellationReason
+				? `${existingOrder.status} → Cancelled · Reason: ${cancellationReason}`
+				: `${existingOrder.status} → Cancelled`,
+			actor,
+			occurredAt: nowIso,
+			metadata: {
+				previousStatus: existingOrder.status,
+				nextStatus: 'Cancelled',
+				note: cancellationReason || null
+			}
+		});
+
+		return {
+			statusAction: 'cancel_order' as const
+		};
+	},
+
+	reopenOrder: async ({ locals, params, url }) => {
+		const { user, role } = await requireAdmin(locals, url);
+		const supabase = locals.supabase!;
+
+		const orderId = parseOrderId(params.id);
+		if (!orderId) {
+			return fail(404, { error: 'Order not found.' });
+		}
+
+		const { orderRes, linesRes } = await loadOrderAndLinesForAction(supabase, orderId);
+		if (orderRes.error) {
+			return fail(500, { error: orderRes.error.message });
+		}
+		if (!orderRes.data) {
+			return fail(404, { error: 'Order not found.' });
+		}
+		if (linesRes.error) {
+			return fail(500, { error: linesRes.error.message });
+		}
+
+		const existingOrder = orderRes.data;
+		const existingLines = linesRes.data ?? [];
+
+		if (
+			!canReopenCancelledOrder({
+				status: existingOrder.status,
+				maropostOrderId: existingOrder.maropost_order_id
+			})
+		) {
+			return fail(409, {
+				error: `Orders with status "${existingOrder.status}" cannot be reopened.`
+			});
+		}
+
+		const { error: updateError } = await supabase
+			.from('orders')
+			.update({ status: 'For Review' })
+			.eq('id', orderId);
+
+		if (updateError) {
+			return fail(500, { error: updateError.message });
+		}
+
+		const orderType: OrderType = ORDER_TYPE_OPTIONS.includes(existingOrder.order_type as OrderType)
+			? (existingOrder.order_type as OrderType)
+			: 'Sales Order';
+		const actor = await resolveHistoryActor(supabase, user, role);
+
+		const forReviewNotification = await notifyOrderForReview({
+			supabase,
+			orderId,
+			orderNumber: existingOrder.order_number,
+			maropostOrderId: existingOrder.maropost_order_id,
+			orderType,
+			trigger: 'status_changed',
+			previousStatus: 'Cancelled',
+			customerDisplayName: buildOrderCustomerDisplayName(existingOrder),
+			actorUserId: user.id,
+			actorEmail: user.email ?? null,
+			salesChannel: existingOrder.sales_channel,
+			purchaseOrderNumber: existingOrder.purchase_order_number,
+			dateRequired: existingOrder.date_required,
+			shippingOption: existingOrder.shipping_option,
+			shippingCost: Number(existingOrder.shipping_cost ?? 0),
+			lines: existingLines
+				.filter((line) => Number(line.qty) > 0)
+				.map((line) => ({
+					sku: line.sku,
+					name: line.name,
+					qty: Number(line.qty ?? 0),
+					unit_price: Number(line.unit_price ?? 0),
+					line_total: Number(line.line_total ?? 0),
+					tax_free: Boolean(line.tax_free),
+					line_note: line.line_note ?? null
+				})),
+			grandTotal: Number(existingOrder.grand_total ?? 0),
+			taxAmount: Number(existingOrder.tax_amount ?? 0),
+			taxInclusive: Boolean(existingOrder.tax_inclusive),
+			customerInstructions: existingOrder.customer_instructions,
+			internalNotes: existingOrder.internal_notes,
+			origin: url.origin
+		});
+
+		const events: RecordOrderHistoryInput[] = [
+			{
+				orderId,
+				eventType: 'status_changed',
+				category: 'status',
+				severity: 'info',
+				title: 'Order reopened for review',
+				description: 'Cancelled → For Review',
+				actor,
+				metadata: {
+					previousStatus: 'Cancelled',
+					nextStatus: 'For Review',
+					reopened: true
+				}
+			}
+		];
+		if (forReviewNotification.sent) {
+			events.push({
+				orderId,
+				eventType: 'email_for_review_sent',
+				category: 'email',
+				severity: 'info',
+				title: 'For Review email sent',
+				description: `Notified ${forReviewNotification.recipients.join(', ')}`,
+				actor,
+				metadata: {
+					recipients: forReviewNotification.recipients,
+					fromEmail: forReviewNotification.fromEmail ?? null
+				}
+			});
+		} else {
+			events.push({
+				orderId,
+				eventType: 'email_for_review_failed',
+				category: 'email',
+				severity: 'warning',
+				title: 'For Review email not sent',
+				description:
+					forReviewNotification.warning ?? 'For Review notification was not sent.',
+				actor,
+				metadata: {
+					recipients: forReviewNotification.recipients,
+					warning: forReviewNotification.warning
+				}
+			});
+		}
+		await recordOrderHistoryEvents(supabase, events);
+
+		return {
+			statusAction: 'reopen_order' as const,
+			forReviewNotification
+		};
+	},
+
+	overrideStatus: async ({ request, locals, params, url }) => {
+		const { user, role } = await requireRole(locals, url, ['superadmin']);
+		const supabase = locals.supabase!;
+
+		const orderId = parseOrderId(params.id);
+		if (!orderId) {
+			return fail(404, { error: 'Order not found.' });
+		}
+
+		const [formData, orderRes] = await Promise.all([
+			request.formData(),
+			supabase
+				.from('orders')
+				.select('id, status, maropost_order_id')
+				.eq('id', orderId)
+				.maybeSingle()
+		]);
+
+		if (orderRes.error) {
+			return fail(500, { error: orderRes.error.message });
+		}
+		if (!orderRes.data) {
+			return fail(404, { error: 'Order not found.' });
+		}
+
+		const existingOrder = orderRes.data;
+		if (
+			!canOverrideOrderStatus({
+				status: existingOrder.status,
+				role,
+				maropostOrderId: existingOrder.maropost_order_id
+			})
+		) {
+			return fail(403, {
+				error: 'This order is managed in Maropost and its status cannot be overridden locally.'
+			});
+		}
+
+		const targetStatus = String(formData.get('target_status') ?? '').trim();
+		const reason = String(formData.get('reason') ?? '').trim();
+
+		if (!isValidOverrideTargetStatus(existingOrder.status, targetStatus)) {
+			return fail(400, {
+				error: 'Please select a valid target local status different from the current status.'
+			});
+		}
+		if (reason.length < 3 || reason.length > 1000) {
+			return fail(400, {
+				error: 'Please provide an override reason (between 3 and 1,000 characters).'
+			});
+		}
+
+		const nowIso = new Date().toISOString();
+		const { error: updateError } = await supabase
+			.from('orders')
+			.update({ status: targetStatus })
+			.eq('id', orderId);
+
+		if (updateError) {
+			return fail(500, { error: updateError.message });
+		}
+
+		if (targetStatus === 'For Review' || targetStatus === 'Cancelled') {
+			await revokeOpenQuoteApprovalLinks(supabase, orderId, nowIso);
+		}
+
+		const actor = await resolveHistoryActor(supabase, user, role);
+		await recordOrderHistoryEvent(supabase, {
+			orderId,
+			eventType: 'status_changed',
+			category: 'status',
+			severity: 'warning',
+			title: `Superadmin overrode status to ${targetStatus}`,
+			description: `${existingOrder.status} → ${targetStatus} · Reason: ${reason}`,
+			actor,
+			occurredAt: nowIso,
+			metadata: {
+				previousStatus: existingOrder.status,
+				nextStatus: targetStatus,
+				override: true,
+				reason
+			}
+		});
+
+		return {
+			statusAction: 'override_status' as const,
+			overrideTargetStatus: targetStatus
 		};
 	},
 

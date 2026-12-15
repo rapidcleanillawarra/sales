@@ -856,7 +856,7 @@
 			</div>
 		{/if}
 
-		<main class="flex-1 p-4 pb-[max(1.5rem,env(safe-area-inset-bottom))] sm:p-6">
+		<main class="min-w-0 flex-1 p-4 pb-[max(1.5rem,env(safe-area-inset-bottom))] sm:p-6">
 			{@render children()}
 		</main>
 	</div>

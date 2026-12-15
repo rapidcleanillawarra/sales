@@ -40,9 +40,11 @@ import {
 	generateQuoteApprovalToken,
 	normalizeQuoteApprovalExpiryDays
 } from '#lib/orders/quote-approval.ts';
+import { findUnresolvedRequestedSkus } from '#lib/orders/quote-ready-email.ts';
 import { getBrochuresByIds } from '#lib/server/brochures.ts';
 import { loadAuthoritativeCustomerQuotePreview } from '#lib/server/customer-quote.ts';
 import { recordOrderHistoryEvent, resolveHistoryActor } from '#lib/server/order-history.ts';
+import { lookupActiveProductsBySkus } from '#lib/server/products.ts';
 
 function readFormString(formData: FormData, key: string): string {
 	const value = formData.get(key);
@@ -265,6 +267,33 @@ export const POST: RequestHandler = async ({ locals, request, url }) => {
 			},
 			{ status: 400 }
 		);
+	}
+
+	const { data: orderLinesForSkuCheck, error: skuCheckLinesError } = await supabase
+		.from('order_lines')
+		.select('sku, qty')
+		.eq('order_id', orderId)
+		.gt('qty', 0);
+
+	if (skuCheckLinesError) {
+		return json({ error: skuCheckLinesError.message }, { status: 500 });
+	}
+
+	const lineSkus = (orderLinesForSkuCheck ?? []).map((line) => line.sku).filter(Boolean);
+	if (lineSkus.length > 0) {
+		const activeCatalogProducts = await lookupActiveProductsBySkus(supabase, lineSkus);
+		const unresolvedSkus = findUnresolvedRequestedSkus(
+			orderLinesForSkuCheck ?? [],
+			activeCatalogProducts.map((product) => product.sku)
+		);
+		if (unresolvedSkus.length > 0) {
+			return json(
+				{
+					error: `All "Will be requested" products must be resolved before sending this quote to the customer. Submit the order for review or replace unresolved SKU${unresolvedSkus.length === 1 ? '' : 's'}: ${unresolvedSkus.join(', ')}.`
+				},
+				{ status: 400 }
+			);
+		}
 	}
 
 	const personalMessage =

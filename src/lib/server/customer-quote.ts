@@ -520,6 +520,7 @@ export type PublicQuoteApprovalLookupResult =
 			currentSnapshotHash: string;
 			orderCreatedBy: string | null;
 			orderStatus: string;
+			orderMaropostId: string | null;
 	  };
 
 export async function loadPublicQuoteApprovalByToken(
@@ -552,7 +553,7 @@ export async function loadPublicQuoteApprovalByToken(
 
 	const { data: orderMeta } = await adminClient
 		.from('orders')
-		.select('created_by, status')
+		.select('created_by, status, maropost_order_id')
 		.eq('id', approvalRow.order_id)
 		.maybeSingle();
 
@@ -592,6 +593,7 @@ export async function loadPublicQuoteApprovalByToken(
 		preview: normalizedPreview,
 		currentSnapshotHash,
 		orderCreatedBy: orderMeta?.created_by ?? null,
-		orderStatus: orderMeta?.status ?? normalizedPreview.status
+		orderStatus: orderMeta?.status ?? normalizedPreview.status,
+		orderMaropostId: orderMeta?.maropost_order_id ?? null
 	};
 }

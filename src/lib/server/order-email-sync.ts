@@ -23,6 +23,7 @@ import {
 	type EmailConfig,
 	type GraphMailMessage
 } from '#lib/server/email.ts';
+import { fanOutNewOrderEmailNotifications } from '#lib/server/notifications.ts';
 import { getSupabaseAdminClient } from '#lib/server/supabase-admin.ts';
 
 export const DEFAULT_MONITORED_SHARED_MAILBOXES = [
@@ -299,6 +300,7 @@ export async function syncOrderEmailConversations(params: {
 	}
 
 	const existingMessages = await loadOrderEmails(params.supabase, params.orderId);
+	const existingInternetIds = new Set<string>();
 	const knownConversationIdsByMailbox = new Map<string, Set<string>>();
 	const existingWebLinksByInternetId = new Map<string, Record<string, string>>();
 	for (const msg of existingMessages) {
@@ -310,6 +312,7 @@ export async function syncOrderEmailConversations(params: {
 			knownConversationIdsByMailbox.set(mailboxKey, bucket);
 		}
 		const internetKey = normalizeInternetMessageId(msg.internetMessageId, msg.graphMessageId ?? String(msg.id));
+		existingInternetIds.add(internetKey);
 		if (Object.keys(msg.mailboxWebLinks).length > 0 || msg.webLink) {
 			const mergedLinks: Record<string, string> = { ...msg.mailboxWebLinks };
 			if (msg.webLink && mailboxKey && !mergedLinks[mailboxKey]) {
@@ -528,12 +531,51 @@ export async function syncOrderEmailConversations(params: {
 			});
 		}
 
-		const { error: upsertError } = await writeClient
+		const { data: upsertedEmailRows, error: upsertError } = await writeClient
 			.from('order_emails')
-			.upsert(rowsToUpsert, { onConflict: 'order_id,internet_message_id' });
+			.upsert(rowsToUpsert, { onConflict: 'order_id,internet_message_id' })
+			.select(
+				'id, internet_message_id, subject, from_name, from_email, body_preview, body_text, sent_at, source_mailbox, has_attachments'
+			);
 
 		if (upsertError) {
 			warnings.push(`Failed to save synced emails: ${upsertError.message}`);
+		} else if (upsertedEmailRows && upsertedEmailRows.length > 0) {
+			const newlyInserted = upsertedEmailRows.filter(
+				(row) => !existingInternetIds.has(row.internet_message_id.trim().toLowerCase())
+			);
+			if (newlyInserted.length > 0) {
+				try {
+					const lastSyncedMs = params.emailsLastSyncedAt
+						? Date.parse(params.emailsLastSyncedAt)
+						: NaN;
+					const recencyCutoffIso = Number.isFinite(lastSyncedMs)
+						? new Date(lastSyncedMs - 10 * 60_000).toISOString()
+						: new Date(Date.now() - 24 * 60 * 60_000).toISOString();
+
+					const [orderMetaRes, storedSettings, tenantDomainsRes] = await Promise.all([
+						writeClient
+							.from('orders')
+							.select('id, order_number, created_by, parent_order_id')
+							.eq('id', params.orderId)
+							.maybeSingle(),
+						getStoredEmailSettings(writeClient).catch(() => null),
+						resolveTenantEmailDomains(writeClient).catch(() => null)
+					]);
+
+					if (orderMetaRes.data) {
+						await fanOutNewOrderEmailNotifications(writeClient, {
+							order: orderMetaRes.data,
+							newEmails: newlyInserted,
+							tenantDomains: tenantDomainsRes?.domains ?? [],
+							defaultSenderEmail: storedSettings?.senderEmail ?? null,
+							recencyCutoffIso
+						});
+					}
+				} catch (notifyErr) {
+					console.error('[order-email-sync] Failed to fan out email notifications:', notifyErr);
+				}
+			}
 		}
 	}
 

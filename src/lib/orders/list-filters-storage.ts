@@ -8,6 +8,7 @@ export const ORDER_LIST_FILTER_QUERY_KEYS = [
 	'shipping',
 	'creator',
 	'showCancelled',
+	'unread',
 	'page',
 	'pageSize'
 ] as const;
@@ -25,6 +26,7 @@ export interface OrderListFilters {
 	shipping: string;
 	creator: string;
 	showCancelled: boolean;
+	unread: boolean;
 }
 
 export const DEFAULT_ORDER_LIST_FILTERS: OrderListFilters = {
@@ -32,7 +34,8 @@ export const DEFAULT_ORDER_LIST_FILTERS: OrderListFilters = {
 	status: '',
 	shipping: '',
 	creator: 'all',
-	showCancelled: false
+	showCancelled: false,
+	unread: false
 };
 
 export interface SavedOrderListFilters {
@@ -85,6 +88,13 @@ export function normalizeOrderShowCancelledFilter(raw?: string | boolean | null)
 	return trimmed === '1' || trimmed === 'true';
 }
 
+export function normalizeOrderUnreadFilter(raw?: string | boolean | null): boolean {
+	if (raw === true) return true;
+	if (typeof raw !== 'string') return false;
+	const trimmed = raw.trim().toLowerCase();
+	return trimmed === '1' || trimmed === 'true';
+}
+
 export function normalizeOrderListFilters(
 	raw?: Partial<OrderListFilters> | null,
 	options?: NormalizeOrderListFiltersOptions
@@ -112,13 +122,15 @@ export function normalizeOrderListFilters(
 			: normalizedCreator;
 
 	const showCancelled = normalizeOrderShowCancelledFilter(raw?.showCancelled);
+	const unread = normalizeOrderUnreadFilter(raw?.unread);
 
 	return {
 		q,
 		status,
 		shipping,
 		creator,
-		showCancelled
+		showCancelled,
+		unread
 	};
 }
 
@@ -128,7 +140,8 @@ export function hasActiveOrderListFilters(filters: OrderListFilters): boolean {
 			filters.status ||
 			filters.shipping ||
 			filters.creator !== DEFAULT_ORDER_LIST_FILTERS.creator ||
-			filters.showCancelled
+			filters.showCancelled ||
+			filters.unread
 	);
 }
 
@@ -195,6 +208,9 @@ export function buildOrderListHref(
 	if (normalized.showCancelled) {
 		params.set('showCancelled', '1');
 	}
+	if (normalized.unread) {
+		params.set('unread', '1');
+	}
 	if (options?.page && Number.isInteger(options.page) && options.page > 1) {
 		params.set('page', String(options.page));
 	}
@@ -254,7 +270,8 @@ export function loadOrderListFilters(
 			status: typeof parsed.filters.status === 'string' ? parsed.filters.status : '',
 			shipping: typeof parsed.filters.shipping === 'string' ? parsed.filters.shipping : '',
 			creator: typeof parsed.filters.creator === 'string' ? parsed.filters.creator : 'all',
-			showCancelled: parsed.filters.showCancelled === true
+			showCancelled: parsed.filters.showCancelled === true,
+			unread: parsed.filters.unread === true
 		};
 
 		const baseNormalized = normalizeOrderListFilters(rawFilters);

@@ -5,6 +5,8 @@
 	import { isSuperAdmin, ROLE_LABELS } from '#lib/auth/rbac.ts';
 	import { getCompanyInitials, isShortCompanyName } from '#lib/company-profile.ts';
 	import AdminNavIcon, { type AdminNavIconName } from '#lib/components/admin/AdminNavIcon.svelte';
+	import NotificationBell from '#lib/components/admin/NotificationBell.svelte';
+	import { notifications } from '#lib/notifications.svelte.ts';
 	import type { LayoutProps } from './$types';
 
 	const SIDEBAR_STORAGE_KEY = 'sales-admin:sidebar-collapsed';
@@ -46,6 +48,10 @@
 		logoLoadFailed = false;
 	});
 
+	$effect(() => {
+		notifications.hydrateSummary(data.notificationsSummary);
+	});
+
 	function syncSidebarDataset(collapsed: boolean) {
 		if (collapsed) {
 			document.documentElement.dataset.sidebarCollapsed = 'true';
@@ -77,6 +83,7 @@
 		sidebarCollapsed = storedCollapsed;
 		syncSidebarDataset(storedCollapsed);
 		sidebarHydrated = true;
+		notifications.triggerBackgroundEmailCheck();
 
 		function handleStorage(event: StorageEvent) {
 			if (event.key !== SIDEBAR_STORAGE_KEY) return;
@@ -95,6 +102,7 @@
 	afterNavigate(() => {
 		mobileMenuOpen = false;
 		openFlyout = null;
+		notifications.triggerBackgroundEmailCheck();
 		if (page.url.pathname.startsWith('/admin/customers')) {
 			customersMenuOverride = null;
 		}
@@ -742,6 +750,7 @@
 			<div class="hidden text-sm font-medium text-slate-500 md:block">Admin Workspace</div>
 
 			<div class="flex shrink-0 items-center gap-2 sm:gap-3">
+				<NotificationBell />
 				<span
 					class="inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-medium whitespace-nowrap ring-1 ring-inset {superadmin
 						? 'bg-indigo-50 text-indigo-700 ring-indigo-600/20'

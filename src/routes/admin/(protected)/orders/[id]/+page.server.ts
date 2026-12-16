@@ -77,6 +77,7 @@ import {
 	notifyOrderCreatorQuoteReady,
 	notifyOrderForReview
 } from '#lib/server/order-notifications.ts';
+import { markNotificationsRead } from '#lib/server/notifications.ts';
 import { loadOrderEmails } from '#lib/server/order-email-sync.ts';
 import {
 	cleanupUploadedOrderLineImages,
@@ -540,9 +541,10 @@ export const load: PageServerLoad = async ({ locals, params, url, parent, fetch 
 		companyProfile: parentData.companyProfile
 	});
 
-	const [withoutBackordersHash, withBackordersHash] = await Promise.all([
+	const [withoutBackordersHash, withBackordersHash, notificationsSummary] = await Promise.all([
 		computeQuoteSnapshotHash(quotePreviewData, false),
-		computeQuoteSnapshotHash(quotePreviewData, true)
+		computeQuoteSnapshotHash(quotePreviewData, true),
+		markNotificationsRead(supabase, user.id, { orderId: order.id }).catch(() => null)
 	]);
 
 	const unresolvedRequestedSkus = findUnresolvedRequestedSkus(
@@ -593,7 +595,8 @@ export const load: PageServerLoad = async ({ locals, params, url, parent, fetch 
 		created,
 		reviewNotified,
 		reviewNotifyRecipients,
-		reviewNotifyWarning
+		reviewNotifyWarning,
+		notificationsSummary
 	};
 };
 

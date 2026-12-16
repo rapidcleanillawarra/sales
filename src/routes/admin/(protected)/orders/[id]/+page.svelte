@@ -1,10 +1,12 @@
 <script lang="ts">
 	import { enhance } from '$app/forms';
-	import { invalidateAll } from '$app/navigation';
+	import { invalidateAll, replaceState } from '$app/navigation';
+	import { page } from '$app/state';
 	import { isSuperAdmin } from '#lib/auth/rbac.ts';
 	import OrderForm from '#lib/components/orders/OrderForm.svelte';
 	import OrderHistoryDrawer from '#lib/components/orders/OrderHistoryDrawer.svelte';
 	import SendQuoteDrawer from '#lib/components/orders/SendQuoteDrawer.svelte';
+	import { notifications } from '#lib/notifications.svelte.ts';
 	import { canSendQuoteToCustomer } from '#lib/orders/customer-quote-email.ts';
 	import {
 		formatCurrency,
@@ -19,6 +21,10 @@
 		recomputeMaropostSplitPreview,
 		type MaropostOrderSplitPreview
 	} from '#lib/orders/maropost-order.ts';
+	import {
+		ORDER_HISTORY_CATEGORIES,
+		type OrderHistoryFilter
+	} from '#lib/orders/order-history.ts';
 	import { formatSydneyDateTime } from '#lib/orders/quote-approval.ts';
 	import {
 		LOCAL_OVERRIDE_STATUS_OPTIONS,
@@ -49,6 +55,8 @@
 	let startingReview = $state(false);
 	let emailSyncNonce = $state(0);
 	let historyDrawerOpen = $state(false);
+	let historyDrawerInitialFilter = $state<OrderHistoryFilter>('all');
+	let historyDrawerFilterNonce = $state(0);
 	let historyEntryCount = $state<number | null>(null);
 	let sendQuoteDrawerOpen = $state(false);
 	let sendQuoteSending = $state(false);
@@ -669,6 +677,32 @@
 				}
 			}
 		}
+	});
+
+	$effect(() => {
+		if (data.notificationsSummary) {
+			notifications.hydrateSummary(data.notificationsSummary);
+		}
+	});
+
+	$effect(() => {
+		if (typeof window === 'undefined') return;
+		if (page.url.searchParams.get('history') !== '1') return;
+
+		const rawTab = page.url.searchParams.get('historyTab')?.trim() ?? '';
+		const validTab: OrderHistoryFilter =
+			rawTab === 'all' || (ORDER_HISTORY_CATEGORIES as readonly string[]).includes(rawTab)
+				? (rawTab as OrderHistoryFilter)
+				: 'all';
+
+		historyDrawerInitialFilter = validTab;
+		historyDrawerFilterNonce += 1;
+		historyDrawerOpen = true;
+
+		const cleanedUrl = new URL(page.url.href);
+		cleanedUrl.searchParams.delete('history');
+		cleanedUrl.searchParams.delete('historyTab');
+		replaceState(cleanedUrl, page.state);
 	});
 
 	$effect(() => {
@@ -1311,6 +1345,8 @@
 		tenantDomains={data.tenantDomains}
 		quoteApprovals={data.quoteApprovals}
 		quoteSnapshotHashes={data.quoteSnapshotHashes}
+		initialFilter={historyDrawerInitialFilter}
+		initialFilterNonce={historyDrawerFilterNonce}
 		bind:open={historyDrawerOpen}
 		bind:entryCount={historyEntryCount}
 	/>

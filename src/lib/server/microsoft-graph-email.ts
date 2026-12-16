@@ -911,6 +911,42 @@ export async function listGraphConversationMessages(
 	return messages;
 }
 
+export async function listGraphRecentMailboxMessages(
+	mailbox: string,
+	sinceIso: string,
+	config: EmailConfig,
+	options: Omit<SendEmailOptions, 'config'> & { top?: number } = {}
+): Promise<GraphMailMessage[]> {
+	const normalizedMailbox = validateEmailAddress(mailbox, 'mailbox');
+	const parsedSinceMs = Date.parse(sinceIso);
+	if (!Number.isFinite(parsedSinceMs)) {
+		throw new EmailSendError(`Invalid sinceIso timestamp: "${sinceIso}".`, {
+			stage: 'validation'
+		});
+	}
+	const normalizedSinceIso = new Date(parsedSinceMs).toISOString();
+	const top = Math.min(Math.max(Math.trunc(options.top ?? 40), 1), 100);
+
+	const url = new URL(
+		`https://graph.microsoft.com/v1.0/users/${encodeURIComponent(normalizedMailbox)}/messages`
+	);
+	url.searchParams.set('$filter', `receivedDateTime ge ${normalizedSinceIso}`);
+	url.searchParams.set('$orderby', 'receivedDateTime desc');
+	url.searchParams.set('$select', GRAPH_MAIL_SELECT);
+	url.searchParams.set('$top', String(top));
+
+	const data = await graphGetJson(url.toString(), config, options);
+	const rawList = Array.isArray(data?.value) ? data.value : [];
+	const messages: GraphMailMessage[] = [];
+	for (const entry of rawList) {
+		const parsed = parseGraphMessage(entry);
+		if (parsed && !parsed.isDraft) {
+			messages.push(parsed);
+		}
+	}
+	return messages;
+}
+
 function normalizeVerifiedDomainList(candidates: readonly unknown[]): string[] {
 	const seen = new Set<string>();
 	const domains: string[] = [];

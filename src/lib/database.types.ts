@@ -565,6 +565,34 @@ export type Database = {
           },
         ]
       }
+      notification_email_sync_state: {
+        Row: {
+          id: boolean
+          last_error: string | null
+          last_message_received_at: string
+          last_poll_started_at: string | null
+          last_polled_at: string | null
+          updated_at: string
+        }
+        ComputedFields: never
+        Insert: {
+          id?: boolean
+          last_error?: string | null
+          last_message_received_at?: string
+          last_poll_started_at?: string | null
+          last_polled_at?: string | null
+          updated_at?: string
+        }
+        Update: {
+          id?: boolean
+          last_error?: string | null
+          last_message_received_at?: string
+          last_poll_started_at?: string | null
+          last_polled_at?: string | null
+          updated_at?: string
+        }
+        Relationships: []
+      }
       order_emails: {
         Row: {
           body_preview: string
@@ -1407,6 +1435,95 @@ export type Database = {
           updated_by?: string | null
         }
         Relationships: []
+      }
+      user_notifications: {
+        Row: {
+          actor_email: string | null
+          actor_name: string | null
+          actor_type: string
+          actor_user_id: string | null
+          category: string
+          created_at: string
+          description: string | null
+          event_type: string
+          history_log_id: number | null
+          id: number
+          metadata: NonNullable<Json>
+          occurred_at: string
+          order_email_id: number | null
+          order_id: number
+          order_number: string
+          read_at: string | null
+          recipient_user_id: string
+          severity: string
+          title: string
+        }
+        ComputedFields: never
+        Insert: {
+          actor_email?: string | null
+          actor_name?: string | null
+          actor_type?: string
+          actor_user_id?: string | null
+          category: string
+          created_at?: string
+          description?: string | null
+          event_type: string
+          history_log_id?: number | null
+          id?: never
+          metadata?: NonNullable<Json>
+          occurred_at?: string
+          order_email_id?: number | null
+          order_id: number
+          order_number: string
+          read_at?: string | null
+          recipient_user_id: string
+          severity?: string
+          title: string
+        }
+        Update: {
+          actor_email?: string | null
+          actor_name?: string | null
+          actor_type?: string
+          actor_user_id?: string | null
+          category?: string
+          created_at?: string
+          description?: string | null
+          event_type?: string
+          history_log_id?: number | null
+          id?: never
+          metadata?: NonNullable<Json>
+          occurred_at?: string
+          order_email_id?: number | null
+          order_id?: number
+          order_number?: string
+          read_at?: string | null
+          recipient_user_id?: string
+          severity?: string
+          title?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "user_notifications_history_log_id_fkey"
+            columns: ["history_log_id"]
+            isOneToOne: false
+            referencedRelation: "order_history_logs"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "user_notifications_order_email_id_fkey"
+            columns: ["order_email_id"]
+            isOneToOne: false
+            referencedRelation: "order_emails"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "user_notifications_order_id_fkey"
+            columns: ["order_id"]
+            isOneToOne: false
+            referencedRelation: "orders"
+            referencedColumns: ["id"]
+          },
+        ]
       }
       user_roles: {
         Row: {

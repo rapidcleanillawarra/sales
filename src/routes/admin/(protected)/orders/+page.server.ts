@@ -6,10 +6,12 @@ import { isOrderMaropostSourceOfTruth } from '#lib/orders/maropost-order.ts';
 import {
 	normalizeOrderCreatorFilter,
 	normalizeOrderListPageSize,
-	normalizeOrderShowCancelledFilter
+	normalizeOrderShowCancelledFilter,
+	normalizeOrderUnreadFilter
 } from '#lib/orders/list-filters-storage.ts';
 import { requireAdmin } from '#lib/server/auth.ts';
 import { loadAccountManagers, sanitizeSearchQuery } from '#lib/server/customers.ts';
+import { loadUnreadOrderIdsForUser } from '#lib/server/notifications.ts';
 import { loadAllShippingOptionNames } from '#lib/server/shipping.ts';
 import { getSupabaseAdminClient } from '#lib/server/supabase-admin.ts';
 import type { Actions, PageServerLoad } from './$types';
@@ -168,6 +170,7 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 	const status = url.searchParams.get('status')?.trim() ?? '';
 	const shipping = url.searchParams.get('shipping')?.trim() ?? '';
 	const showCancelled = normalizeOrderShowCancelledFilter(url.searchParams.get('showCancelled'));
+	const unread = normalizeOrderUnreadFilter(url.searchParams.get('unread'));
 	const deleted = url.searchParams.get('deleted') === '1';
 
 	const rawCreator = url.searchParams.get('creator')?.trim() ?? '';
@@ -179,8 +182,10 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 	const pageSize = normalizeOrderListPageSize(url.searchParams.get('pageSize'));
 
 	const sanitizedQuery = sanitizeSearchQuery(q);
-	const shouldGroupFromRoots = !sanitizedQuery && !status && !shipping;
-	const includeCancelled = showCancelled || status === 'Cancelled';
+	const shouldGroupFromRoots = !sanitizedQuery && !status && !shipping && !unread;
+	const includeCancelled = showCancelled || status === 'Cancelled' || unread;
+
+	const unreadOrderIds = unread ? await loadUnreadOrderIdsForUser(supabase, user.id) : null;
 
 	const buildOrdersQuery = (targetPage: number) => {
 		const from = (targetPage - 1) * pageSize;
@@ -191,6 +196,10 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 			.select(ORDER_LIST_SELECT, { count: 'exact' })
 			.order('created_at', { ascending: false })
 			.range(from, to);
+
+		if (unreadOrderIds !== null) {
+			query = query.in('id', unreadOrderIds);
+		}
 
 		if (shouldGroupFromRoots) {
 			query = query.is('parent_order_id', null);
@@ -225,7 +234,9 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 	};
 
 	const [initialOrdersResult, shippingOptions, accountManagers] = await Promise.all([
-		buildOrdersQuery(requestedPage),
+		unreadOrderIds !== null && unreadOrderIds.length === 0
+			? Promise.resolve({ data: [], count: 0, error: null })
+			: buildOrdersQuery(requestedPage),
 		loadAllShippingOptionNames(supabase),
 		loadAccountManagers(supabase)
 	]);
@@ -258,7 +269,7 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 		});
 	}
 
-	const filters = { q, status, shipping, creator, showCancelled };
+	const filters = { q, status, shipping, creator, showCancelled, unread };
 
 	if (error) {
 		return {

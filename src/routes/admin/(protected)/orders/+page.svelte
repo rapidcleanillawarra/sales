@@ -33,6 +33,12 @@
 	} from '#lib/orders/list-filters-storage.ts';
 	import { clearLocalLineImagesForScope } from '#lib/orders/local-image-storage.ts';
 	import { isOrderMaropostSourceOfTruth } from '#lib/orders/maropost-order.ts';
+	import {
+		computeOrderRowUnreadSummary,
+		formatNotificationCount
+	} from '#lib/orders/notifications.ts';
+	import { notifications } from '#lib/notifications.svelte.ts';
+	import OrderRowNotificationBadge from '#lib/components/orders/OrderRowNotificationBadge.svelte';
 	import { toast } from '#lib/toast.svelte.ts';
 	import type { PageProps } from './$types';
 
@@ -126,6 +132,7 @@
 	let filterCreator = $state('all');
 	let filterShipping = $state('');
 	let filterShowCancelled = $state(false);
+	let filterUnread = $state(false);
 	let restoringSavedFilters = $state(false);
 
 	const totalPages = $derived(Math.max(1, Math.ceil(data.totalCount / data.pageSize)));
@@ -138,6 +145,8 @@
 		Boolean(data.user?.id && data.filters.creator === data.user.id)
 	);
 	const isShowCancelledActive = $derived(data.filters.showCancelled);
+	const isUnreadFilterActive = $derived(data.filters.unread);
+	const unreadOrdersCountText = $derived(formatNotificationCount(notifications.unreadOrderCount));
 	const isFiltering = $derived(
 		restoringSavedFilters || navigating.to?.url.pathname === '/admin/orders'
 	);
@@ -148,6 +157,7 @@
 		filterCreator = data.filters.creator;
 		filterShipping = data.filters.shipping;
 		filterShowCancelled = data.filters.showCancelled;
+		filterUnread = data.filters.unread;
 	});
 
 	afterNavigate(({ type, to }) => {
@@ -189,7 +199,8 @@
 			status: quickStatus,
 			shipping: '',
 			creator: data.filters.creator,
-			showCancelled: quickStatus === 'Cancelled' ? false : data.filters.showCancelled
+			showCancelled: quickStatus === 'Cancelled' ? false : data.filters.showCancelled,
+			unread: data.filters.unread
 		});
 	}
 
@@ -202,6 +213,15 @@
 			return;
 		}
 		saveOrderListFilters(filterStorageKey, buildStatusTabFilters(quickStatus));
+	}
+
+	function toggleUnreadFilter() {
+		const nextFilters = normalizeOrderListFilters({
+			...data.filters,
+			unread: !isUnreadFilterActive
+		});
+		saveOrderListFilters(filterStorageKey, nextFilters);
+		void goto(buildOrderListHref(nextFilters, { pageSize: data.pageSize }));
 	}
 
 	function toggleMyOrdersFilter() {
@@ -234,7 +254,8 @@
 			status: filterStatus,
 			shipping: filterShipping,
 			creator: filterCreator,
-			showCancelled: filterStatus === 'Cancelled' ? false : filterShowCancelled
+			showCancelled: filterStatus === 'Cancelled' ? false : filterShowCancelled,
+			unread: filterUnread
 		});
 		saveOrderListFilters(filterStorageKey, nextFilters);
 		void goto(buildOrderListHref(nextFilters, { pageSize: data.pageSize }));
@@ -247,6 +268,7 @@
 		filterCreator = 'all';
 		filterShipping = '';
 		filterShowCancelled = false;
+		filterUnread = false;
 		void goto(buildOrderListHref({}, { pageSize: data.pageSize }));
 	}
 
@@ -436,6 +458,30 @@
 		<div class="flex flex-wrap items-center gap-2">
 			<button
 				type="button"
+				onclick={toggleUnreadFilter}
+				aria-pressed={isUnreadFilterActive}
+				class="inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900 {isUnreadFilterActive
+					? 'bg-red-600 text-white hover:bg-red-700'
+					: 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-50'}"
+			>
+				<svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+					<path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9" />
+					<path d="M10.3 21a1.94 1.94 0 0 0 3.4 0" />
+				</svg>
+				<span>Unread</span>
+				{#if unreadOrdersCountText}
+					<span
+						class="inline-flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[10px] font-bold leading-none tabular-nums {isUnreadFilterActive
+							? 'bg-white text-red-600'
+							: 'bg-red-600 text-white'}"
+					>
+						{unreadOrdersCountText}
+					</span>
+				{/if}
+			</button>
+
+			<button
+				type="button"
 				onclick={toggleShowCancelledFilter}
 				aria-pressed={isShowCancelledActive}
 				class="inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900 {isShowCancelledActive
@@ -506,6 +552,9 @@
 		{/if}
 		{#if filterShowCancelled && filterStatus !== 'Cancelled'}
 			<input type="hidden" name="showCancelled" value="1" />
+		{/if}
+		{#if filterUnread}
+			<input type="hidden" name="unread" value="1" />
 		{/if}
 		<div class="grid gap-3 md:grid-cols-12">
 			<div class="md:col-span-4">
@@ -610,6 +659,8 @@
 						maropostOrderId: order.maropost_order_id
 					})}
 				{@const collapsed = isParentCollapsed(order.id)}
+				{@const rowUnread = computeOrderRowUnreadSummary(order, notifications.orderUnreadCounts)}
+				{@const collapsedBackorderBadge = collapsed ? formatNotificationCount(rowUnread.backorderCount) : ''}
 				<div class="space-y-2">
 					<div class="rounded-xl border border-slate-200 bg-white p-4 shadow-xs">
 						<div class="flex items-start justify-between gap-3">
@@ -621,6 +672,13 @@
 									>
 										{order.order_number}
 									</a>
+									{#if rowUnread.ownCount > 0}
+										<OrderRowNotificationBadge
+											orderId={order.id}
+											orderNumber={order.order_number}
+											count={rowUnread.ownCount}
+										/>
+									{/if}
 									{#if order.maropost_order_id}
 										<span class="rounded bg-emerald-50 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-emerald-700 ring-1 ring-emerald-600/20 ring-inset">
 											Maropost
@@ -652,6 +710,14 @@
 												/>
 											</svg>
 											<span>{order.backorders.length} Backorder{order.backorders.length === 1 ? '' : 's'}</span>
+											{#if collapsedBackorderBadge}
+												<span
+													title={`${rowUnread.backorderCount} unread notification${rowUnread.backorderCount === 1 ? '' : 's'} on backorders`}
+													class="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-red-600 px-1 text-[10px] font-bold leading-none text-white tabular-nums"
+												>
+													{collapsedBackorderBadge}
+												</span>
+											{/if}
 										</button>
 									{/if}
 								</div>
@@ -706,6 +772,7 @@
 										status: backorder.status,
 										maropostOrderId: backorder.maropost_order_id
 									})}
+								{@const boUnreadCount = notifications.getOrderUnreadCount(backorder.id)}
 								<div class="rounded-xl border border-slate-200 bg-slate-50/80 p-3.5 shadow-xs">
 									<div class="flex items-start justify-between gap-3">
 										<div class="min-w-0">
@@ -716,6 +783,13 @@
 												>
 													{backorder.order_number}
 												</a>
+												{#if boUnreadCount > 0}
+													<OrderRowNotificationBadge
+														orderId={backorder.id}
+														orderNumber={backorder.order_number}
+														count={boUnreadCount}
+													/>
+												{/if}
 												{#if backorder.maropost_order_id}
 													<span class="rounded bg-emerald-50 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-emerald-700 ring-1 ring-emerald-600/20 ring-inset">
 														Maropost
@@ -810,6 +884,8 @@
 								})}
 							{@const createdTime = formatTime(order.created_at)}
 							{@const collapsed = isParentCollapsed(order.id)}
+							{@const rowUnread = computeOrderRowUnreadSummary(order, notifications.orderUnreadCounts)}
+							{@const collapsedBackorderBadge = collapsed ? formatNotificationCount(rowUnread.backorderCount) : ''}
 							<tr class="hover:bg-slate-50/60">
 								<td class="px-6 py-4 whitespace-nowrap">
 									<div class="flex flex-wrap items-center gap-1.5">
@@ -819,6 +895,13 @@
 										>
 											{order.order_number}
 										</a>
+										{#if rowUnread.ownCount > 0}
+											<OrderRowNotificationBadge
+												orderId={order.id}
+												orderNumber={order.order_number}
+												count={rowUnread.ownCount}
+											/>
+										{/if}
 										{#if order.maropost_order_id}
 											<span
 												title={`Maropost Order: ${order.maropost_order_id}`}
@@ -853,6 +936,14 @@
 													/>
 												</svg>
 												<span>{order.backorders.length} Backorder{order.backorders.length === 1 ? '' : 's'}</span>
+												{#if collapsedBackorderBadge}
+													<span
+														title={`${rowUnread.backorderCount} unread notification${rowUnread.backorderCount === 1 ? '' : 's'} on backorders`}
+														class="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-red-600 px-1 text-[10px] font-bold leading-none text-white tabular-nums"
+													>
+														{collapsedBackorderBadge}
+													</span>
+												{/if}
 											</button>
 										{/if}
 									</div>
@@ -926,6 +1017,7 @@
 											maropostOrderId: backorder.maropost_order_id
 										})}
 									{@const boCreatedTime = formatTime(backorder.created_at)}
+									{@const boUnreadCount = notifications.getOrderUnreadCount(backorder.id)}
 									<tr class="bg-slate-50/70 hover:bg-slate-100/70">
 										<td class="border-l-2 border-l-orange-300 py-3.5 pr-6 pl-10 whitespace-nowrap">
 											<div class="flex flex-wrap items-center gap-1.5">
@@ -949,6 +1041,13 @@
 												>
 													{backorder.order_number}
 												</a>
+												{#if boUnreadCount > 0}
+													<OrderRowNotificationBadge
+														orderId={backorder.id}
+														orderNumber={backorder.order_number}
+														count={boUnreadCount}
+													/>
+												{/if}
 												{#if backorder.maropost_order_id}
 													<span
 														title={`Maropost Order: ${backorder.maropost_order_id}`}

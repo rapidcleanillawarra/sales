@@ -8,6 +8,7 @@ import {
 	fetchGraphTenantVerifiedDomains,
 	filterGraphMailboxMessagesBySubject,
 	listGraphConversationMessages,
+	listGraphRecentMailboxMessages,
 	searchGraphMailboxMessages,
 	sendGraphEmail,
 	type EmailConfig
@@ -829,6 +830,84 @@ describe('microsoft-graph-email', () => {
 		await assert.rejects(
 			() => fetchGraphTenantVerifiedDomains(makeConfig(), { fetch }),
 			(err: unknown) => err instanceof EmailSendError && err.status === 403
+		);
+	});
+});
+
+describe('listGraphRecentMailboxMessages', () => {
+	beforeEach(() => {
+		clearGraphTokenCache();
+	});
+
+	it('queries receivedDateTime filter ordered descending and filters out drafts', async () => {
+		const { fetch, requests } = createMockFetch((req) => {
+			if (req.url.includes('/oauth2/v2.0/token')) {
+				return tokenResponse('recent-tok', 3600);
+			}
+			return new Response(
+				JSON.stringify({
+					value: [
+						{
+							id: 'msg-1',
+							conversationId: 'conv-1',
+							internetMessageId: '<msg-1@example.com>',
+							subject: 'Re: Quote QO-000123',
+							from: { emailAddress: { address: 'buyer@client.com', name: 'Buyer' } },
+							toRecipients: [],
+							ccRecipients: [],
+							bodyPreview: 'Approved',
+							body: { contentType: 'text', content: 'Approved' },
+							hasAttachments: false,
+							isDraft: false,
+							receivedDateTime: '2026-12-16T08:05:00.000Z'
+						},
+						{
+							id: 'msg-draft',
+							conversationId: 'conv-2',
+							internetMessageId: '<draft@example.com>',
+							subject: 'Draft reply',
+							isDraft: true,
+							receivedDateTime: '2026-12-16T08:06:00.000Z'
+						}
+					]
+				}),
+				{ status: 200, headers: { 'Content-Type': 'application/json' } }
+			);
+		});
+
+		const msgs = await listGraphRecentMailboxMessages(
+			'orders@rapidcleanillawarra.com.au',
+			'2026-12-16T08:00:00.000Z',
+			makeConfig(),
+			{ fetch, top: 25 }
+		);
+
+		assert.equal(msgs.length, 1);
+		assert.equal(msgs[0].id, 'msg-1');
+		assert.equal(msgs[0].subject, 'Re: Quote QO-000123');
+
+		const mailReq = requests[1];
+		const parsedUrl = new URL(mailReq.url);
+		assert.equal(
+			parsedUrl.pathname,
+			'/v1.0/users/orders%40rapidcleanillawarra.com.au/messages'
+		);
+		assert.equal(parsedUrl.searchParams.get('$filter'), 'receivedDateTime ge 2026-12-16T08:00:00.000Z');
+		assert.equal(parsedUrl.searchParams.get('$orderby'), 'receivedDateTime desc');
+		assert.equal(parsedUrl.searchParams.get('$top'), '25');
+	});
+
+	it('rejects invalid sinceIso timestamps with validation error', async () => {
+		const { fetch } = createMockFetch(() => tokenResponse('tok', 3600));
+		await assert.rejects(
+			() =>
+				listGraphRecentMailboxMessages(
+					'orders@rapidcleanillawarra.com.au',
+					'not-a-date',
+					makeConfig(),
+					{ fetch }
+				),
+			(err: unknown) => err instanceof EmailSendError && err.stage === 'validation'
 		);
 	});
 });

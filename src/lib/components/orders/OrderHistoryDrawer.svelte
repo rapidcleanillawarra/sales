@@ -42,6 +42,8 @@
 			withoutBackorders: string;
 			withBackorders: string;
 		};
+		initialFilter?: OrderHistoryFilter;
+		initialFilterNonce?: number;
 		open?: boolean;
 		entryCount?: number | null;
 	}
@@ -63,6 +65,8 @@
 		tenantDomains = [],
 		quoteApprovals,
 		quoteSnapshotHashes,
+		initialFilter = 'all',
+		initialFilterNonce = 0,
 		open = $bindable(false),
 		entryCount = $bindable<number | null>(null)
 	}: Props = $props();
@@ -85,6 +89,14 @@
 	let hydratedOrderId: number | null = null;
 	let autoSyncedOrderId: number | null = null;
 	let lastEmailRefreshNonce = 0;
+	let lastInitialFilterNonce = 0;
+
+	$effect(() => {
+		if (initialFilterNonce > lastInitialFilterNonce) {
+			lastInitialFilterNonce = initialFilterNonce;
+			activeFilter = initialFilter;
+		}
+	});
 
 	$effect(() => {
 		entries = initialEntries;

@@ -341,6 +341,12 @@ describe('buildNextBackorderNumber and buildMaropostAddOrderPayload', () => {
 			'SO-00042-B3'
 		);
 		assert.equal(buildNextBackorderNumber('SO-00042-B1', ['SO-00042-B1']), 'SO-00042-B2');
+		assert.equal(buildNextBackorderNumber('QO-000086', []), 'QO-000086-B1');
+		assert.equal(
+			buildNextBackorderNumber('QO-000086', ['QO-000086-B1']),
+			'QO-000086-B2'
+		);
+		assert.ok(buildNextBackorderNumber('QO-000086', []).length <= 15);
 		assert.ok(buildNextBackorderNumber('VERY-LONG-ORDER-NUMBER', []).length <= 15);
 	});
 

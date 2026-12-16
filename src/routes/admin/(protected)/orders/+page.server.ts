@@ -3,14 +3,16 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import type { Database } from '#lib/database.types.ts';
 import { isOrderLockedForRole, normalizeShippingOption } from '#lib/orders/constants.ts';
 import { isOrderMaropostSourceOfTruth } from '#lib/orders/maropost-order.ts';
-import { normalizeOrderCreatorFilter } from '#lib/orders/list-filters-storage.ts';
+import {
+	normalizeOrderCreatorFilter,
+	normalizeOrderListPageSize,
+	normalizeOrderShowCancelledFilter
+} from '#lib/orders/list-filters-storage.ts';
 import { requireAdmin } from '#lib/server/auth.ts';
 import { loadAccountManagers, sanitizeSearchQuery } from '#lib/server/customers.ts';
 import { loadAllShippingOptionNames } from '#lib/server/shipping.ts';
 import { getSupabaseAdminClient } from '#lib/server/supabase-admin.ts';
 import type { Actions, PageServerLoad } from './$types';
-
-const PAGE_SIZE = 25;
 
 export interface OrderCreatorOption {
 	id: string;
@@ -165,6 +167,7 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 	const q = url.searchParams.get('q')?.trim() ?? '';
 	const status = url.searchParams.get('status')?.trim() ?? '';
 	const shipping = url.searchParams.get('shipping')?.trim() ?? '';
+	const showCancelled = normalizeOrderShowCancelledFilter(url.searchParams.get('showCancelled'));
 	const deleted = url.searchParams.get('deleted') === '1';
 
 	const rawCreator = url.searchParams.get('creator')?.trim() ?? '';
@@ -172,51 +175,77 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 	const creatorUserIdFilter = creator === 'all' ? null : creator;
 
 	const rawPage = Number.parseInt(url.searchParams.get('page') ?? '1', 10);
-	const page = Number.isFinite(rawPage) && rawPage > 0 ? rawPage : 1;
-	const from = (page - 1) * PAGE_SIZE;
-	const to = from + PAGE_SIZE - 1;
+	const requestedPage = Number.isFinite(rawPage) && rawPage > 0 ? rawPage : 1;
+	const pageSize = normalizeOrderListPageSize(url.searchParams.get('pageSize'));
 
 	const sanitizedQuery = sanitizeSearchQuery(q);
 	const shouldGroupFromRoots = !sanitizedQuery && !status && !shipping;
+	const includeCancelled = showCancelled || status === 'Cancelled';
 
-	let query = supabase
-		.from('orders')
-		.select(ORDER_LIST_SELECT, { count: 'exact' })
-		.order('created_at', { ascending: false })
-		.range(from, to);
+	const buildOrdersQuery = (targetPage: number) => {
+		const from = (targetPage - 1) * pageSize;
+		const to = from + pageSize - 1;
 
-	if (shouldGroupFromRoots) {
-		query = query.is('parent_order_id', null);
-	}
+		let query = supabase
+			.from('orders')
+			.select(ORDER_LIST_SELECT, { count: 'exact' })
+			.order('created_at', { ascending: false })
+			.range(from, to);
 
-	if (creatorUserIdFilter) {
-		query = query.eq('created_by', creatorUserIdFilter);
-	}
-
-	if (sanitizedQuery) {
-		const pattern = `%${sanitizedQuery}%`;
-		query = query.or(
-			`order_number.ilike.${pattern},maropost_order_id.ilike.${pattern},billing_company.ilike.${pattern},billing_first_name.ilike.${pattern},billing_last_name.ilike.${pattern},billing_email.ilike.${pattern},shipping_company.ilike.${pattern},purchase_order_number.ilike.${pattern}`
-		);
-	}
-
-	if (status) {
-		query = query.eq('status', status);
-	}
-
-	if (shipping) {
-		if (shipping.toLowerCase() === 'special shipping') {
-			query = query.or('shipping_option.ilike.Special Shipping,shipping_option.ilike.Special Shipping |%');
-		} else {
-			query = query.eq('shipping_option', shipping);
+		if (shouldGroupFromRoots) {
+			query = query.is('parent_order_id', null);
 		}
-	}
 
-	const [{ data, count, error }, shippingOptions, accountManagers] = await Promise.all([
-		query,
+		if (creatorUserIdFilter) {
+			query = query.eq('created_by', creatorUserIdFilter);
+		}
+
+		if (sanitizedQuery) {
+			const pattern = `%${sanitizedQuery}%`;
+			query = query.or(
+				`order_number.ilike.${pattern},maropost_order_id.ilike.${pattern},billing_company.ilike.${pattern},billing_first_name.ilike.${pattern},billing_last_name.ilike.${pattern},billing_email.ilike.${pattern},shipping_company.ilike.${pattern},purchase_order_number.ilike.${pattern}`
+			);
+		}
+
+		if (status) {
+			query = query.eq('status', status);
+		} else if (!includeCancelled) {
+			query = query.neq('status', 'Cancelled');
+		}
+
+		if (shipping) {
+			if (shipping.toLowerCase() === 'special shipping') {
+				query = query.or('shipping_option.ilike.Special Shipping,shipping_option.ilike.Special Shipping |%');
+			} else {
+				query = query.eq('shipping_option', shipping);
+			}
+		}
+
+		return query;
+	};
+
+	const [initialOrdersResult, shippingOptions, accountManagers] = await Promise.all([
+		buildOrdersQuery(requestedPage),
 		loadAllShippingOptionNames(supabase),
 		loadAccountManagers(supabase)
 	]);
+
+	let page = requestedPage;
+	let { data, count, error } = initialOrdersResult;
+	if (!error && typeof count === 'number') {
+		if (count === 0) {
+			page = 1;
+		} else {
+			const maxPage = Math.max(1, Math.ceil(count / pageSize));
+			if (page > maxPage) {
+				page = maxPage;
+				const clampedResult = await buildOrdersQuery(page);
+				data = clampedResult.data;
+				count = clampedResult.count;
+				error = clampedResult.error;
+			}
+		}
+	}
 
 	const creatorOptions: OrderCreatorOption[] = accountManagers.map((manager) => ({
 		id: manager.id,
@@ -229,7 +258,7 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 		});
 	}
 
-	const filters = { q, status, shipping, creator };
+	const filters = { q, status, shipping, creator, showCancelled };
 
 	if (error) {
 		return {
@@ -238,7 +267,7 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 			creatorOptions,
 			totalCount: 0,
 			page,
-			pageSize: PAGE_SIZE,
+			pageSize,
 			filters,
 			deleted,
 			loadError: error.message
@@ -248,7 +277,7 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 	if (shouldGroupFromRoots) {
 		const rootOrders = (data ?? []).map(mapOrderRow);
 		if (rootOrders.length > 0) {
-			const { data: childData, error: childError } = await supabase
+			let childQuery = supabase
 				.from('orders')
 				.select(ORDER_LIST_SELECT)
 				.in(
@@ -258,6 +287,12 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 				.order('created_at', { ascending: true })
 				.order('id', { ascending: true });
 
+			if (!includeCancelled) {
+				childQuery = childQuery.neq('status', 'Cancelled');
+			}
+
+			const { data: childData, error: childError } = await childQuery;
+
 			if (childError) {
 				await attachOrderCreators(supabase, rootOrders);
 				return {
@@ -266,7 +301,7 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 					creatorOptions,
 					totalCount: count ?? rootOrders.length,
 					page,
-					pageSize: PAGE_SIZE,
+					pageSize,
 					filters,
 					deleted,
 					loadError: childError.message
@@ -298,7 +333,7 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 			creatorOptions,
 			totalCount: count ?? rootOrders.length,
 			page,
-			pageSize: PAGE_SIZE,
+			pageSize,
 			filters,
 			deleted,
 			loadError: null
@@ -330,6 +365,10 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 				.order('created_at', { ascending: true })
 				.order('id', { ascending: true });
 
+			if (!includeCancelled) {
+				childQuery = childQuery.neq('status', 'Cancelled');
+			}
+
 			if (shipping) {
 				if (shipping.toLowerCase() === 'special shipping') {
 					childQuery = childQuery.or(
@@ -349,7 +388,7 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 					creatorOptions,
 					totalCount: count ?? matchedOrders.length,
 					page,
-					pageSize: PAGE_SIZE,
+					pageSize,
 					filters,
 					deleted,
 					loadError: childError.message
@@ -381,7 +420,7 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 		creatorOptions,
 		totalCount: count ?? matchedOrders.length,
 		page,
-		pageSize: PAGE_SIZE,
+		pageSize,
 		filters,
 		deleted,
 		loadError: null

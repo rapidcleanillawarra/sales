@@ -2,7 +2,20 @@ import { ORDER_STATUS_OPTIONS } from './constants.ts';
 
 export const ORDER_LIST_FILTERS_STORAGE_PREFIX = 'sales-admin:orders-list-filters';
 export const ORDER_LIST_FILTERS_STORAGE_VERSION = 1;
-export const ORDER_LIST_FILTER_QUERY_KEYS = ['q', 'status', 'shipping', 'creator', 'page'] as const;
+export const ORDER_LIST_FILTER_QUERY_KEYS = [
+	'q',
+	'status',
+	'shipping',
+	'creator',
+	'showCancelled',
+	'page',
+	'pageSize'
+] as const;
+export const ORDER_LIST_PAGE_SIZE_OPTIONS = [10, 25, 50, 100] as const;
+export type OrderListPageSize = (typeof ORDER_LIST_PAGE_SIZE_OPTIONS)[number];
+export const DEFAULT_ORDER_LIST_PAGE_SIZE: OrderListPageSize = 25;
+
+export type PaginationItem = number | 'ellipsis';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -11,13 +24,15 @@ export interface OrderListFilters {
 	status: string;
 	shipping: string;
 	creator: string;
+	showCancelled: boolean;
 }
 
 export const DEFAULT_ORDER_LIST_FILTERS: OrderListFilters = {
 	q: '',
 	status: '',
 	shipping: '',
-	creator: 'all'
+	creator: 'all',
+	showCancelled: false
 };
 
 export interface SavedOrderListFilters {
@@ -63,6 +78,13 @@ export function normalizeOrderCreatorFilter(raw?: string | null): string {
 	return UUID_RE.test(trimmed) ? trimmed : 'all';
 }
 
+export function normalizeOrderShowCancelledFilter(raw?: string | boolean | null): boolean {
+	if (raw === true) return true;
+	if (typeof raw !== 'string') return false;
+	const trimmed = raw.trim().toLowerCase();
+	return trimmed === '1' || trimmed === 'true';
+}
+
 export function normalizeOrderListFilters(
 	raw?: Partial<OrderListFilters> | null,
 	options?: NormalizeOrderListFiltersOptions
@@ -89,17 +111,24 @@ export function normalizeOrderListFilters(
 			? 'all'
 			: normalizedCreator;
 
+	const showCancelled = normalizeOrderShowCancelledFilter(raw?.showCancelled);
+
 	return {
 		q,
 		status,
 		shipping,
-		creator
+		creator,
+		showCancelled
 	};
 }
 
 export function hasActiveOrderListFilters(filters: OrderListFilters): boolean {
 	return Boolean(
-		filters.q || filters.status || filters.shipping || filters.creator !== DEFAULT_ORDER_LIST_FILTERS.creator
+		filters.q ||
+			filters.status ||
+			filters.shipping ||
+			filters.creator !== DEFAULT_ORDER_LIST_FILTERS.creator ||
+			filters.showCancelled
 	);
 }
 
@@ -107,9 +136,52 @@ export function hasExplicitOrderListFilterParams(searchParams: Pick<URLSearchPar
 	return ORDER_LIST_FILTER_QUERY_KEYS.some((key) => searchParams.has(key));
 }
 
+export function normalizeOrderListPageSize(raw?: string | number | null): OrderListPageSize {
+	const parsed =
+		typeof raw === 'number'
+			? raw
+			: typeof raw === 'string' && raw.trim()
+				? Number.parseInt(raw.trim(), 10)
+				: Number.NaN;
+	if ((ORDER_LIST_PAGE_SIZE_OPTIONS as readonly number[]).includes(parsed)) {
+		return parsed as OrderListPageSize;
+	}
+	return DEFAULT_ORDER_LIST_PAGE_SIZE;
+}
+
+export function buildPaginationItems(currentPage: number, totalPages: number): PaginationItem[] {
+	const safeTotal = Number.isFinite(totalPages) && totalPages >= 1 ? Math.floor(totalPages) : 1;
+	const safeCurrent = Math.min(
+		safeTotal,
+		Math.max(1, Number.isFinite(currentPage) ? Math.floor(currentPage) : 1)
+	);
+
+	if (safeTotal <= 7) {
+		return Array.from({ length: safeTotal }, (_, index) => index + 1);
+	}
+
+	if (safeCurrent <= 4) {
+		return [1, 2, 3, 4, 5, 'ellipsis', safeTotal];
+	}
+
+	if (safeCurrent >= safeTotal - 3) {
+		return [
+			1,
+			'ellipsis',
+			safeTotal - 4,
+			safeTotal - 3,
+			safeTotal - 2,
+			safeTotal - 1,
+			safeTotal
+		];
+	}
+
+	return [1, 'ellipsis', safeCurrent - 1, safeCurrent, safeCurrent + 1, 'ellipsis', safeTotal];
+}
+
 export function buildOrderListHref(
 	filters: Partial<OrderListFilters>,
-	options?: { page?: number; deleted?: boolean }
+	options?: { page?: number; pageSize?: number; deleted?: boolean }
 ): string {
 	const normalized = normalizeOrderListFilters(filters);
 	const params = new URLSearchParams();
@@ -120,8 +192,17 @@ export function buildOrderListHref(
 	if (normalized.creator && normalized.creator !== DEFAULT_ORDER_LIST_FILTERS.creator) {
 		params.set('creator', normalized.creator);
 	}
+	if (normalized.showCancelled) {
+		params.set('showCancelled', '1');
+	}
 	if (options?.page && Number.isInteger(options.page) && options.page > 1) {
 		params.set('page', String(options.page));
+	}
+	if (options?.pageSize !== undefined) {
+		const normalizedPageSize = normalizeOrderListPageSize(options.pageSize);
+		if (normalizedPageSize !== DEFAULT_ORDER_LIST_PAGE_SIZE) {
+			params.set('pageSize', String(normalizedPageSize));
+		}
 	}
 	if (options?.deleted) {
 		params.set('deleted', '1');
@@ -172,7 +253,8 @@ export function loadOrderListFilters(
 			q: typeof parsed.filters.q === 'string' ? parsed.filters.q : '',
 			status: typeof parsed.filters.status === 'string' ? parsed.filters.status : '',
 			shipping: typeof parsed.filters.shipping === 'string' ? parsed.filters.shipping : '',
-			creator: typeof parsed.filters.creator === 'string' ? parsed.filters.creator : 'all'
+			creator: typeof parsed.filters.creator === 'string' ? parsed.filters.creator : 'all',
+			showCancelled: parsed.filters.showCancelled === true
 		};
 
 		const baseNormalized = normalizeOrderListFilters(rawFilters);

@@ -2,16 +2,20 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
 	DEFAULT_ORDER_LIST_FILTERS,
+	DEFAULT_ORDER_LIST_PAGE_SIZE,
 	ORDER_LIST_FILTERS_STORAGE_PREFIX,
 	ORDER_LIST_FILTERS_STORAGE_VERSION,
 	buildOrderListFiltersStorageKey,
 	buildOrderListHref,
+	buildPaginationItems,
 	clearOrderListFilters,
 	hasActiveOrderListFilters,
 	hasExplicitOrderListFilterParams,
 	loadOrderListFilters,
 	normalizeOrderCreatorFilter,
 	normalizeOrderListFilters,
+	normalizeOrderListPageSize,
+	normalizeOrderShowCancelledFilter,
 	saveOrderListFilters
 } from '../src/lib/orders/list-filters-storage.ts';
 
@@ -85,7 +89,8 @@ describe('order list filter helpers & localStorage persistence', () => {
 			q: 'SO-100',
 			status: 'For Review',
 			shipping: 'North',
-			creator: SALES_USER_ID
+			creator: SALES_USER_ID,
+			showCancelled: false
 		});
 
 		const invalidDropped = normalizeOrderListFilters(
@@ -104,8 +109,16 @@ describe('order list filter helpers & localStorage persistence', () => {
 			q: 'test',
 			status: '',
 			shipping: '',
-			creator: 'all'
+			creator: 'all',
+			showCancelled: false
 		});
+
+		assert.equal(normalizeOrderShowCancelledFilter(undefined), false);
+		assert.equal(normalizeOrderShowCancelledFilter('0'), false);
+		assert.equal(normalizeOrderShowCancelledFilter('1'), true);
+		assert.equal(normalizeOrderShowCancelledFilter('true'), true);
+		assert.equal(normalizeOrderShowCancelledFilter(true), true);
+		assert.equal(normalizeOrderListFilters({ showCancelled: true }).showCancelled, true);
 
 		for (const validStatus of ['Quote Sent', 'Quote Adjustment'] as const) {
 			assert.equal(normalizeOrderListFilters({ status: validStatus }).status, validStatus);
@@ -130,6 +143,10 @@ describe('order list filter helpers & localStorage persistence', () => {
 			hasActiveOrderListFilters({ ...DEFAULT_ORDER_LIST_FILTERS, q: 'acme' }),
 			true
 		);
+		assert.equal(
+			hasActiveOrderListFilters({ ...DEFAULT_ORDER_LIST_FILTERS, showCancelled: true }),
+			true
+		);
 
 		assert.equal(hasExplicitOrderListFilterParams(new URLSearchParams('')), false);
 		assert.equal(hasExplicitOrderListFilterParams(new URLSearchParams('deleted=1')), false);
@@ -137,7 +154,9 @@ describe('order list filter helpers & localStorage persistence', () => {
 		assert.equal(hasExplicitOrderListFilterParams(new URLSearchParams('status=Quote')), true);
 		assert.equal(hasExplicitOrderListFilterParams(new URLSearchParams('shipping=North')), true);
 		assert.equal(hasExplicitOrderListFilterParams(new URLSearchParams('creator=all')), true);
+		assert.equal(hasExplicitOrderListFilterParams(new URLSearchParams('showCancelled=1')), true);
 		assert.equal(hasExplicitOrderListFilterParams(new URLSearchParams('page=2')), true);
+		assert.equal(hasExplicitOrderListFilterParams(new URLSearchParams('pageSize=50')), true);
 	});
 
 	it('builds canonical order list hrefs omitting defaults and preserving page/deleted', () => {
@@ -162,6 +181,48 @@ describe('order list filter helpers & localStorage persistence', () => {
 			buildOrderListHref({ creator: SALES_USER_ID }, { deleted: true }),
 			`/admin/orders?creator=${SALES_USER_ID}&deleted=1`
 		);
+		assert.equal(
+			buildOrderListHref(DEFAULT_ORDER_LIST_FILTERS, {
+				page: 2,
+				pageSize: DEFAULT_ORDER_LIST_PAGE_SIZE
+			}),
+			'/admin/orders?page=2'
+		);
+		assert.equal(
+			buildOrderListHref(DEFAULT_ORDER_LIST_FILTERS, { page: 2, pageSize: 50 }),
+			'/admin/orders?page=2&pageSize=50'
+		);
+		assert.equal(
+			buildOrderListHref(DEFAULT_ORDER_LIST_FILTERS, { page: 1, pageSize: 10 }),
+			'/admin/orders?pageSize=10'
+		);
+		assert.equal(
+			buildOrderListHref({ showCancelled: true }),
+			'/admin/orders?showCancelled=1'
+		);
+		assert.equal(
+			buildOrderListHref({ showCancelled: true, creator: SALES_USER_ID }, { page: 2 }),
+			`/admin/orders?creator=${SALES_USER_ID}&showCancelled=1&page=2`
+		);
+	});
+
+	it('normalizes page sizes to allowed options and builds compact pagination items', () => {
+		assert.equal(normalizeOrderListPageSize(undefined), DEFAULT_ORDER_LIST_PAGE_SIZE);
+		assert.equal(normalizeOrderListPageSize(''), DEFAULT_ORDER_LIST_PAGE_SIZE);
+		assert.equal(normalizeOrderListPageSize('999'), DEFAULT_ORDER_LIST_PAGE_SIZE);
+		assert.equal(normalizeOrderListPageSize(10), 10);
+		assert.equal(normalizeOrderListPageSize('25'), 25);
+		assert.equal(normalizeOrderListPageSize('50'), 50);
+		assert.equal(normalizeOrderListPageSize(100), 100);
+
+		assert.deepEqual(buildPaginationItems(1, 1), [1]);
+		assert.deepEqual(buildPaginationItems(2, 5), [1, 2, 3, 4, 5]);
+		assert.deepEqual(buildPaginationItems(4, 7), [1, 2, 3, 4, 5, 6, 7]);
+		assert.deepEqual(buildPaginationItems(1, 12), [1, 2, 3, 4, 5, 'ellipsis', 12]);
+		assert.deepEqual(buildPaginationItems(4, 12), [1, 2, 3, 4, 5, 'ellipsis', 12]);
+		assert.deepEqual(buildPaginationItems(6, 12), [1, 'ellipsis', 5, 6, 7, 'ellipsis', 12]);
+		assert.deepEqual(buildPaginationItems(9, 12), [1, 'ellipsis', 8, 9, 10, 11, 12]);
+		assert.deepEqual(buildPaginationItems(12, 12), [1, 'ellipsis', 8, 9, 10, 11, 12]);
 	});
 
 	it('saves, loads, and clears filter preferences in storage', () => {
@@ -182,7 +243,8 @@ describe('order list filter helpers & localStorage persistence', () => {
 			q: 'rapid',
 			status: 'For Review',
 			shipping: 'North',
-			creator: SALES_USER_ID
+			creator: SALES_USER_ID,
+			showCancelled: false
 		});
 
 		const loaded = loadOrderListFilters(key, {
@@ -191,6 +253,14 @@ describe('order list filter helpers & localStorage persistence', () => {
 			validCreatorIds: [SALES_USER_ID]
 		});
 		assert.deepEqual(loaded, saved);
+
+		// Saving showCancelled persists and loads back cleanly
+		const savedShowCancelled = saveOrderListFilters(key, { showCancelled: true }, storage);
+		assert.deepEqual(savedShowCancelled, {
+			...DEFAULT_ORDER_LIST_FILTERS,
+			showCancelled: true
+		});
+		assert.deepEqual(loadOrderListFilters(key, { storage }), savedShowCancelled);
 
 		// Saving default/empty filters clears storage and returns null
 		const clearedBySave = saveOrderListFilters(key, DEFAULT_ORDER_LIST_FILTERS, storage);
@@ -243,7 +313,8 @@ describe('order list filter helpers & localStorage persistence', () => {
 			q: '',
 			status: 'Quote',
 			shipping: '',
-			creator: SALES_USER_ID
+			creator: SALES_USER_ID,
+			showCancelled: false
 		});
 	});
 });

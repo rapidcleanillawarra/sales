@@ -17,13 +17,17 @@
 		type SavedOrderDraft
 	} from '#lib/orders/draft-storage.ts';
 	import {
+		DEFAULT_ORDER_LIST_PAGE_SIZE,
+		ORDER_LIST_PAGE_SIZE_OPTIONS,
 		buildOrderListFiltersStorageKey,
 		buildOrderListHref,
+		buildPaginationItems,
 		clearOrderListFilters,
 		hasActiveOrderListFilters,
 		hasExplicitOrderListFilterParams,
 		loadOrderListFilters,
 		normalizeOrderListFilters,
+		normalizeOrderListPageSize,
 		saveOrderListFilters,
 		type OrderListFilters
 	} from '#lib/orders/list-filters-storage.ts';
@@ -121,14 +125,19 @@
 	let filterStatus = $state('');
 	let filterCreator = $state('all');
 	let filterShipping = $state('');
+	let filterShowCancelled = $state(false);
 	let restoringSavedFilters = $state(false);
 
 	const totalPages = $derived(Math.max(1, Math.ceil(data.totalCount / data.pageSize)));
+	const paginationItems = $derived(buildPaginationItems(data.page, totalPages));
+	const rangeStart = $derived(data.totalCount === 0 ? 0 : (data.page - 1) * data.pageSize + 1);
+	const rangeEnd = $derived(Math.min(data.page * data.pageSize, data.totalCount));
 	const filterStorageKey = $derived(buildOrderListFiltersStorageKey(data.user?.id));
 	const hasActiveFilters = $derived(hasActiveOrderListFilters(data.filters));
 	const isMyOrdersFilterActive = $derived(
 		Boolean(data.user?.id && data.filters.creator === data.user.id)
 	);
+	const isShowCancelledActive = $derived(data.filters.showCancelled);
 	const isFiltering = $derived(
 		restoringSavedFilters || navigating.to?.url.pathname === '/admin/orders'
 	);
@@ -138,6 +147,7 @@
 		filterStatus = data.filters.status;
 		filterCreator = data.filters.creator;
 		filterShipping = data.filters.shipping;
+		filterShowCancelled = data.filters.showCancelled;
 	});
 
 	afterNavigate(({ type, to }) => {
@@ -178,12 +188,13 @@
 			q: '',
 			status: quickStatus,
 			shipping: '',
-			creator: data.filters.creator
+			creator: data.filters.creator,
+			showCancelled: quickStatus === 'Cancelled' ? false : data.filters.showCancelled
 		});
 	}
 
 	function buildStatusTabHref(quickStatus: string): string {
-		return buildOrderListHref(buildStatusTabFilters(quickStatus));
+		return buildOrderListHref(buildStatusTabFilters(quickStatus), { pageSize: data.pageSize });
 	}
 
 	function handleStatusTabClick(event: MouseEvent, quickStatus: string) {
@@ -201,7 +212,19 @@
 			creator: nextCreator
 		});
 		saveOrderListFilters(filterStorageKey, nextFilters);
-		void goto(buildOrderListHref(nextFilters));
+		void goto(buildOrderListHref(nextFilters, { pageSize: data.pageSize }));
+	}
+
+	function toggleShowCancelledFilter() {
+		const nextShowCancelled = !isShowCancelledActive;
+		const nextStatus = nextShowCancelled || data.filters.status === 'Cancelled' ? '' : data.filters.status;
+		const nextFilters = normalizeOrderListFilters({
+			...data.filters,
+			status: nextStatus,
+			showCancelled: nextShowCancelled
+		});
+		saveOrderListFilters(filterStorageKey, nextFilters);
+		void goto(buildOrderListHref(nextFilters, { pageSize: data.pageSize }));
 	}
 
 	function handleFilterSubmit(event: SubmitEvent) {
@@ -210,10 +233,11 @@
 			q: filterQ,
 			status: filterStatus,
 			shipping: filterShipping,
-			creator: filterCreator
+			creator: filterCreator,
+			showCancelled: filterStatus === 'Cancelled' ? false : filterShowCancelled
 		});
 		saveOrderListFilters(filterStorageKey, nextFilters);
-		void goto(buildOrderListHref(nextFilters));
+		void goto(buildOrderListHref(nextFilters, { pageSize: data.pageSize }));
 	}
 
 	function handleClearFilters() {
@@ -222,11 +246,18 @@
 		filterStatus = '';
 		filterCreator = 'all';
 		filterShipping = '';
-		void goto('/admin/orders');
+		filterShowCancelled = false;
+		void goto(buildOrderListHref({}, { pageSize: data.pageSize }));
 	}
 
 	function buildPageHref(targetPage: number): string {
-		return buildOrderListHref(data.filters, { page: targetPage });
+		return buildOrderListHref(data.filters, { page: targetPage, pageSize: data.pageSize });
+	}
+
+	function handlePageSizeChange(event: Event) {
+		const select = event.currentTarget as HTMLSelectElement;
+		const nextPageSize = normalizeOrderListPageSize(select.value);
+		void goto(buildOrderListHref(data.filters, { page: 1, pageSize: nextPageSize }));
 	}
 
 	function formatDate(iso: string): string {
@@ -384,7 +415,7 @@
 	<!-- Quick Status Queue Tabs -->
 	<div class="flex flex-wrap items-center justify-between gap-2">
 		<div class="flex flex-wrap items-center gap-2">
-			{#each ['', 'For Review', 'Under Review', 'Quote Ready', 'Quote', 'Quote Sent', 'Quote Adjustment', 'Backorder'] as quickStatus (quickStatus || 'ALL')}
+			{#each ['', 'For Review', 'Under Review', 'Quote Ready', 'Quote', 'Quote Sent', 'Quote Adjustment', 'Backorder', 'Cancelled'] as quickStatus (quickStatus || 'ALL')}
 				{@const isSelected = data.filters.status === quickStatus}
 				<a
 					href={buildStatusTabHref(quickStatus)}
@@ -392,7 +423,9 @@
 					class="inline-flex items-center rounded-full px-3 py-1 text-xs font-semibold transition-colors {isSelected
 						? quickStatus === 'Backorder'
 							? 'bg-orange-600 text-white'
-							: 'bg-slate-900 text-white'
+							: quickStatus === 'Cancelled'
+								? 'bg-red-600 text-white'
+								: 'bg-slate-900 text-white'
 						: 'border border-slate-200 bg-white text-slate-600 hover:bg-slate-50'}"
 				>
 					{quickStatus || 'All Orders'}
@@ -401,6 +434,25 @@
 		</div>
 
 		<div class="flex flex-wrap items-center gap-2">
+			<button
+				type="button"
+				onclick={toggleShowCancelledFilter}
+				aria-pressed={isShowCancelledActive}
+				class="inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900 {isShowCancelledActive
+					? 'bg-red-600 text-white hover:bg-red-700'
+					: 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-50'}"
+			>
+				<svg class="h-3.5 w-3.5" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+					<path d="M10 12.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5Z" />
+					<path
+						fill-rule="evenodd"
+						d="M.664 10.59a1.651 1.651 0 0 1 0-1.186A10.004 10.004 0 0 1 10 3c4.257 0 7.893 2.66 9.336 6.41.147.381.146.804 0 1.186A10.004 10.004 0 0 1 10 17c-4.257 0-7.893-2.66-9.336-6.41ZM14 10a4 4 0 1 1-8 0 4 4 0 0 1 8 0Z"
+						clip-rule="evenodd"
+					/>
+				</svg>
+				<span>Show Cancelled</span>
+			</button>
+
 			{#if data.user?.id}
 				<button
 					type="button"
@@ -449,6 +501,12 @@
 		onsubmit={handleFilterSubmit}
 		class="rounded-xl border border-slate-200 bg-white p-4 shadow-xs"
 	>
+		{#if data.pageSize !== DEFAULT_ORDER_LIST_PAGE_SIZE}
+			<input type="hidden" name="pageSize" value={data.pageSize} />
+		{/if}
+		{#if filterShowCancelled && filterStatus !== 'Cancelled'}
+			<input type="hidden" name="showCancelled" value="1" />
+		{/if}
 		<div class="grid gap-3 md:grid-cols-12">
 			<div class="md:col-span-4">
 				<label for="order-search" class="sr-only">Search orders</label>
@@ -470,7 +528,9 @@
 					bind:value={filterStatus}
 					class="block min-h-10 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-slate-900 focus:ring-2 focus:ring-slate-900/10 focus:outline-none"
 				>
-					<option value="">All Statuses</option>
+					<option value="">
+						{filterShowCancelled ? 'All Statuses (incl. Cancelled)' : 'All Active Statuses'}
+					</option>
 					{#each ORDER_STATUS_OPTIONS as statusOption (statusOption)}
 						<option value={statusOption}>{statusOption}</option>
 					{/each}
@@ -531,8 +591,9 @@
 		</div>
 	</form>
 
-	<!-- Mobile Cards -->
-	<div class="space-y-3 md:hidden {isFiltering ? 'pointer-events-none opacity-60 transition-opacity' : ''}">
+	<div class={isFiltering ? 'pointer-events-none opacity-60 transition-opacity' : ''}>
+		<!-- Mobile Cards -->
+		<div class="space-y-3 md:hidden">
 		{#if data.orders.length === 0}
 			<div class="rounded-xl border border-slate-200 bg-white px-4 py-10 text-center text-sm text-slate-500 shadow-xs">
 				{hasActiveFilters
@@ -712,20 +773,21 @@
 		{/if}
 	</div>
 
-	<!-- Desktop Table -->
-	<div class="hidden overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xs md:block {isFiltering ? 'pointer-events-none opacity-60 transition-opacity' : ''}">
-		<div class="overflow-x-auto">
+	<!-- Desktop Table & Table Pagination -->
+	<div class="md:overflow-hidden md:rounded-xl md:border md:border-slate-200 md:bg-white md:shadow-xs">
+		<div class="hidden overflow-x-auto md:block">
 			<table class="min-w-full divide-y divide-slate-200 text-left text-sm">
+				<caption class="sr-only">Orders and quotes list</caption>
 				<thead class="bg-slate-50 text-xs font-semibold tracking-wide text-slate-500 uppercase">
 					<tr>
-						<th class="px-6 py-3.5">Order #</th>
-						<th class="px-6 py-3.5">Status</th>
-						<th class="px-6 py-3.5">Customer</th>
-						<th class="px-6 py-3.5">PO #</th>
-						<th class="px-6 py-3.5 text-right">Total</th>
-						<th class="px-6 py-3.5">Created By</th>
-						<th class="px-6 py-3.5">Created</th>
-						<th class="px-6 py-3.5 text-right">Actions</th>
+						<th scope="col" class="px-6 py-3.5">Order #</th>
+						<th scope="col" class="px-6 py-3.5">Status</th>
+						<th scope="col" class="px-6 py-3.5">Customer</th>
+						<th scope="col" class="px-6 py-3.5">PO #</th>
+						<th scope="col" class="px-6 py-3.5 text-right">Total</th>
+						<th scope="col" class="px-6 py-3.5">Created By</th>
+						<th scope="col" class="px-6 py-3.5">Created</th>
+						<th scope="col" class="px-6 py-3.5 text-right">Actions</th>
 					</tr>
 				</thead>
 				<tbody class="divide-y divide-slate-200">
@@ -965,42 +1027,135 @@
 				</tbody>
 			</table>
 		</div>
-	</div>
 
-	{#if totalPages > 1}
-		<div class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm shadow-xs">
-			<p class="text-slate-600">
-				Page <span class="font-semibold text-slate-900">{data.page}</span> of{' '}
-				<span class="font-semibold text-slate-900">{totalPages}</span>
-			</p>
-			<div class="flex items-center gap-2">
-				{#if data.page > 1}
-					<a
-						href={buildPageHref(data.page - 1)}
-						class="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm font-medium text-slate-700 hover:bg-slate-50"
-					>
-						Previous
-					</a>
-				{:else}
-					<span class="rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-sm font-medium text-slate-400">
-						Previous
+		{#if data.totalCount > 0}
+			<div class="mt-3 flex flex-col gap-3 rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm shadow-xs sm:flex-row sm:flex-wrap sm:items-center sm:justify-between md:mt-0 md:rounded-none md:border-0 md:border-t md:border-slate-200 md:bg-slate-50/60 md:px-6 md:shadow-none">
+				<div class="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 sm:justify-start">
+					<p class="text-slate-600 tabular-nums">
+						Showing <span class="font-semibold text-slate-900">{rangeStart}–{rangeEnd}</span> of{' '}
+						<span class="font-semibold text-slate-900">{data.totalCount.toLocaleString()}</span>{' '}
+						order{data.totalCount === 1 ? '' : 's'}
+					</p>
+
+					<div class="flex items-center gap-2">
+						<label for="orders-page-size" class="text-xs font-medium text-slate-600">
+							Rows per page
+						</label>
+						<select
+							id="orders-page-size"
+							value={String(data.pageSize)}
+							onchange={handlePageSizeChange}
+							class="min-h-9 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 tabular-nums focus:border-slate-900 focus:ring-2 focus:ring-slate-900/10 focus:outline-none"
+						>
+							{#each ORDER_LIST_PAGE_SIZE_OPTIONS as sizeOption (sizeOption)}
+								<option value={String(sizeOption)}>{sizeOption}</option>
+							{/each}
+						</select>
+					</div>
+				</div>
+
+				<nav aria-label="Orders pagination" class="flex items-center justify-between gap-1.5 sm:justify-end">
+					{#if data.page > 1}
+						<a
+							href={buildPageHref(data.page - 1)}
+							class="inline-flex min-h-9 items-center gap-1 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900"
+						>
+							<svg class="h-3.5 w-3.5" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+								<path
+									fill-rule="evenodd"
+									d="M11.78 5.22a.75.75 0 0 1 0 1.06L8.06 10l3.72 3.72a.75.75 0 1 1-1.06 1.06l-4.25-4.25a.75.75 0 0 1 0-1.06l4.25-4.25a.75.75 0 0 1 1.06 0Z"
+									clip-rule="evenodd"
+								/>
+							</svg>
+							<span>Previous</span>
+						</a>
+					{:else}
+						<span
+							aria-disabled="true"
+							class="inline-flex min-h-9 cursor-not-allowed items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-400"
+						>
+							<svg class="h-3.5 w-3.5" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+								<path
+									fill-rule="evenodd"
+									d="M11.78 5.22a.75.75 0 0 1 0 1.06L8.06 10l3.72 3.72a.75.75 0 1 1-1.06 1.06l-4.25-4.25a.75.75 0 0 1 0-1.06l4.25-4.25a.75.75 0 0 1 1.06 0Z"
+									clip-rule="evenodd"
+								/>
+							</svg>
+							<span>Previous</span>
+						</span>
+					{/if}
+
+					<span class="px-2 text-xs font-medium text-slate-600 tabular-nums sm:hidden">
+						Page <span class="font-semibold text-slate-900">{data.page}</span> of{' '}
+						<span class="font-semibold text-slate-900">{totalPages}</span>
 					</span>
-				{/if}
-				{#if data.page < totalPages}
-					<a
-						href={buildPageHref(data.page + 1)}
-						class="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm font-medium text-slate-700 hover:bg-slate-50"
-					>
-						Next
-					</a>
-				{:else}
-					<span class="rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-sm font-medium text-slate-400">
-						Next
-					</span>
-				{/if}
+
+					<ul class="hidden items-center gap-1 sm:flex">
+						{#each paginationItems as item, index (`${item}-${index}`)}
+							<li>
+								{#if item === 'ellipsis'}
+									<span
+										aria-hidden="true"
+										class="inline-flex min-h-9 min-w-8 items-center justify-center px-1 text-xs font-medium text-slate-400"
+									>
+										&hellip;
+									</span>
+								{:else if item === data.page}
+									<a
+										href={buildPageHref(item)}
+										aria-label={`Page ${item}`}
+										aria-current="page"
+										class="inline-flex min-h-9 min-w-9 items-center justify-center rounded-lg bg-slate-900 px-2.5 text-xs font-semibold text-white tabular-nums focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900"
+									>
+										{item}
+									</a>
+								{:else}
+									<a
+										href={buildPageHref(item)}
+										aria-label={`Page ${item}`}
+										class="inline-flex min-h-9 min-w-9 items-center justify-center rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-medium text-slate-700 tabular-nums transition-colors hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900"
+									>
+										{item}
+									</a>
+								{/if}
+							</li>
+						{/each}
+					</ul>
+
+					{#if data.page < totalPages}
+						<a
+							href={buildPageHref(data.page + 1)}
+							class="inline-flex min-h-9 items-center gap-1 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900"
+						>
+							<span>Next</span>
+							<svg class="h-3.5 w-3.5" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+								<path
+									fill-rule="evenodd"
+									d="M8.22 5.22a.75.75 0 0 1 1.06 0l4.25 4.25a.75.75 0 0 1 0 1.06l-4.25 4.25a.75.75 0 0 1-1.06-1.06L11.94 10 8.22 6.28a.75.75 0 0 1 0-1.06Z"
+									clip-rule="evenodd"
+								/>
+							</svg>
+						</a>
+					{:else}
+						<span
+							aria-disabled="true"
+							class="inline-flex min-h-9 cursor-not-allowed items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-400"
+						>
+							<span>Next</span>
+							<svg class="h-3.5 w-3.5" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+								<path
+									fill-rule="evenodd"
+									d="M8.22 5.22a.75.75 0 0 1 1.06 0l4.25 4.25a.75.75 0 0 1 0 1.06l-4.25 4.25a.75.75 0 0 1-1.06-1.06L11.94 10 8.22 6.28a.75.75 0 0 1 0-1.06Z"
+									clip-rule="evenodd"
+								/>
+							</svg>
+						</span>
+					{/if}
+				</nav>
 			</div>
-		</div>
-	{/if}
+		{/if}
+	</div>
+	</div>
 </div>
 
 {#if orderPendingDelete}

@@ -20,8 +20,9 @@
 		if (next) {
 			void notifications.refreshFeed({
 				filter: notifications.activeTab,
-				pollEmails: true
+				pollEmails: false
 			});
+			notifications.triggerBackgroundEmailCheck({ refreshOpenFeed: true });
 		}
 	}
 

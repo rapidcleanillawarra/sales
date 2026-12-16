@@ -14,16 +14,24 @@
 	let { data, children }: LayoutProps = $props();
 
 	let mobileMenuOpen = $state(false);
+	let ordersMenuOverride = $state<boolean | null>(null);
 	let customersMenuOverride = $state<boolean | null>(null);
 	let productsMenuOverride = $state<boolean | null>(null);
 	let settingsMenuOverride = $state<boolean | null>(null);
 	let sidebarCollapsed = $state(false);
 	let sidebarHydrated = $state(false);
-	let openFlyout = $state<'customers' | 'products' | 'settings' | null>(null);
+	let openFlyout = $state<'orders' | 'customers' | 'products' | 'settings' | null>(null);
 	let asideElement = $state<HTMLElement | null>(null);
 
 	const superadmin = $derived(isSuperAdmin(data.role));
 	const pathname = $derived(page.url.pathname);
+	const isOrdersActive = $derived(pathname.startsWith('/admin/orders'));
+	const ordersMenuOpen = $derived(ordersMenuOverride ?? isOrdersActive);
+	const isAllOrdersActive = $derived(
+		pathname === '/admin/orders' ||
+			(pathname.startsWith('/admin/orders/') && !pathname.startsWith('/admin/orders/fetch'))
+	);
+	const isFetchOrdersActive = $derived(pathname.startsWith('/admin/orders/fetch'));
 	const isCustomersActive = $derived(pathname.startsWith('/admin/customers'));
 	const customersMenuOpen = $derived(customersMenuOverride ?? isCustomersActive);
 	const isAllCustomersActive = $derived(
@@ -103,6 +111,9 @@
 		mobileMenuOpen = false;
 		openFlyout = null;
 		notifications.triggerBackgroundEmailCheck();
+		if (page.url.pathname.startsWith('/admin/orders')) {
+			ordersMenuOverride = null;
+		}
 		if (page.url.pathname.startsWith('/admin/customers')) {
 			customersMenuOverride = null;
 		}
@@ -189,14 +200,125 @@
 
 {#snippet navLinks(mobile: boolean, collapsed: boolean)}
 	{@render navLink('/admin', 'Dashboard', 'dashboard', pathname === '/admin', mobile, collapsed)}
-	{@render navLink(
-		'/admin/orders',
-		'Orders',
-		'orders',
-		pathname.startsWith('/admin/orders'),
-		mobile,
-		collapsed
-	)}
+	{#if superadmin}
+		<div class="relative">
+			<button
+				type="button"
+				aria-expanded={collapsed ? openFlyout === 'orders' : ordersMenuOpen}
+				aria-haspopup={collapsed ? 'menu' : undefined}
+				aria-label={collapsed ? 'Orders' : undefined}
+				onclick={() => {
+					if (collapsed) {
+						openFlyout = openFlyout === 'orders' ? null : 'orders';
+					} else {
+						ordersMenuOverride = !ordersMenuOpen;
+					}
+				}}
+				class="sidebar-item peer flex w-full items-center rounded-lg text-left transition-colors {collapsed
+					? 'h-10 justify-center px-0'
+					: `justify-between px-3 ${mobile ? 'min-h-11 py-2.5' : 'py-2'}`} {isOrdersActive
+					? 'bg-slate-100 text-slate-900'
+					: 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'}"
+			>
+				<span class="flex min-w-0 items-center {collapsed ? '' : 'gap-3'}">
+					<AdminNavIcon name="orders" />
+					{#if !collapsed}
+						<span class="sidebar-label truncate">Orders</span>
+					{/if}
+				</span>
+				{#if !collapsed}
+					<svg
+						class="sidebar-chevron h-4 w-4 shrink-0 transition-transform {ordersMenuOpen
+							? 'rotate-180'
+							: ''}"
+						viewBox="0 0 20 20"
+						fill="currentColor"
+						aria-hidden="true"
+					>
+						<path
+							fill-rule="evenodd"
+							d="M5.23 7.21a.75.75 0 011.06.02L10 11.168l3.71-3.938a.75.75 0 111.08 1.04l-4.25 4.5a.75.75 0 01-1.08 0l-4.25-4.5a.75.75 0 01.02-1.06z"
+							clip-rule="evenodd"
+						/>
+					</svg>
+				{/if}
+			</button>
+
+			{#if collapsed && openFlyout !== 'orders'}
+				{@render collapsedTooltip('Orders')}
+			{/if}
+
+			{#if collapsed && openFlyout === 'orders'}
+				<div
+					role="menu"
+					aria-label="Orders"
+					class="absolute top-0 left-full z-50 ml-3 w-56 rounded-xl border border-slate-200 bg-white p-1.5 shadow-lg ring-1 ring-slate-900/5"
+				>
+					<div class="px-2.5 py-1.5 text-xs font-semibold tracking-wide text-slate-400 uppercase">
+						Orders
+					</div>
+					<a
+						href="/admin/orders"
+						role="menuitem"
+						aria-current={isAllOrdersActive ? 'page' : undefined}
+						class="flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-sm font-medium transition-colors {isAllOrdersActive
+							? 'bg-slate-100 text-slate-900'
+							: 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'}"
+					>
+						<AdminNavIcon name="all-products" class="h-4 w-4 shrink-0" />
+						<span>All Orders</span>
+					</a>
+					<a
+						href="/admin/orders/fetch"
+						role="menuitem"
+						aria-current={isFetchOrdersActive ? 'page' : undefined}
+						class="flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-sm font-medium transition-colors {isFetchOrdersActive
+							? 'bg-slate-100 text-slate-900'
+							: 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'}"
+					>
+						<AdminNavIcon name="fetch-products" class="h-4 w-4 shrink-0" />
+						<span>Fetch Orders</span>
+					</a>
+				</div>
+			{:else if !collapsed && ordersMenuOpen}
+				<div class="sidebar-submenu mt-1 ml-3 space-y-1 border-l border-slate-200 pl-3">
+					<a
+						href="/admin/orders"
+						aria-current={isAllOrdersActive ? 'page' : undefined}
+						class="flex items-center gap-2.5 rounded-lg px-3 transition-colors {mobile
+							? 'min-h-11 py-2.5'
+							: 'py-2'} {isAllOrdersActive
+							? 'bg-slate-100 text-slate-900'
+							: 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'}"
+					>
+						<AdminNavIcon name="all-products" class="h-4 w-4 shrink-0" />
+						<span class="truncate">All Orders</span>
+					</a>
+					<a
+						href="/admin/orders/fetch"
+						aria-current={isFetchOrdersActive ? 'page' : undefined}
+						class="flex items-center gap-2.5 rounded-lg px-3 transition-colors {mobile
+							? 'min-h-11 py-2.5'
+							: 'py-2'} {isFetchOrdersActive
+							? 'bg-slate-100 text-slate-900'
+							: 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'}"
+					>
+						<AdminNavIcon name="fetch-products" class="h-4 w-4 shrink-0" />
+						<span class="truncate">Fetch Orders</span>
+					</a>
+				</div>
+			{/if}
+		</div>
+	{:else}
+		{@render navLink(
+			'/admin/orders',
+			'Orders',
+			'orders',
+			pathname.startsWith('/admin/orders'),
+			mobile,
+			collapsed
+		)}
+	{/if}
 	{#if superadmin}
 		<div class="relative">
 			<button

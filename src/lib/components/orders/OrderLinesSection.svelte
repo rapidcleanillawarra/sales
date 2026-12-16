@@ -39,7 +39,9 @@
 		isRequestedProductLine,
 		type OrderLineDiscountType,
 		type OrderLineDraft,
-		type ProductSearchOption
+		type ProductSearchOption,
+		type ProductSuggestionScope,
+		type SuggestedProductOption
 	} from '#lib/orders/constants.ts';
 	import {
 		hydrateImportedLines,
@@ -69,6 +71,7 @@
 		type SearchableDropdownOption
 	} from '#lib/orders/requested-product-meta.ts';
 	import { toast } from '#lib/toast.svelte.ts';
+	import OrderSuggestedProductsModal from './OrderSuggestedProductsModal.svelte';
 	import SearchableDropdown from './SearchableDropdown.svelte';
 
 	interface PendingLineImage {
@@ -81,6 +84,10 @@
 		orderId?: number | null;
 		isSuperadminReviewMode?: boolean;
 		requiresRequestedPricing?: boolean;
+		readOnly?: boolean;
+		selectedCustomerId?: number | null;
+		selectedCustomerUsername?: string | null;
+		selectedCustomerLabel?: string | null;
 		lines: OrderLineDraft[];
 		taxInclusive: boolean;
 		taxRate?: number | string;
@@ -98,6 +105,10 @@
 		orderId = null,
 		isSuperadminReviewMode = false,
 		requiresRequestedPricing = false,
+		readOnly = false,
+		selectedCustomerId = null,
+		selectedCustomerUsername = null,
+		selectedCustomerLabel = null,
 		lines = $bindable(),
 		taxInclusive = $bindable(),
 		taxRate = DEFAULT_TAX_RATE,
@@ -116,7 +127,9 @@
 	let searchInputEl: HTMLInputElement | undefined = $state();
 	let searchContainerEl: HTMLDivElement | undefined = $state();
 
-	let searchResults = $state<ProductSearchOption[]>([]);
+	let searchResults = $state<(ProductSearchOption & Partial<SuggestedProductOption>)[]>([]);
+	let searchSuggestionScope = $state<ProductSuggestionScope | null>(null);
+	let searchCustomerHasHistory = $state<boolean>(true);
 	let searching = $state(false);
 	let dropdownOpen = $state(false);
 	let searchError = $state<string | null>(null);
@@ -124,6 +137,39 @@
 	let debounceTimer: ReturnType<typeof setTimeout> | undefined;
 	let requestSeq = 0;
 	let failedImageUrls = $state<Record<string, boolean>>({});
+	let suggestionsModalOpen = $state(false);
+	let suggestionsModalInitialTab = $state<'recent' | 'top'>('recent');
+	let lastSuggestionCustomerKey: string | null = null;
+
+	const existingQtyBySku = $derived.by(() => {
+		const counts: Record<string, number> = {};
+		for (const line of lines) {
+			const key = line.sku.trim().toLowerCase();
+			if (!key) continue;
+			const qty = Number(line.qty);
+			counts[key] = (counts[key] ?? 0) + (Number.isFinite(qty) && qty > 0 ? qty : 0);
+		}
+		return counts;
+	});
+
+	$effect(() => {
+		const customerKey = `${selectedCustomerId ?? ''}|${(selectedCustomerUsername ?? '').trim().toLowerCase()}`;
+		if (lastSuggestionCustomerKey === null) {
+			lastSuggestionCustomerKey = customerKey;
+			return;
+		}
+		if (customerKey === lastSuggestionCustomerKey) return;
+		lastSuggestionCustomerKey = customerKey;
+
+		if (quickAddQuery.trim() === '') {
+			searchResults = [];
+			searchSuggestionScope = null;
+			searchCustomerHasHistory = true;
+			if (dropdownOpen) {
+				void fetchProducts('');
+			}
+		}
+	});
 
 	let inlineTarget = $state<{ clientKey: string; field: 'sku' | 'name' } | null>(null);
 	let inlineAnchorEl: HTMLInputElement | null = null;
@@ -892,6 +938,36 @@
 		dropdownOpen = true;
 		searchError = null;
 		try {
+			if (query === '') {
+				const params = new URLSearchParams({
+					mode: 'top',
+					limit: '10',
+					fallback: 'catalog'
+				});
+				if (typeof selectedCustomerId === 'number' && selectedCustomerId > 0) {
+					params.set('customerId', String(selectedCustomerId));
+				}
+				if (typeof selectedCustomerUsername === 'string' && selectedCustomerUsername.trim().length > 0) {
+					params.set('customerUsername', selectedCustomerUsername.trim());
+				}
+				const res = await fetch(`/admin/orders/api/products/suggestions?${params.toString()}`);
+				if (!res.ok) {
+					throw new Error('Failed to load suggested products.');
+				}
+				const payload = (await res.json()) as {
+					scope?: ProductSuggestionScope;
+					customerHasHistory?: boolean;
+					products?: SuggestedProductOption[];
+				};
+				if (seq !== requestSeq) return;
+				searchResults = payload.products ?? [];
+				searchSuggestionScope = payload.scope ?? null;
+				searchCustomerHasHistory = payload.customerHasHistory ?? true;
+				dropdownOpen = true;
+				activeIndex = searchResults.length > 0 ? 0 : -1;
+				return;
+			}
+
 			const res = await fetch(`/admin/orders/api/products?q=${encodeURIComponent(query)}`);
 			if (!res.ok) {
 				throw new Error('Failed to search products.');
@@ -899,12 +975,15 @@
 			const payload = (await res.json()) as { products?: ProductSearchOption[] };
 			if (seq !== requestSeq) return;
 			searchResults = payload.products ?? [];
+			searchSuggestionScope = null;
+			searchCustomerHasHistory = true;
 			dropdownOpen = true;
 			activeIndex = searchResults.length > 0 ? 0 : -1;
 		} catch (err) {
 			if (seq !== requestSeq) return;
 			searchError = err instanceof Error ? err.message : 'Unable to load products.';
 			searchResults = [];
+			searchSuggestionScope = null;
 			dropdownOpen = true;
 			activeIndex = -1;
 		} finally {
@@ -914,7 +993,7 @@
 		}
 	}
 
-	function selectProduct(product: ProductSearchOption) {
+	function addCatalogProductAsLine(product: ProductSearchOption) {
 		const populated = createEmptyOrderLine();
 		populated.sku = product.sku.slice(0, ORDER_FIELD_LIMITS.sku);
 		populated.name = (product.model || product.sku).slice(0, ORDER_FIELD_LIMITS.line_name);
@@ -947,9 +1026,6 @@
 		}
 
 		setMobileLineEdit(targetClientKey, false);
-		quickAddQuery = '';
-		dropdownOpen = false;
-		activeIndex = -1;
 
 		void triggerBackgroundProductRefresh(targetClientKey, {
 			sku: populated.sku,
@@ -959,6 +1035,39 @@
 			tax_free: populated.tax_free,
 			image_url: populated.image_url
 		});
+	}
+
+	function openSuggestionsModal(tab: 'recent' | 'top') {
+		if (readOnly) return;
+		suggestionsModalInitialTab = tab;
+		suggestionsModalOpen = true;
+	}
+
+	function handleAddSuggestedProduct(product: SuggestedProductOption) {
+		if (readOnly) return;
+		const skuLower = product.sku.trim().toLowerCase();
+		const existingLine = lines.find((line) => line.sku.trim().toLowerCase() === skuLower);
+
+		if (existingLine) {
+			const currentQty = Number(existingLine.qty);
+			const nextQty = (Number.isFinite(currentQty) && currentQty > 0 ? currentQty : 0) + 1;
+			const formattedQty = Number.isInteger(nextQty)
+				? String(nextQty)
+				: String(roundTo(nextQty, 3));
+			lines = lines.map((item) =>
+				item.clientKey === existingLine.clientKey ? { ...item, qty: formattedQty } : item
+			);
+			return;
+		}
+
+		addCatalogProductAsLine(product);
+	}
+
+	function selectProduct(product: ProductSearchOption) {
+		addCatalogProductAsLine(product);
+		quickAddQuery = '';
+		dropdownOpen = false;
+		activeIndex = -1;
 	}
 
 	function handleSearchInput(e: Event) {
@@ -3599,6 +3708,20 @@
 									<span>Searching products...</span>
 								</div>
 							{/if}
+							{#if quickAddQuery.trim() === '' && searchSuggestionScope && searchSuggestionScope !== 'catalog'}
+								<div class="sticky top-0 z-10 flex items-center justify-between gap-2 border-b border-slate-100 bg-slate-50/95 px-3.5 py-1.5 text-[11px] font-semibold backdrop-blur-xs {searchSuggestionScope === 'customer' ? 'text-emerald-800' : 'text-slate-600'}">
+									<span>
+										{#if searchSuggestionScope === 'customer'}
+											Top 10 products for {selectedCustomerLabel || selectedCustomerUsername || 'customer'}
+										{:else}
+											Top 10 products (Store-wide)
+										{/if}
+									</span>
+									{#if searchSuggestionScope === 'store' && (selectedCustomerId || selectedCustomerUsername) && !searchCustomerHasHistory}
+										<span class="font-normal text-slate-500">No past orders for this customer</span>
+									{/if}
+								</div>
+							{/if}
 							<div class={searching ? 'pointer-events-none opacity-50 transition-opacity' : ''}>
 								{#each searchResults as product, idx (product.id)}
 									<button
@@ -3641,6 +3764,11 @@
 												{#if product.tax_free}
 													<span class="rounded bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800 ring-1 ring-amber-600/20 ring-inset">
 														Tax Free
+													</span>
+												{/if}
+												{#if product.order_count && product.order_count > 0}
+													<span class="rounded bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-800 ring-1 ring-emerald-600/20 ring-inset">
+														{product.order_count} {product.order_count === 1 ? 'order' : 'orders'}
 													</span>
 												{/if}
 											</div>
@@ -3720,6 +3848,32 @@
 						/>
 					</svg>
 					<span>Import Lines</span>
+				</button>
+
+				<button
+					type="button"
+					onclick={() => openSuggestionsModal('recent')}
+					class="inline-flex min-h-10 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-sm font-semibold text-slate-700 transition-colors hover:bg-slate-50"
+				>
+					<svg class="h-4 w-4 text-slate-500" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+						<path stroke-linecap="round" stroke-linejoin="round" d="M12 6v6h4.5m4.5 0a9 9 0 11-18 0 9 9 0 0118 0z" />
+					</svg>
+					<span>Show Recent Products</span>
+				</button>
+
+				<button
+					type="button"
+					onclick={() => openSuggestionsModal('top')}
+					class="inline-flex min-h-10 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-sm font-semibold text-slate-700 transition-colors hover:bg-slate-50"
+				>
+					<svg class="h-4 w-4 text-amber-500" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+						<path
+							stroke-linecap="round"
+							stroke-linejoin="round"
+							d="M11.48 3.499a.562.562 0 011.04 0l2.125 5.111a.563.563 0 00.475.345l5.518.442c.499.04.701.663.321.988l-4.204 3.602a.563.563 0 00-.182.557l1.285 5.385a.562.562 0 01-.84.61l-4.725-2.885a.563.563 0 00-.586 0L6.982 20.54a.562.562 0 01-.84-.61l1.285-5.386a.562.562 0 00-.182-.557l-4.204-3.602a.563.563 0 01.321-.988l5.518-.442a.563.563 0 00.475-.345L11.48 3.5z"
+						/>
+					</svg>
+					<span>Show Top Products</span>
 				</button>
 			</div>
 
@@ -3998,3 +4152,14 @@
 		</div>
 	</div>
 {/if}
+
+<OrderSuggestedProductsModal
+	open={suggestionsModalOpen}
+	initialTab={suggestionsModalInitialTab}
+	customerId={selectedCustomerId}
+	customerUsername={selectedCustomerUsername}
+	customerLabel={selectedCustomerLabel}
+	{existingQtyBySku}
+	onAddProduct={handleAddSuggestedProduct}
+	onClose={() => (suggestionsModalOpen = false)}
+/>

@@ -565,6 +565,137 @@ export type Database = {
           },
         ]
       }
+      maropost_order_history: {
+        Row: {
+          created_at: string
+          customer_email: string | null
+          customer_id: number | null
+          customer_username: string
+          customer_username_lower: string | null
+          date_placed: string
+          grand_total: number
+          id: number
+          last_sync_id: string | null
+          maropost_order_id: string
+          order_status: string
+          synced_at: string
+          updated_at: string
+        }
+        ComputedFields: never
+        Insert: {
+          created_at?: string
+          customer_email?: string | null
+          customer_id?: number | null
+          customer_username?: string
+          customer_username_lower?: never
+          date_placed: string
+          grand_total?: number
+          id?: never
+          last_sync_id?: string | null
+          maropost_order_id: string
+          order_status?: string
+          synced_at?: string
+          updated_at?: string
+        }
+        Update: {
+          created_at?: string
+          customer_email?: string | null
+          customer_id?: number | null
+          customer_username?: string
+          customer_username_lower?: never
+          date_placed?: string
+          grand_total?: number
+          id?: never
+          last_sync_id?: string | null
+          maropost_order_id?: string
+          order_status?: string
+          synced_at?: string
+          updated_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "maropost_order_history_customer_id_fkey"
+            columns: ["customer_id"]
+            isOneToOne: false
+            referencedRelation: "customers"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "maropost_order_history_last_sync_id_fkey"
+            columns: ["last_sync_id"]
+            isOneToOne: false
+            referencedRelation: "order_history_sync_runs"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      maropost_order_history_lines: {
+        Row: {
+          created_at: string
+          customer_id: number | null
+          customer_username_lower: string
+          date_placed: string
+          id: number
+          line_index: number
+          line_total: number
+          maropost_order_id: string
+          order_history_id: number
+          product_name: string
+          qty: number
+          sku: string
+          sku_lower: string | null
+          unit_price: number
+        }
+        ComputedFields: never
+        Insert: {
+          created_at?: string
+          customer_id?: number | null
+          customer_username_lower?: string
+          date_placed: string
+          id?: never
+          line_index?: number
+          line_total?: number
+          maropost_order_id: string
+          order_history_id: number
+          product_name?: string
+          qty?: number
+          sku: string
+          sku_lower?: never
+          unit_price?: number
+        }
+        Update: {
+          created_at?: string
+          customer_id?: number | null
+          customer_username_lower?: string
+          date_placed?: string
+          id?: never
+          line_index?: number
+          line_total?: number
+          maropost_order_id?: string
+          order_history_id?: number
+          product_name?: string
+          qty?: number
+          sku?: string
+          sku_lower?: never
+          unit_price?: number
+        }
+        Relationships: [
+          {
+            foreignKeyName: "maropost_order_history_lines_customer_id_fkey"
+            columns: ["customer_id"]
+            isOneToOne: false
+            referencedRelation: "customers"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "maropost_order_history_lines_order_history_id_fkey"
+            columns: ["order_history_id"]
+            isOneToOne: false
+            referencedRelation: "maropost_order_history"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       notification_email_sync_state: {
         Row: {
           id: boolean
@@ -733,6 +864,106 @@ export type Database = {
             referencedColumns: ["id"]
           },
         ]
+      }
+      order_history_sync_logs: {
+        Row: {
+          created_at: string
+          customer_username: string | null
+          id: number
+          level: string
+          maropost_order_id: string | null
+          message: string
+          page: number | null
+          sync_run_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          created_at?: string
+          customer_username?: string | null
+          id?: never
+          level: string
+          maropost_order_id?: string | null
+          message: string
+          page?: number | null
+          sync_run_id: string
+        }
+        Update: {
+          created_at?: string
+          customer_username?: string | null
+          id?: never
+          level?: string
+          maropost_order_id?: string | null
+          message?: string
+          page?: number | null
+          sync_run_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "order_history_sync_logs_sync_run_id_fkey"
+            columns: ["sync_run_id"]
+            isOneToOne: false
+            referencedRelation: "order_history_sync_runs"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      order_history_sync_runs: {
+        Row: {
+          date_from: string
+          date_to: string
+          error_message: string | null
+          finished_at: string | null
+          id: string
+          lines_upserted: number
+          order_statuses: string[]
+          orders_failed: number
+          orders_fetched: number
+          orders_imported: number
+          orders_skipped: number
+          orders_updated: number
+          pages_fetched: number
+          started_at: string
+          started_by: string | null
+          status: string
+        }
+        ComputedFields: never
+        Insert: {
+          date_from: string
+          date_to: string
+          error_message?: string | null
+          finished_at?: string | null
+          id?: string
+          lines_upserted?: number
+          order_statuses?: string[]
+          orders_failed?: number
+          orders_fetched?: number
+          orders_imported?: number
+          orders_skipped?: number
+          orders_updated?: number
+          pages_fetched?: number
+          started_at?: string
+          started_by?: string | null
+          status?: string
+        }
+        Update: {
+          date_from?: string
+          date_to?: string
+          error_message?: string | null
+          finished_at?: string | null
+          id?: string
+          lines_upserted?: number
+          order_statuses?: string[]
+          orders_failed?: number
+          orders_fetched?: number
+          orders_imported?: number
+          orders_skipped?: number
+          orders_updated?: number
+          pages_fetched?: number
+          started_at?: string
+          started_by?: string | null
+          status?: string
+        }
+        Relationships: []
       }
       order_lines: {
         Row: {
@@ -1552,6 +1783,32 @@ export type Database = {
       [_ in never]: never
     }
     Functions: {
+      get_order_history_sync_stats: {
+        Args: Record<PropertyKey, never>
+        Returns: Json
+      }
+      get_order_product_suggestions: {
+        Args: {
+          p_customer_id?: number
+          p_customer_username?: string
+          p_limit?: number
+          p_mode?: string
+        }
+        Returns: {
+          default_price: number
+          default_purchase_price: number
+          id: number
+          image_url: string
+          last_ordered_at: string
+          last_qty: number
+          last_unit_price: number
+          model: string
+          order_count: number
+          sku: string
+          tax_free: boolean
+          total_qty: number
+        }[]
+      }
       get_shipping_option_order_counts: {
         Args: Record<PropertyKey, never>
         Returns: {
@@ -1579,6 +1836,10 @@ export type Database = {
       }
       sync_maropost_customers_batch: {
         Args: { p_records: Json; p_sync_id: string; p_user_id: string }
+        Returns: Json
+      }
+      sync_maropost_order_history_batch: {
+        Args: { p_records: Json; p_sync_id: string }
         Returns: Json
       }
     }

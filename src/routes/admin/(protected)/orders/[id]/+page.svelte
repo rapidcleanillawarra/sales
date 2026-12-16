@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { enhance } from '$app/forms';
-	import { invalidateAll, replaceState } from '$app/navigation';
+	import { afterNavigate, invalidateAll, replaceState } from '$app/navigation';
 	import { page } from '$app/state';
 	import { isSuperAdmin } from '#lib/auth/rbac.ts';
 	import OrderForm from '#lib/components/orders/OrderForm.svelte';
@@ -685,11 +685,11 @@
 		}
 	});
 
-	$effect(() => {
-		if (typeof window === 'undefined') return;
-		if (page.url.searchParams.get('history') !== '1') return;
+	afterNavigate(({ to }) => {
+		const targetUrl = to?.url ?? page.url;
+		if (targetUrl.searchParams.get('history') !== '1') return;
 
-		const rawTab = page.url.searchParams.get('historyTab')?.trim() ?? '';
+		const rawTab = targetUrl.searchParams.get('historyTab')?.trim() ?? '';
 		const validTab: OrderHistoryFilter =
 			rawTab === 'all' || (ORDER_HISTORY_CATEGORIES as readonly string[]).includes(rawTab)
 				? (rawTab as OrderHistoryFilter)
@@ -699,10 +699,16 @@
 		historyDrawerFilterNonce += 1;
 		historyDrawerOpen = true;
 
-		const cleanedUrl = new URL(page.url.href);
+		const cleanedUrl = new URL(targetUrl.href);
 		cleanedUrl.searchParams.delete('history');
 		cleanedUrl.searchParams.delete('historyTab');
-		replaceState(cleanedUrl, page.state);
+		queueMicrotask(() => {
+			try {
+				replaceState(cleanedUrl, page.state);
+			} catch {
+				// Ignore if router state changed before microtask ran
+			}
+		});
 	});
 
 	$effect(() => {

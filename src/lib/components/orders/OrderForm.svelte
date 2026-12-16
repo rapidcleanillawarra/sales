@@ -113,6 +113,16 @@
 
 	let selectedCustomer = $state<CustomerSearchOption | null>(null);
 	let customerId = $state<number | null>(null);
+	const selectedCustomerLabel = $derived(
+		selectedCustomer
+			? selectedCustomer.company?.trim() ||
+					[selectedCustomer.first_name, selectedCustomer.last_name]
+						.filter(Boolean)
+						.join(' ')
+						.trim() ||
+					selectedCustomer.username
+			: null
+	);
 	let shippingAddressId = $state<number | null>(null);
 	let creatingNewCustomer = $state(false);
 	let newCustomerUsername = $state('');
@@ -1328,6 +1338,10 @@
 		{orderId}
 		{isSuperadminReviewMode}
 		{requiresRequestedPricing}
+		{readOnly}
+		selectedCustomerId={customerId}
+		selectedCustomerUsername={selectedCustomer?.username ?? null}
+		{selectedCustomerLabel}
 		bind:lines
 		bind:taxInclusive
 		{taxRate}

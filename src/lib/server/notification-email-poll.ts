@@ -28,7 +28,8 @@ export const GLOBAL_EMAIL_POLL_COOLDOWN_MS = 120_000;
 export const FORCE_EMAIL_POLL_COOLDOWN_MS = 15_000;
 export const POLL_IN_FLIGHT_WINDOW_MS = 30_000;
 export const WATERMARK_OVERLAP_MS = 120_000;
-export const MAX_GLOBAL_POLL_MAILBOXES = 4;
+export const MAX_GLOBAL_POLL_MAILBOXES = 10;
+export const MAX_CONCURRENT_MAILBOX_POLLS = 3;
 
 export interface PollRecentOrderEmailsResult {
 	ran: boolean;
@@ -54,6 +55,7 @@ function extractEmailDomain(email: string): string {
 function selectGlobalPollMailboxes(params: {
 	senderEmail?: string | null;
 	currentUserEmail?: string | null;
+	staffEmails?: readonly string[];
 	allowedDomains?: readonly string[];
 }): string[] {
 	const allowed = new Set(
@@ -81,8 +83,31 @@ function selectGlobalPollMailboxes(params: {
 	}
 	addCandidate(params.senderEmail, true);
 	addCandidate(params.currentUserEmail, true);
+	for (const staffEmail of params.staffEmails ?? []) {
+		addCandidate(staffEmail, true);
+	}
 
 	return mailboxes;
+}
+
+async function loadActiveStaffMailboxEmails(
+	client: SupabaseClient<Database>
+): Promise<string[]> {
+	const { data: roleRows, error: roleError } = await client
+		.from('user_roles')
+		.select('user_id')
+		.in('role', ['superadmin', 'sales']);
+
+	if (roleError || !roleRows || roleRows.length === 0) return [];
+
+	const userIds = roleRows.map((row) => row.user_id);
+	const { data: profiles, error: profileError } = await client
+		.from('profiles')
+		.select('email')
+		.in('id', userIds);
+
+	if (profileError || !profiles) return [];
+	return profiles.map((row) => (row.email ?? '').trim()).filter(Boolean);
 }
 
 /**
@@ -171,15 +196,17 @@ export async function pollRecentOrderEmails(
 	const sinceIso = new Date(Math.max(0, baseSinceMs - WATERMARK_OVERLAP_MS)).toISOString();
 
 	try {
-		const [storedSettings, tenantDomainsRes] = await Promise.all([
+		const [storedSettings, tenantDomainsRes, staffEmails] = await Promise.all([
 			getStoredEmailSettings(client).catch(() => null),
-			resolveTenantEmailDomains(client).catch(() => null)
+			resolveTenantEmailDomains(client).catch(() => null),
+			loadActiveStaffMailboxEmails(client).catch(() => [] as string[])
 		]);
 
 		const tenantDomains = tenantDomainsRes?.domains ?? [];
 		const mailboxes = selectGlobalPollMailboxes({
 			senderEmail: storedSettings?.senderEmail,
 			currentUserEmail: options.currentUserEmail,
+			staffEmails,
 			allowedDomains: tenantDomains
 		});
 
@@ -203,12 +230,24 @@ export async function pollRecentOrderEmails(
 			isConfigured: true
 		};
 
-		const mailboxOutcomes = await Promise.allSettled(
-			mailboxes.map(async (mailbox) => ({
-				mailbox,
-				messages: await listGraphRecentMailboxMessages(mailbox, sinceIso, graphConfig, { top: 40 })
-			}))
-		);
+		const mailboxOutcomes: PromiseSettledResult<{
+			mailbox: string;
+			messages: GraphMailMessage[];
+		}>[] = [];
+
+		for (let i = 0; i < mailboxes.length; i += MAX_CONCURRENT_MAILBOX_POLLS) {
+			const batch = mailboxes.slice(i, i + MAX_CONCURRENT_MAILBOX_POLLS);
+			const batchOutcomes = await Promise.allSettled(
+				batch.map(async (mailbox) => ({
+					mailbox,
+					messages: await listGraphRecentMailboxMessages(mailbox, sinceIso, graphConfig, {
+						top: 40,
+						timeoutMs: 8000
+					})
+				}))
+			);
+			mailboxOutcomes.push(...batchOutcomes);
+		}
 
 		const warnings: string[] = [];
 		const dedupedByInternetId = new Map<

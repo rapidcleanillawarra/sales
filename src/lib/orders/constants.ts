@@ -150,6 +150,16 @@ export interface ProductSearchOption {
 	image_url: string | null;
 }
 
+export type ProductSuggestionScope = 'customer' | 'store' | 'catalog';
+
+export interface SuggestedProductOption extends ProductSearchOption {
+	order_count: number;
+	total_qty: number;
+	last_ordered_at: string | null;
+	last_unit_price: number | null;
+	last_qty: number | null;
+}
+
 export interface CustomerShippingAddressOption {
 	id: number;
 	title: string;

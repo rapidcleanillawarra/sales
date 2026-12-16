@@ -98,7 +98,7 @@ async function refreshFeed(
 	return run;
 }
 
-function triggerBackgroundEmailCheck(): void {
+function triggerBackgroundEmailCheck(options: { refreshOpenFeed?: boolean } = {}): void {
 	if (typeof window === 'undefined') return;
 	const now = Date.now();
 	if (inFlightBackgroundCheck || inFlightFeedPromise) return;
@@ -121,6 +121,9 @@ function triggerBackgroundEmailCheck(): void {
 					unreadCount: payload.unreadCount,
 					orderUnreadCounts: payload.orderUnreadCounts
 				});
+				if (options.refreshOpenFeed && payload.emailPoll?.newEmailCount && payload.emailPoll.newEmailCount > 0) {
+					void refreshFeed({ filter: activeTab, pollEmails: false });
+				}
 			}
 		} catch {
 			// Best-effort background check; never disrupt active navigation

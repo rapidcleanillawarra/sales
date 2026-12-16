@@ -345,6 +345,11 @@ export interface MaropostAddOrderResponse extends MaropostBaseResponse {
 export interface MaropostGetOrderFilter {
 	OrderID?: string | string[];
 	OrderStatus?: string | string[];
+	Username?: string | string[];
+	DatePlacedFrom?: string;
+	DatePlacedTo?: string;
+	DateUpdatedFrom?: string;
+	DateUpdatedTo?: string;
 	Page?: number;
 	Limit?: number;
 	OutputSelector?: string[];
@@ -429,6 +434,7 @@ export interface MaropostGetOrderRecord {
 	GrandTotal?: string | number;
 	InternalOrderNotes?: string;
 	DeliveryInstruction?: string;
+	DatePlaced?: string;
 	DateUpdated?: string;
 	BillFirstName?: string;
 	BillLastName?: string;

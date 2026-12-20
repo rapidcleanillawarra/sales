@@ -482,10 +482,11 @@ export async function getOrderProductSuggestions(
 		customerUsername?: string | null;
 		limit?: number;
 		fallbackToCatalog?: boolean;
+		strictCustomer?: boolean;
 	}
 ): Promise<OrderProductSuggestionsResult> {
 	const mode: 'top' | 'recent' = options.mode === 'recent' ? 'recent' : 'top';
-	const limit = Math.max(1, Math.min(options.limit ?? 15, 25));
+	const limit = Math.max(1, Math.min(options.limit ?? 15, 50));
 	const customerId =
 		typeof options.customerId === 'number' &&
 		Number.isSafeInteger(options.customerId) &&
@@ -497,6 +498,7 @@ export async function getOrderProductSuggestions(
 			? options.customerUsername.trim()
 			: null;
 	const fallbackToCatalog = options.fallbackToCatalog === true;
+	const strictCustomer = options.strictCustomer === true;
 
 	if (customerId !== null || customerUsername !== null) {
 		const { data: customerRows, error: customerError } = await supabase.rpc(
@@ -516,6 +518,16 @@ export async function getOrderProductSuggestions(
 				customerHasHistory: true,
 				hasAnyHistory: true,
 				products: mapRpcSuggestionRows(customerRows)
+			};
+		}
+
+		if (strictCustomer) {
+			return {
+				mode,
+				scope: 'customer',
+				customerHasHistory: false,
+				hasAnyHistory: false,
+				products: []
 			};
 		}
 	}

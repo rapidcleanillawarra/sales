@@ -55,6 +55,7 @@ Errors return JSON with `ok: false`:
 | --- | --- | --- | --- | --- |
 | `GET` | `/api/v1/customers` | API key | No | Lookup by `id`, `username`, `email`, or search `q` (`limit` up to 50) |
 | `GET` | `/api/v1/products` | API key | No | Exact lookup by `skus=A,B` or search `q` (`limit` up to 50) |
+| `GET` | `/api/v1/products/suggestions` | API key | No | Top/recent store-wide or customer-ordered products (`limit` up to 50) |
 | `POST` | `/api/v1/products/stock` | API key | No | Live Maropost stock lookup for `{ "skus": [...] }` (max 200) |
 | `GET` | `/api/v1/shipping-options` | API key | No | List active shipping options, pricing tiers, and default option |
 | `GET` | `/api/v1/orders` | API key | No | List/filter orders (`q`, `status`, `customer_id`, `requestor_email`, `order_number`, `maropost_order_id`, `include_cancelled`, `limit`, `offset`) |
@@ -88,6 +89,59 @@ Hybrid search supports:
 - **Weighted ranking**: exact SKU → SKU prefix → product name prefix → SKU substring → full-text/token match → fuzzy similarity
 
 Returns `{ ok: true, products }`.
+
+### `GET /api/v1/products/suggestions`
+Returns top or most recently ordered products — either store-wide or for a selected customer (based on synced Maropost order history). Accepts both `snake_case` and `camelCase` query parameters.
+
+Query parameters:
+- `mode` — `top` (default, ranked by order count then total qty) or `recent` (ranked by most recent order date)
+- `limit` — integer `1..50` (default `15`)
+- `customer_id` / `customerId` — optional numeric customer ID (`404` if not found; also matches history rows by that customer's username)
+- `customer_email` / `customerEmail` — optional customer email lookup (`404` if not found)
+- `customer_username` / `customerUsername` — optional customer username (matches synced history even if not present in `customers`)
+- `strict_customer` / `strictCustomer` — `true` / `1` returns an empty `products` array instead of falling back to store-wide top products when the customer has no order history (default `false`)
+- `fallback` — `catalog` or `none` (default `none`); if no order history exists, falls back to active catalog items
+
+Examples:
+
+```bash
+# Store-wide top 20 products
+curl "https://your-app.example.com/api/v1/products/suggestions?mode=top&limit=20" \
+  -H "Authorization: Bearer $SALES_AGENT_API_KEY"
+
+# Products previously ordered by a specific customer (no store-wide fallback)
+curl "https://your-app.example.com/api/v1/products/suggestions?customer_email=buyer@acme.com&mode=recent&strict_customer=true&limit=25" \
+  -H "Authorization: Bearer $SALES_AGENT_API_KEY"
+```
+
+Returns:
+
+```json
+{
+  "ok": true,
+  "mode": "recent",
+  "scope": "customer",
+  "customer_has_history": true,
+  "has_any_history": true,
+  "customer": { "id": 77, "username": "acme_buyer", "email": "buyer@acme.com", "company": "Acme Pty Ltd" },
+  "products": [
+    {
+      "id": 1,
+      "sku": "77560",
+      "model": "RapidClean Image 2Ply 400S Toilet Paper Roll X48 (77560)(SIG-4002TR)",
+      "default_price": 59.19,
+      "default_purchase_price": 32.5,
+      "tax_free": false,
+      "image_url": null,
+      "order_count": 12,
+      "total_qty": 48,
+      "last_ordered_at": "2026-12-15T02:30:41.000Z",
+      "last_unit_price": 59.19,
+      "last_qty": 4
+    }
+  ]
+}
+```
 
 ### `POST /api/v1/products/stock`
 Request: `{ "skus": ["SKU-1", "SKU-2"] }` (max `200`).

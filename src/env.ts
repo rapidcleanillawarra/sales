@@ -52,5 +52,10 @@ export const variables = defineEnvVars({
 		public: false,
 		schema: (value) => value?.trim() ?? '',
 		description: 'Microsoft Entra ID application client secret'
+	},
+	SALES_AGENT_API_KEY: {
+		public: false,
+		schema: (value) => value?.trim() ?? '',
+		description: 'Bearer API key for external agent access to /api/v1/*'
 	}
 });

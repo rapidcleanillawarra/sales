@@ -42,7 +42,9 @@ const ORDER_LIST_SELECT = `
 	grand_total,
 	amount_owed,
 	created_at,
-	created_by
+	created_by,
+	requestor_email,
+	requestor_name
 ` as const;
 
 export interface OrderCreatorInfo {
@@ -73,6 +75,8 @@ export interface OrderListRow {
 	amount_owed: number;
 	created_at: string;
 	created_by: string | null;
+	requestor_email?: string | null;
+	requestor_name?: string | null;
 	creator: OrderCreatorInfo | null;
 	backorders: OrderListRow[];
 }
@@ -102,6 +106,8 @@ function mapOrderRow(row: RawOrderListRow): OrderListRow {
 		amount_owed: Number(row.amount_owed ?? 0),
 		created_at: row.created_at,
 		created_by: row.created_by,
+		requestor_email: row.requestor_email ?? null,
+		requestor_name: row.requestor_name ?? null,
 		creator: null,
 		backorders: []
 	};
@@ -130,34 +136,51 @@ async function attachOrderCreators(
 	}
 
 	const creatorIds = Array.from(creatorIdSet);
-	if (creatorIds.length === 0) return;
-
-	const lookupClient = getSupabaseAdminClient() ?? supabase;
-	const { data: profiles, error } = await lookupClient
-		.from('profiles')
-		.select('id, full_name, email')
-		.in('id', creatorIds);
-
-	if (error || !profiles) return;
-
 	const creatorMap = new Map<string, OrderCreatorInfo>();
-	for (const profile of profiles) {
-		const name = profile.full_name?.trim() || null;
-		const email = (profile.email ?? '').trim();
-		if (!name && !email) continue;
-		creatorMap.set(profile.id, {
-			id: profile.id,
-			name,
-			email
-		});
+
+	if (creatorIds.length > 0) {
+		const lookupClient = getSupabaseAdminClient() ?? supabase;
+		const { data: profiles, error } = await lookupClient
+			.from('profiles')
+			.select('id, full_name, email')
+			.in('id', creatorIds);
+
+		if (!error && profiles) {
+			for (const profile of profiles) {
+				const name = profile.full_name?.trim() || null;
+				const email = (profile.email ?? '').trim();
+				if (!name && !email) continue;
+				creatorMap.set(profile.id, {
+					id: profile.id,
+					name,
+					email
+				});
+			}
+		}
 	}
 
-	for (const order of orders) {
+	const resolveCreator = (order: OrderListRow): OrderCreatorInfo | null => {
 		const id = order.created_by?.trim();
-		order.creator = id ? (creatorMap.get(id) ?? null) : null;
+		if (id) {
+			const matched = creatorMap.get(id);
+			if (matched) return matched;
+		}
+		const reqEmail = order.requestor_email?.trim() || '';
+		const reqName = order.requestor_name?.trim() || null;
+		if (reqEmail || reqName) {
+			return {
+				id: id || '',
+				name: reqName,
+				email: reqEmail
+			};
+		}
+		return null;
+	};
+
+	for (const order of orders) {
+		order.creator = resolveCreator(order);
 		for (const backorder of order.backorders) {
-			const boId = backorder.created_by?.trim();
-			backorder.creator = boId ? (creatorMap.get(boId) ?? null) : null;
+			backorder.creator = resolveCreator(backorder);
 		}
 	}
 }

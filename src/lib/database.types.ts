@@ -1249,6 +1249,8 @@ export type Database = {
           quote_sent_at: string | null
           quote_sent_by: string | null
           quote_sent_to: string | null
+          requestor_email: string | null
+          requestor_name: string | null
           sales_channel: string
           shipping_address_id: number | null
           shipping_company: string | null
@@ -1319,6 +1321,8 @@ export type Database = {
           quote_sent_at?: string | null
           quote_sent_by?: string | null
           quote_sent_to?: string | null
+          requestor_email?: string | null
+          requestor_name?: string | null
           sales_channel?: string
           shipping_address_id?: number | null
           shipping_company?: string | null
@@ -1388,6 +1392,8 @@ export type Database = {
           quote_sent_at?: string | null
           quote_sent_by?: string | null
           quote_sent_to?: string | null
+          requestor_email?: string | null
+          requestor_name?: string | null
           sales_channel?: string
           shipping_address_id?: number | null
           shipping_company?: string | null

@@ -223,7 +223,15 @@ export const load: PageServerLoad = async ({ locals, params, url, parent, fetch 
 			: Promise.resolve(null),
 		lineSkus.length > 0 ? lookupActiveProductsBySkus(supabase, lineSkus) : Promise.resolve([]),
 		isSuperAdmin(role)
-			? loadOrderCreatorSummary(supabase, order.created_by)
+			? loadOrderCreatorSummary(supabase, order.created_by).then((summary) =>
+					summary ??
+					(order.requestor_email?.trim()
+						? {
+								name: order.requestor_name?.trim() || null,
+								email: order.requestor_email.trim()
+							}
+						: null)
+				)
 			: Promise.resolve(null),
 		order.parent_order_id
 			? supabase
@@ -1124,6 +1132,8 @@ export const actions: Actions = {
 						orderType: validated.data.order_type,
 						customerDisplayName,
 						createdByUserId: existingOrder.created_by,
+						fallbackRecipientEmail: existingOrder.requestor_email,
+						fallbackRecipientName: existingOrder.requestor_name,
 						reviewerUserId: user.id,
 						reviewerEmail: user.email ?? null,
 						lineCount: validated.data.lines.length,
@@ -1174,6 +1184,8 @@ export const actions: Actions = {
 					orderType: validated.data.order_type,
 					customerDisplayName,
 					createdByUserId: existingOrder.created_by,
+					fallbackRecipientEmail: existingOrder.requestor_email,
+					fallbackRecipientName: existingOrder.requestor_name,
 					reviewerUserId: user.id,
 					reviewerEmail: user.email ?? null,
 					lineCount: maropostPush.fulfillLineCount,
@@ -1329,6 +1341,8 @@ export const actions: Actions = {
 					orderType: validated.data.order_type,
 					customerDisplayName,
 					createdByUserId: existingOrder.created_by,
+					fallbackRecipientEmail: existingOrder.requestor_email,
+					fallbackRecipientName: existingOrder.requestor_name,
 					reviewerUserId: user.id,
 					reviewerEmail: user.email ?? null,
 					lineCount,
@@ -1437,6 +1451,8 @@ export const actions: Actions = {
 				orderType: validated.data.order_type,
 				customerDisplayName,
 				createdByUserId: existingOrder.created_by,
+				fallbackRecipientEmail: existingOrder.requestor_email,
+				fallbackRecipientName: existingOrder.requestor_name,
 				reviewerUserId: user.id,
 				reviewerEmail: user.email ?? null,
 				lineCount: validated.data.lines.length,

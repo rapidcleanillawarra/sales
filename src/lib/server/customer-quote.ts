@@ -233,7 +233,7 @@ export function buildCustomerQuotePreviewData(params: {
 export async function loadAuthoritativeCustomerQuotePreview(
 	supabase: SupabaseClient<Database>,
 	orderId: number,
-	currentUser: { id: string; email?: string | null }
+	currentUser: { id: string | null; email?: string | null; name?: string | null }
 ): Promise<CustomerQuotePreviewData | null> {
 	const [orderRes, linesRes, emailSettings, userSummary, tenantDomainsRes, companyProfile] =
 		await Promise.all([
@@ -245,7 +245,9 @@ export async function loadAuthoritativeCustomerQuotePreview(
 				.order('sort_order', { ascending: true })
 				.order('id', { ascending: true }),
 			getStoredEmailSettings(supabase),
-			loadOrderCreatorSummary(supabase, currentUser.id),
+			currentUser.id
+				? loadOrderCreatorSummary(supabase, currentUser.id)
+				: Promise.resolve(null),
 			resolveTenantEmailDomains(supabase).catch(() => null),
 			getCompanyProfile(supabase).catch(() => createDefaultCompanyProfile())
 		]);
@@ -350,7 +352,7 @@ export async function loadAuthoritativeCustomerQuotePreview(
 		catalogImageBySku,
 		customerSecondaryEmailsRaw: customerRes.data?.secondary_emails ?? null,
 		defaultSenderEmail: emailSettings.senderEmail,
-		currentUserName: userSummary?.name ?? null,
+		currentUserName: userSummary?.name ?? currentUser.name ?? null,
 		currentUserEmail: userSummary?.email ?? currentUser.email ?? null,
 		tenantDomains: tenantDomainsRes?.domains,
 		companyProfile

@@ -87,6 +87,7 @@ export interface OrderHistoryMetadata {
 	nextStatus?: string;
 	skippedReview?: boolean;
 	skippedCustomerConfirmation?: boolean;
+	viaAgentApi?: boolean;
 	lineCount?: number;
 	grandTotal?: number;
 	parentOrderId?: number | null;

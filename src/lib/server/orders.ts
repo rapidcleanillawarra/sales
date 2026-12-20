@@ -297,7 +297,7 @@ type InlineCustomerCreationResult =
 
 async function createInlineCustomerForOrder(
 	supabase: SupabaseClient<Database>,
-	userId: string,
+	userId: string | null,
 	payload: ValidatedOrderPayload
 ): Promise<InlineCustomerCreationResult> {
 	if (!payload.billing_email) {
@@ -372,9 +372,12 @@ async function createInlineCustomerForOrder(
 
 export async function createOrderWithLines(
 	supabase: SupabaseClient<Database>,
-	userId: string,
+	userId: string | null,
 	payload: ValidatedOrderPayload,
-	resolvedShipping: ResolvedOrderShipping
+	resolvedShipping: ResolvedOrderShipping,
+	options?: {
+		requestor?: { email: string; name: string } | null;
+	}
 ): Promise<OrderMutationResult> {
 	let effectiveCustomerId = payload.customer_id;
 	let shippingAddressId = payload.shipping_address_id;
@@ -456,6 +459,8 @@ export async function createOrderWithLines(
 		.insert({
 			order_number: orderNumber,
 			created_by: userId,
+			requestor_email: options?.requestor?.email ?? null,
+			requestor_name: options?.requestor?.name ?? null,
 			...writeFields
 		})
 		.select('id')
@@ -546,7 +551,7 @@ export async function updateOrderWithLines(
 		const {
 			data: { user }
 		} = await supabase.auth.getUser();
-		const actorId = user?.id ?? existingOrder.created_by ?? '';
+		const actorId = user?.id ?? existingOrder.created_by ?? null;
 		const customerResult = await createInlineCustomerForOrder(supabase, actorId, payload);
 		if (!customerResult.ok) {
 			return customerResult;

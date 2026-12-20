@@ -78,22 +78,35 @@ export async function notifyOrderCreatorQuoteReady(params: {
 	orderType: OrderType;
 	customerDisplayName: string;
 	createdByUserId: string | null;
-	reviewerUserId: string;
+	fallbackRecipientEmail?: string | null;
+	fallbackRecipientName?: string | null;
+	reviewerUserId: string | null;
 	reviewerEmail: string | null;
+	reviewerName?: string | null;
 	lineCount: number;
 	grandTotal: number;
 	taxAmount?: number | null;
 	taxInclusive: boolean;
 	origin: string;
 }): Promise<QuoteReadyNotificationResult> {
-	const creator = await loadOrderCreatorSummary(params.supabase, params.createdByUserId);
+	const profileCreator = await loadOrderCreatorSummary(params.supabase, params.createdByUserId);
+	const fallbackEmail = (params.fallbackRecipientEmail ?? '').trim();
+	const creator: OrderCreatorSummary | null =
+		profileCreator && isValidEmailAddress(profileCreator.email)
+			? profileCreator
+			: fallbackEmail && isValidEmailAddress(fallbackEmail)
+				? {
+						email: fallbackEmail,
+						name: params.fallbackRecipientName?.trim() || null
+					}
+				: profileCreator;
 
 	if (!creator || !isValidEmailAddress(creator.email)) {
 		return {
 			attempted: false,
 			sent: false,
-			recipientEmail: creator?.email ?? null,
-			recipientName: creator?.name ?? null,
+			recipientEmail: creator?.email ?? (fallbackEmail || null),
+			recipientName: creator?.name ?? (params.fallbackRecipientName?.trim() || null),
 			warning: 'No valid email address is recorded for the order creator.'
 		};
 	}
@@ -101,10 +114,12 @@ export async function notifyOrderCreatorQuoteReady(params: {
 	try {
 		const [emailConfig, reviewerSummary, companyEmailBranding] = await Promise.all([
 			getEmailConfig(params.supabase),
-			loadOrderCreatorSummary(params.supabase, params.reviewerUserId),
+			params.reviewerUserId
+				? loadOrderCreatorSummary(params.supabase, params.reviewerUserId)
+				: Promise.resolve(null),
 			loadCompanyEmailBranding(params.supabase, { inlineLogo: true })
 		]);
-		const reviewerName = reviewerSummary?.name ?? null;
+		const reviewerName = reviewerSummary?.name ?? (params.reviewerName?.trim() || null);
 		const reviewerEmail = reviewerSummary?.email ?? (params.reviewerEmail?.trim() || null);
 		const fromMailbox =
 			reviewerEmail && isValidEmailAddress(reviewerEmail) ? reviewerEmail : undefined;
@@ -186,6 +201,7 @@ export async function notifyOrderForReview(params: {
 	customerDisplayName: string;
 	actorUserId: string | null;
 	actorEmail: string | null;
+	actorName?: string | null;
 	salesChannel?: string | null;
 	purchaseOrderNumber?: string | null;
 	dateRequired?: string | null;
@@ -231,7 +247,7 @@ export async function notifyOrderForReview(params: {
 			};
 		}
 
-		const submitterName = actorSummary?.name ?? null;
+		const submitterName = params.actorName?.trim() || actorSummary?.name || null;
 		const submitterEmail = actorSummary?.email ?? (params.actorEmail?.trim() || null);
 		const resolvedSender = resolveForReviewEmailSender({
 			submitterEmail,

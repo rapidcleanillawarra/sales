@@ -670,6 +670,14 @@
 					toast.success(`${data.orderType} submitted for review`, {
 						message: `${displayOrderNumber} was created and submitted for review.`
 					});
+				} else if (data.status === 'Quote Ready') {
+					toast.success(`${data.orderType} created as Quote Ready`, {
+						message: `${displayOrderNumber} was created (review skipped) and is ready to send to the customer.`
+					});
+				} else if (data.status === 'Quote Approved') {
+					toast.success(`${data.orderType} created as Quote Approved`, {
+						message: `${displayOrderNumber} was created (review & customer confirmation skipped) and is ready for Maropost.`
+					});
 				} else {
 					toast.success(`${data.orderType} created`, {
 						message: `${displayOrderNumber} was created successfully.`
@@ -1319,7 +1327,11 @@
 			<div class="rounded-lg border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-800" role="status">
 				{data.status === 'For Review'
 					? `${data.orderType} submitted for review.`
-					: `${data.orderType} created successfully.`}
+					: data.status === 'Quote Ready'
+						? `${data.orderType} created as Quote Ready (review skipped).`
+						: data.status === 'Quote Approved'
+							? `${data.orderType} created as Quote Approved (review & customer confirmation skipped).`
+							: `${data.orderType} created successfully.`}
 				{#if data.reviewNotified}
 					Notification email sent to{' '}
 					<strong>{data.reviewNotifyRecipients.join(', ') || 'the review team'}</strong>.

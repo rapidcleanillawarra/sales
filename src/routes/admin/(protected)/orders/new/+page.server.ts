@@ -6,6 +6,8 @@ import {
 	createEmptyOrderFormValues,
 	formatCurrency
 } from '#lib/orders/constants.ts';
+import { findUnresolvedRequestedSkus } from '#lib/orders/quote-ready-email.ts';
+import { resolveNewOrderSubmission } from '#lib/orders/status-flow.ts';
 import { parseAndValidateOrderForm } from '#lib/orders/validation.ts';
 import { requireAdmin } from '#lib/server/auth.ts';
 import { checkInlineCustomerUsernameConflict } from '#lib/server/customer-maropost.ts';
@@ -25,6 +27,7 @@ import {
 	createOrderWithLines,
 	loadCustomerWithAddresses
 } from '#lib/server/orders.ts';
+import { lookupActiveProductsBySkus } from '#lib/server/products.ts';
 import { loadActiveShippingOptions } from '#lib/server/shipping.ts';
 import {
 	findShippingOptionByName,
@@ -32,6 +35,11 @@ import {
 	resolveShippingRateForOption
 } from '#lib/shipping/constants.ts';
 import type { Actions, PageServerLoad } from './$types';
+
+function readCheckbox(formData: FormData, key: string): boolean {
+	const raw = formData.get(key);
+	return raw === 'on' || raw === 'true' || raw === '1';
+}
 
 export const load: PageServerLoad = async ({ locals, url }) => {
 	await requireAdmin(locals, url);
@@ -73,6 +81,14 @@ export const actions: Actions = {
 			request.formData(),
 			loadActiveShippingOptions(supabase)
 		]);
+		const submission = resolveNewOrderSubmission({
+			skipReview: readCheckbox(formData, 'skip_review'),
+			skipCustomerConfirmation: readCheckbox(formData, 'skip_customer_confirmation')
+		});
+		const skipState = {
+			skipReview: submission.skipReview,
+			skipCustomerConfirmation: submission.skipCustomerConfirmation
+		};
 		const validated = parseAndValidateOrderForm(formData, {
 			statusOverride: 'For Review'
 		});
@@ -81,8 +97,29 @@ export const actions: Actions = {
 			return fail(400, {
 				error: validated.error,
 				fieldErrors: validated.fieldErrors,
-				values: validated.values
+				values: validated.values,
+				...skipState
 			});
+		}
+
+		if (submission.requiresResolvedRequestedLines) {
+			const activeCatalogProducts = await lookupActiveProductsBySkus(
+				supabase,
+				validated.data.lines.map((line) => line.sku)
+			);
+			const unresolvedSkus = findUnresolvedRequestedSkus(
+				validated.data.lines,
+				activeCatalogProducts.map((product) => product.sku)
+			);
+			if (unresolvedSkus.length > 0) {
+				const message = `Cannot skip review while "Will be requested" products are on this order. Replace them with catalog products or uncheck "Skip review". Unresolved SKU${unresolvedSkus.length === 1 ? '' : 's'}: ${unresolvedSkus.join(', ')}.`;
+				return fail(400, {
+					error: message,
+					fieldErrors: { lines: message },
+					values: validated.values,
+					...skipState
+				});
+			}
 		}
 
 		const matchedOption = findShippingOptionByName(
@@ -95,7 +132,8 @@ export const actions: Actions = {
 				fieldErrors: {
 					shipping_option: 'Please select an active shipping option.'
 				},
-				values: validated.values
+				values: validated.values,
+				...skipState
 			});
 		}
 
@@ -111,7 +149,8 @@ export const actions: Actions = {
 					fieldErrors: {
 						new_customer_username: usernameConflict.fieldError
 					},
-					values: validated.values
+					values: validated.values,
+					...skipState
 				});
 			}
 		}
@@ -121,7 +160,8 @@ export const actions: Actions = {
 			return fail(400, {
 				error: imageExtraction.error,
 				fieldErrors: { lines: imageExtraction.error },
-				values: validated.values
+				values: validated.values,
+				...skipState
 			});
 		}
 
@@ -132,7 +172,8 @@ export const actions: Actions = {
 				return fail(500, {
 					error: uploadResult.error,
 					fieldErrors: { lines: uploadResult.error },
-					values: validated.values
+					values: validated.values,
+					...skipState
 				});
 			}
 			uploadedPaths = uploadResult.uploadedPaths;
@@ -158,7 +199,7 @@ export const actions: Actions = {
 		const result = await createOrderWithLines(
 			supabase,
 			user.id,
-			{ ...validated.data, status: 'For Review' },
+			{ ...validated.data, status: submission.status },
 			{
 				shippingOption: matchedOption.name,
 				shippingCost: resolvedRate.cost,
@@ -171,7 +212,8 @@ export const actions: Actions = {
 			return fail(result.status, {
 				error: result.error,
 				fieldErrors: result.fieldErrors ?? {},
-				values: validated.values
+				values: validated.values,
+				...skipState
 			});
 		}
 
@@ -190,30 +232,41 @@ export const actions: Actions = {
 		const grandTotal = result.grandTotal ?? fallbackTotals!.grandTotal;
 		const taxAmount = result.taxAmount ?? fallbackTotals!.taxAmount;
 
-		const reviewNotification = await notifyOrderForReview({
-			supabase,
-			orderId: result.orderId,
-			orderNumber: result.orderNumber ?? `#${result.orderId}`,
-			orderType: validated.data.order_type,
-			trigger: 'created',
-			customerDisplayName: buildOrderCustomerDisplayName(validated.data),
-			actorUserId: user.id,
-			actorEmail: user.email ?? null,
-			salesChannel: validated.data.sales_channel,
-			purchaseOrderNumber: validated.data.purchase_order_number,
-			dateRequired: validated.data.date_required,
-			shippingOption: matchedOption.name,
-			shippingCost: resolvedRate.cost,
-			lines: validated.data.lines,
-			grandTotal,
-			taxAmount,
-			taxInclusive: validated.data.tax_inclusive,
-			customerInstructions: validated.data.customer_instructions,
-			internalNotes: validated.data.internal_notes,
-			origin: url.origin
-		});
+		const reviewNotification = submission.shouldNotifyForReview
+			? await notifyOrderForReview({
+					supabase,
+					orderId: result.orderId,
+					orderNumber: result.orderNumber ?? `#${result.orderId}`,
+					orderType: validated.data.order_type,
+					trigger: 'created',
+					customerDisplayName: buildOrderCustomerDisplayName(validated.data),
+					actorUserId: user.id,
+					actorEmail: user.email ?? null,
+					salesChannel: validated.data.sales_channel,
+					purchaseOrderNumber: validated.data.purchase_order_number,
+					dateRequired: validated.data.date_required,
+					shippingOption: matchedOption.name,
+					shippingCost: resolvedRate.cost,
+					lines: validated.data.lines,
+					grandTotal,
+					taxAmount,
+					taxInclusive: validated.data.tax_inclusive,
+					customerInstructions: validated.data.customer_instructions,
+					internalNotes: validated.data.internal_notes,
+					origin: url.origin
+				})
+			: null;
 
 		const actor = await resolveHistoryActor(supabase, user, role);
+		const lineCount = validated.data.lines.length;
+		const lineSummary = `${lineCount} item${lineCount === 1 ? '' : 's'} · ${formatCurrency(grandTotal, 2)}`;
+		const createdDescription =
+			submission.status === 'Quote Approved'
+				? `Created as Quote Approved — review & customer confirmation skipped (${lineSummary})`
+				: submission.status === 'Quote Ready'
+					? `Created as Quote Ready — review skipped (${lineSummary})`
+					: `Submitted as For Review (${lineSummary})`;
+
 		const historyEvents: RecordOrderHistoryInput[] = [
 			{
 				orderId: result.orderId,
@@ -221,54 +274,58 @@ export const actions: Actions = {
 				category: 'status',
 				severity: 'success',
 				title: `${validated.data.order_type} created`,
-				description: `Submitted as For Review (${validated.data.lines.length} item${validated.data.lines.length === 1 ? '' : 's'} · ${formatCurrency(grandTotal, 2)})`,
+				description: createdDescription,
 				actor,
 				metadata: {
 					orderNumber: result.orderNumber ?? `#${result.orderId}`,
 					orderType: validated.data.order_type,
-					status: 'For Review',
-					lineCount: validated.data.lines.length,
+					status: submission.status,
+					skippedReview: submission.skipReview,
+					skippedCustomerConfirmation: submission.skipCustomerConfirmation,
+					lineCount,
 					grandTotal
 				}
 			}
 		];
 
-		if (reviewNotification.sent) {
-			historyEvents.push({
-				orderId: result.orderId,
-				eventType: 'email_for_review_sent',
-				category: 'email',
-				severity: 'info',
-				title: 'For Review email sent',
-				description: `Notified ${reviewNotification.recipients.join(', ')}`,
-				actor,
-				metadata: {
-					recipients: reviewNotification.recipients,
-					fromEmail: reviewNotification.fromEmail ?? null
-				}
-			});
-		} else {
-			historyEvents.push({
-				orderId: result.orderId,
-				eventType: 'email_for_review_failed',
-				category: 'email',
-				severity: 'warning',
-				title: 'For Review email not sent',
-				description: reviewNotification.warning ?? 'Notification email was not sent.',
-				actor,
-				metadata: {
-					recipients: reviewNotification.recipients,
-					warning: reviewNotification.warning ?? null
-				}
-			});
+		if (reviewNotification) {
+			if (reviewNotification.sent) {
+				historyEvents.push({
+					orderId: result.orderId,
+					eventType: 'email_for_review_sent',
+					category: 'email',
+					severity: 'info',
+					title: 'For Review email sent',
+					description: `Notified ${reviewNotification.recipients.join(', ')}`,
+					actor,
+					metadata: {
+						recipients: reviewNotification.recipients,
+						fromEmail: reviewNotification.fromEmail ?? null
+					}
+				});
+			} else {
+				historyEvents.push({
+					orderId: result.orderId,
+					eventType: 'email_for_review_failed',
+					category: 'email',
+					severity: 'warning',
+					title: 'For Review email not sent',
+					description: reviewNotification.warning ?? 'Notification email was not sent.',
+					actor,
+					metadata: {
+						recipients: reviewNotification.recipients,
+						warning: reviewNotification.warning ?? null
+					}
+				});
+			}
 		}
 
 		await recordOrderHistoryEvents(supabase, historyEvents);
 
 		const redirectParams = new URLSearchParams({ created: '1' });
-		if (reviewNotification.sent) {
+		if (reviewNotification?.sent) {
 			redirectParams.set('reviewNotified', '1');
-		} else if (reviewNotification.warning) {
+		} else if (reviewNotification?.warning) {
 			redirectParams.set('reviewNotifyWarning', reviewNotification.warning.slice(0, 300));
 		}
 

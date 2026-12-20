@@ -36,6 +36,8 @@
 		{canManageShipping}
 		fieldErrors={form?.fieldErrors ?? {}}
 		formError={form?.error ?? null}
+		initialSkipReview={form?.skipReview ?? false}
+		initialSkipCustomerConfirmation={form?.skipCustomerConfirmation ?? false}
 		cancelHref="/admin/orders"
 		{draftStorageKey}
 	/>

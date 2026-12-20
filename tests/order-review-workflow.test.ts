@@ -17,6 +17,7 @@ import {
 	normalizeUnderReviewSubmitIntent,
 	resolveUnderReviewSubmission
 } from '../src/lib/orders/quote-ready-email.ts';
+import { resolveNewOrderSubmission } from '../src/lib/orders/status-flow.ts';
 import {
 	DEFAULT_FOR_REVIEW_RECIPIENTS,
 	buildOrderForReviewEmail,
@@ -2129,5 +2130,59 @@ describe('email company branding helpers and template integration', () => {
 			false
 		);
 		assert.equal(hashA, hashB);
+	});
+});
+
+describe('resolveNewOrderSubmission', () => {
+	it('defaults to For Review with review notification when neither skip option is selected', () => {
+		assert.deepEqual(
+			resolveNewOrderSubmission({ skipReview: false, skipCustomerConfirmation: false }),
+			{
+				status: 'For Review',
+				skipReview: false,
+				skipCustomerConfirmation: false,
+				shouldNotifyForReview: true,
+				requiresResolvedRequestedLines: false
+			}
+		);
+	});
+
+	it('creates as Quote Ready without review email when only skipReview is checked', () => {
+		assert.deepEqual(
+			resolveNewOrderSubmission({ skipReview: true, skipCustomerConfirmation: false }),
+			{
+				status: 'Quote Ready',
+				skipReview: true,
+				skipCustomerConfirmation: false,
+				shouldNotifyForReview: false,
+				requiresResolvedRequestedLines: true
+			}
+		);
+	});
+
+	it('creates as Quote Approved without review email when both skip options are checked', () => {
+		assert.deepEqual(
+			resolveNewOrderSubmission({ skipReview: true, skipCustomerConfirmation: true }),
+			{
+				status: 'Quote Approved',
+				skipReview: true,
+				skipCustomerConfirmation: true,
+				shouldNotifyForReview: false,
+				requiresResolvedRequestedLines: true
+			}
+		);
+	});
+
+	it('enforces cascading skipReview when only skipCustomerConfirmation is passed', () => {
+		assert.deepEqual(
+			resolveNewOrderSubmission({ skipReview: false, skipCustomerConfirmation: true }),
+			{
+				status: 'Quote Approved',
+				skipReview: true,
+				skipCustomerConfirmation: true,
+				shouldNotifyForReview: false,
+				requiresResolvedRequestedLines: true
+			}
+		);
 	});
 });

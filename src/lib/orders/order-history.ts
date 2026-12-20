@@ -85,6 +85,8 @@ export interface OrderHistoryMetadata {
 	status?: string;
 	previousStatus?: string;
 	nextStatus?: string;
+	skippedReview?: boolean;
+	skippedCustomerConfirmation?: boolean;
 	lineCount?: number;
 	grandTotal?: number;
 	parentOrderId?: number | null;
@@ -813,6 +815,16 @@ export function deriveOrderMilestones(params: {
 			actorText: null,
 			detail: 'Awaiting superadmin'
 		};
+	} else if (createdEntry?.metadata.skippedReview === true) {
+		reviewedMilestone = {
+			key: 'reviewed',
+			label: 'Review',
+			state: 'completed',
+			statusText: 'Skipped',
+			timestamp: createdEntry.occurredAt,
+			actorText: formatActorLabel(createdEntry),
+			detail: 'Skipped on creation'
+		};
 	} else {
 		reviewedMilestone = {
 			key: 'reviewed',
@@ -839,15 +851,25 @@ export function deriveOrderMilestones(params: {
 					actorText: formatActorLabel(latestQuoteSent),
 					detail: latestQuoteSent.metadata.toRecipients?.[0] ?? null
 				}
-			: {
-					key: 'quote_sent',
-					label: 'Quote Sent',
-					state: 'pending',
-					statusText: 'Not sent',
-					timestamp: null,
-					actorText: null,
-					detail: null
-				};
+			: createdEntry?.metadata.skippedCustomerConfirmation === true
+				? {
+						key: 'quote_sent',
+						label: 'Quote Sent',
+						state: 'completed',
+						statusText: 'Skipped',
+						timestamp: createdEntry.occurredAt,
+						actorText: formatActorLabel(createdEntry),
+						detail: 'Confirmation skipped'
+					}
+				: {
+						key: 'quote_sent',
+						label: 'Quote Sent',
+						state: 'pending',
+						statusText: 'Not sent',
+						timestamp: null,
+						actorText: null,
+						detail: null
+					};
 
 	// 4. Customer Response
 	const respondedApprovals = quoteApprovals
@@ -933,15 +955,26 @@ export function deriveOrderMilestones(params: {
 			};
 		}
 	} else if (status === 'Quote Approved') {
-		customerMilestone = {
-			key: 'customer_response',
-			label: 'Quote Approval',
-			state: 'completed',
-			statusText: 'Quote Approved',
-			timestamp: null,
-			actorText: null,
-			detail: null
-		};
+		customerMilestone =
+			createdEntry?.metadata.skippedCustomerConfirmation === true
+				? {
+						key: 'customer_response',
+						label: 'Quote Approval',
+						state: 'completed',
+						statusText: 'Skipped',
+						timestamp: createdEntry.occurredAt,
+						actorText: formatActorLabel(createdEntry),
+						detail: 'Skipped on creation'
+					}
+				: {
+						key: 'customer_response',
+						label: 'Quote Approval',
+						state: 'completed',
+						statusText: 'Quote Approved',
+						timestamp: null,
+						actorText: null,
+						detail: null
+					};
 	} else {
 		customerMilestone = {
 			key: 'customer_response',

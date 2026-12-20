@@ -366,6 +366,82 @@ describe('deriveOrderMilestones', () => {
 		assert.equal(milestones[4]?.statusText, 'MP-5001');
 	});
 
+	it('shows Review as Skipped when created directly as Quote Ready', () => {
+		const createdAt = '2026-12-09T01:00:00.000Z';
+		const milestones = deriveOrderMilestones({
+			status: 'Quote Ready',
+			createdAt,
+			history: [
+				makeHistoryEntry({
+					id: 1,
+					eventType: 'order_created',
+					category: 'status',
+					severity: 'success',
+					title: 'Sales Order created',
+					actorName: 'Sam Sales',
+					occurredAt: createdAt,
+					metadata: {
+						status: 'Quote Ready',
+						skippedReview: true,
+						skippedCustomerConfirmation: false
+					}
+				})
+			]
+		});
+
+		assert.equal(milestones[1]?.state, 'completed');
+		assert.equal(milestones[1]?.statusText, 'Skipped');
+		assert.equal(milestones[1]?.timestamp, createdAt);
+		assert.equal(milestones[1]?.actorText, 'Sam Sales');
+		assert.equal(milestones[1]?.detail, 'Skipped on creation');
+		assert.equal(milestones[2]?.state, 'pending');
+		assert.equal(milestones[2]?.statusText, 'Not sent');
+		assert.equal(milestones[3]?.state, 'pending');
+	});
+
+	it('shows Review, Quote Sent, and Quote Approval as Skipped when created directly as Quote Approved', () => {
+		const createdAt = '2026-12-09T01:30:00.000Z';
+		const milestones = deriveOrderMilestones({
+			status: 'Quote Approved',
+			createdAt,
+			history: [
+				makeHistoryEntry({
+					id: 1,
+					eventType: 'order_created',
+					category: 'status',
+					severity: 'success',
+					title: 'Sales Order created',
+					actorName: 'Sam Sales',
+					occurredAt: createdAt,
+					metadata: {
+						status: 'Quote Approved',
+						skippedReview: true,
+						skippedCustomerConfirmation: true
+					}
+				})
+			]
+		});
+
+		assert.equal(milestones[1]?.state, 'completed');
+		assert.equal(milestones[1]?.statusText, 'Skipped');
+		assert.equal(milestones[1]?.timestamp, createdAt);
+		assert.equal(milestones[1]?.actorText, 'Sam Sales');
+		assert.equal(milestones[1]?.detail, 'Skipped on creation');
+
+		assert.equal(milestones[2]?.state, 'completed');
+		assert.equal(milestones[2]?.statusText, 'Skipped');
+		assert.equal(milestones[2]?.timestamp, createdAt);
+		assert.equal(milestones[2]?.actorText, 'Sam Sales');
+		assert.equal(milestones[2]?.detail, 'Confirmation skipped');
+
+		assert.equal(milestones[3]?.label, 'Quote Approval');
+		assert.equal(milestones[3]?.state, 'completed');
+		assert.equal(milestones[3]?.statusText, 'Skipped');
+		assert.equal(milestones[3]?.timestamp, createdAt);
+		assert.equal(milestones[3]?.actorText, 'Sam Sales');
+		assert.equal(milestones[3]?.detail, 'Skipped on creation');
+	});
+
 	it('highlights warning and error states for adjustments, cancellations, backorders, and sync errors', () => {
 		const milestones = deriveOrderMilestones({
 			status: 'Backorder',

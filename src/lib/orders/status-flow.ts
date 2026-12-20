@@ -135,6 +135,54 @@ export function canOverrideOrderStatus(params: {
 	);
 }
 
+export interface NewOrderSkipOptions {
+	skipReview: boolean;
+	skipCustomerConfirmation: boolean;
+}
+
+export interface NewOrderSubmissionResolution {
+	status: 'For Review' | 'Quote Ready' | 'Quote Approved';
+	skipReview: boolean;
+	skipCustomerConfirmation: boolean;
+	shouldNotifyForReview: boolean;
+	requiresResolvedRequestedLines: boolean;
+}
+
+export function resolveNewOrderSubmission(
+	options: Partial<NewOrderSkipOptions>
+): NewOrderSubmissionResolution {
+	const skipCustomerConfirmation = Boolean(options.skipCustomerConfirmation);
+	const skipReview = Boolean(options.skipReview) || skipCustomerConfirmation;
+
+	if (skipCustomerConfirmation) {
+		return {
+			status: 'Quote Approved',
+			skipReview: true,
+			skipCustomerConfirmation: true,
+			shouldNotifyForReview: false,
+			requiresResolvedRequestedLines: true
+		};
+	}
+
+	if (skipReview) {
+		return {
+			status: 'Quote Ready',
+			skipReview: true,
+			skipCustomerConfirmation: false,
+			shouldNotifyForReview: false,
+			requiresResolvedRequestedLines: true
+		};
+	}
+
+	return {
+		status: 'For Review',
+		skipReview: false,
+		skipCustomerConfirmation: false,
+		shouldNotifyForReview: true,
+		requiresResolvedRequestedLines: false
+	};
+}
+
 export function isValidOverrideTargetStatus(
 	currentStatus: string,
 	targetStatus: string

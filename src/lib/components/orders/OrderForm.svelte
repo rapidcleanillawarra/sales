@@ -76,6 +76,8 @@
 		readOnly?: boolean;
 		fieldErrors?: Record<string, string>;
 		formError?: string | null;
+		initialSkipReview?: boolean;
+		initialSkipCustomerConfirmation?: boolean;
 		cancelHref?: string;
 		draftStorageKey?: string | null;
 		creatorSummary?: { name: string | null; email: string } | null;
@@ -101,6 +103,8 @@
 		readOnly = false,
 		fieldErrors = {},
 		formError = null,
+		initialSkipReview = false,
+		initialSkipCustomerConfirmation = false,
 		cancelHref = '/admin/orders',
 		draftStorageKey = null,
 		creatorSummary = null,
@@ -190,6 +194,8 @@
 	const activePreviewUrls = new Set<string>();
 
 	let submitting = $state(false);
+	let skipReview = $state(false);
+	let skipCustomerConfirmation = $state(false);
 	let activeSubmitIntent = $state<'default' | 'save_draft' | 'quote_ready' | 'cancel'>('default');
 	let cancelOrderModalOpen = $state(false);
 	let cancelOrderSubmitBtnEl: HTMLButtonElement | undefined = $state();
@@ -404,6 +410,8 @@
 		draftRestored = false;
 		draftSavedAt = null;
 		confirmClearDraft = false;
+		skipReview = false;
+		skipCustomerConfirmation = false;
 	}
 
 	let lastSyncedValues: OrderFormValues | null = null;
@@ -446,6 +454,11 @@
 					selectedCustomer = null;
 				}
 				applyFormValues(nextValues);
+				if (mode === 'create' && hasServerError) {
+					const nextSkipCustomerConfirmation = Boolean(initialSkipCustomerConfirmation);
+					skipCustomerConfirmation = nextSkipCustomerConfirmation;
+					skipReview = Boolean(initialSkipReview) || nextSkipCustomerConfirmation;
+				}
 			}
 
 			if (mode === 'create' && draftStorageKey) {
@@ -471,6 +484,11 @@
 				selectedCustomer = null;
 			}
 			applyFormValues(nextValues);
+			if (mode === 'create') {
+				const nextSkipCustomerConfirmation = Boolean(initialSkipCustomerConfirmation);
+				skipCustomerConfirmation = nextSkipCustomerConfirmation;
+				skipReview = Boolean(initialSkipReview) || nextSkipCustomerConfirmation;
+			}
 			if (
 				nextValues.create_new_customer &&
 				!nextValues.new_customer_password &&
@@ -850,6 +868,35 @@
 		onUnresolvedRequestedCountChange?.(unresolvedRequestedLineCount);
 	});
 
+	const canSkipReviewOnCreate = $derived(
+		mode === 'create' && unresolvedRequestedLineCount === 0
+	);
+
+	$effect(() => {
+		if (
+			mode === 'create' &&
+			unresolvedRequestedLineCount > 0 &&
+			(skipReview || skipCustomerConfirmation)
+		) {
+			skipReview = false;
+			skipCustomerConfirmation = false;
+		}
+	});
+
+	function handleSkipReviewChange(checked: boolean) {
+		skipReview = checked;
+		if (!checked) {
+			skipCustomerConfirmation = false;
+		}
+	}
+
+	function handleSkipCustomerConfirmationChange(checked: boolean) {
+		skipCustomerConfirmation = checked;
+		if (checked) {
+			skipReview = true;
+		}
+	}
+
 	const submitLabel = $derived(
 		mode === 'edit'
 			? submitting
@@ -857,11 +904,23 @@
 				: creatingNewCustomer && newCustomerUsernameChecking
 					? 'Checking Username...'
 					: 'Save Changes'
-			: submitting
-				? 'Submitting for Review...'
-				: creatingNewCustomer && newCustomerUsernameChecking
-					? 'Checking Username...'
-					: 'Submit for Review'
+			: skipCustomerConfirmation
+				? submitting
+					? 'Creating Quote Approved...'
+					: creatingNewCustomer && newCustomerUsernameChecking
+						? 'Checking Username...'
+						: 'Create as Quote Approved'
+				: skipReview
+					? submitting
+						? 'Creating Quote Ready...'
+						: creatingNewCustomer && newCustomerUsernameChecking
+							? 'Checking Username...'
+							: 'Create as Quote Ready'
+					: submitting
+						? 'Submitting for Review...'
+						: creatingNewCustomer && newCustomerUsernameChecking
+							? 'Checking Username...'
+							: 'Submit for Review'
 	);
 
 	const effectiveFooterSaveButton = $derived<OrderFooterSaveButton | null>(
@@ -970,6 +1029,19 @@
 
 		const intent = resolveIntentFromSubmitter(submitter);
 
+		if (
+			mode === 'create' &&
+			(skipReview || skipCustomerConfirmation) &&
+			unresolvedRequestedLineCount > 0
+		) {
+			toast.error('Cannot skip review with requested products', {
+				message: `Replace or remove all ${unresolvedRequestedLineCount} "Will be requested" product${unresolvedRequestedLineCount === 1 ? '' : 's'} or uncheck "Skip review" before submitting.`
+			});
+			activeSubmitIntent = 'default';
+			cancel();
+			return;
+		}
+
 		if (intent === 'quote_ready' && unresolvedRequestedLineCount > 0) {
 			toast.error('Resolve requested products first', {
 				message: `Create or replace all ${unresolvedRequestedLineCount} "Will be requested" product${unresolvedRequestedLineCount === 1 ? '' : 's'} in Maropost before marking Quote Ready.`
@@ -1044,6 +1116,10 @@
 					formData.set(buildLineImageFieldName(line.clientKey), pending.file);
 				}
 			}
+		}
+		if (mode === 'create') {
+			formData.set('skip_review', skipReview ? 'true' : 'false');
+			formData.set('skip_customer_confirmation', skipCustomerConfirmation ? 'true' : 'false');
 		}
 		formData.set('submit_intent', intent);
 		activeSubmitIntent = intent;
@@ -1411,23 +1487,68 @@
 			{/if}
 
 			{#if mode === 'create'}
-				<div class="flex flex-col-reverse gap-3 sm:flex-row sm:items-center sm:justify-end">
-					<a
-						href={cancelHref}
-						class="inline-flex min-h-11 items-center justify-center rounded-lg border border-slate-300 bg-white px-5 py-2.5 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50"
-					>
-						Cancel
-					</a>
-					{#if !readOnly}
-						<button
-							type="submit"
-							data-submit-intent="default"
-							disabled={submitting || (creatingNewCustomer && (newCustomerUsernameTaken || newCustomerUsernameChecking))}
-							class="inline-flex min-h-11 items-center justify-center rounded-lg bg-green-700 px-6 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-green-800 disabled:opacity-60"
+				<div class="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
+					<div class="space-y-1.5">
+						<div class="flex flex-col gap-2.5 sm:flex-row sm:flex-wrap sm:items-center sm:gap-x-5">
+							<label
+								class="inline-flex items-start gap-2 text-sm text-slate-700 {readOnly || submitting || !canSkipReviewOnCreate ? 'cursor-not-allowed opacity-60' : 'cursor-pointer'}"
+							>
+								<input
+									type="checkbox"
+									name="skip_review"
+									checked={skipReview}
+									disabled={readOnly || submitting || !canSkipReviewOnCreate}
+									onchange={(e) => handleSkipReviewChange(e.currentTarget.checked)}
+									class="mt-0.5 h-4 w-4 rounded border-slate-300 text-green-700 focus:ring-green-600 disabled:cursor-not-allowed"
+								/>
+								<span class="leading-tight">
+									<span class="font-medium text-slate-900">Skip review</span>
+									<span class="block text-xs text-slate-500">Create as Quote Ready</span>
+								</span>
+							</label>
+
+							<label
+								class="inline-flex items-start gap-2 text-sm text-slate-700 {readOnly || submitting || !canSkipReviewOnCreate ? 'cursor-not-allowed opacity-60' : 'cursor-pointer'}"
+							>
+								<input
+									type="checkbox"
+									name="skip_customer_confirmation"
+									checked={skipCustomerConfirmation}
+									disabled={readOnly || submitting || !canSkipReviewOnCreate}
+									onchange={(e) => handleSkipCustomerConfirmationChange(e.currentTarget.checked)}
+									class="mt-0.5 h-4 w-4 rounded border-slate-300 text-green-700 focus:ring-green-600 disabled:cursor-not-allowed"
+								/>
+								<span class="leading-tight">
+									<span class="font-medium text-slate-900">Skip customer confirmation</span>
+									<span class="block text-xs text-slate-500">Create as Quote Approved</span>
+								</span>
+							</label>
+						</div>
+						{#if !canSkipReviewOnCreate}
+							<p class="text-xs text-amber-800">
+								Skip options are unavailable while "Will be requested" products are on this order.
+							</p>
+						{/if}
+					</div>
+
+					<div class="flex flex-col-reverse gap-3 sm:flex-row sm:items-center sm:justify-end">
+						<a
+							href={cancelHref}
+							class="inline-flex min-h-11 items-center justify-center rounded-lg border border-slate-300 bg-white px-5 py-2.5 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50"
 						>
-							{submitLabel}
-						</button>
-					{/if}
+							Cancel
+						</a>
+						{#if !readOnly}
+							<button
+								type="submit"
+								data-submit-intent="default"
+								disabled={submitting || (creatingNewCustomer && (newCustomerUsernameTaken || newCustomerUsernameChecking))}
+								class="inline-flex min-h-11 items-center justify-center rounded-lg bg-green-700 px-6 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-green-800 disabled:opacity-60"
+							>
+								{submitLabel}
+							</button>
+						{/if}
+					</div>
 				</div>
 			{/if}
 		</div>

@@ -1499,6 +1499,8 @@ export type Database = {
           last_sync_id: string | null
           maropost_inventory_id: string | null
           model: string
+          search_keywords: string | null
+          search_tsv: unknown
           sku: string
           synced_at: string
           tax_free: boolean
@@ -1515,6 +1517,8 @@ export type Database = {
           last_sync_id?: string | null
           maropost_inventory_id?: string | null
           model?: string
+          search_keywords?: string | null
+          search_tsv?: never
           sku: string
           synced_at?: string
           tax_free?: boolean
@@ -1530,6 +1534,8 @@ export type Database = {
           last_sync_id?: string | null
           maropost_inventory_id?: string | null
           model?: string
+          search_keywords?: string | null
+          search_tsv?: never
           sku?: string
           synced_at?: string
           tax_free?: boolean
@@ -1832,6 +1838,27 @@ export type Database = {
         }[]
       }
       next_order_number: { Args: { p_order_type?: string }; Returns: string }
+      search_active_products: {
+        Args: {
+          p_fuzzy_query?: string
+          p_limit?: number
+          p_raw_query?: string
+          p_token_groups?: Json
+          p_tsquery?: string | null
+        }
+        Returns: {
+          default_price: number
+          default_purchase_price: number
+          id: number
+          image_url: string | null
+          match_rank: number
+          match_score: number
+          model: string
+          search_keywords: string | null
+          sku: string
+          tax_free: boolean
+        }[]
+      }
       set_customer_password_hash: {
         Args: { p_customer_id: number; p_password_hash: string }
         Returns: undefined

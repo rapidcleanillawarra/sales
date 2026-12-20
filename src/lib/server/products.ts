@@ -1,6 +1,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { Database } from '#lib/database.types.ts';
 import type { ProductSearchOption } from '#lib/orders/constants.ts';
+import { buildHybridProductSearchPlan } from '#lib/orders/product-search.ts';
 import { sanitizeSearchQuery } from './customers.ts';
 import {
 	getMaropostConfig,
@@ -363,7 +364,29 @@ export async function searchActiveProducts(
 	rawQuery: string,
 	limit = 12
 ): Promise<ProductSearchOption[]> {
-	const safeLimit = Math.max(1, Math.min(limit, 25));
+	const safeLimit = Math.max(1, Math.min(limit, 50));
+	const plan = buildHybridProductSearchPlan(rawQuery);
+
+	const { data: rpcData, error: rpcError } = await supabase.rpc('search_active_products', {
+		p_raw_query: plan.rawQuery,
+		p_tsquery: plan.tsQuery,
+		p_token_groups: plan.tokenGroups,
+		p_fuzzy_query: plan.fuzzyQuery,
+		p_limit: safeLimit
+	});
+
+	if (!rpcError && Array.isArray(rpcData)) {
+		return rpcData.map((row) => ({
+			id: row.id,
+			sku: row.sku,
+			model: row.model,
+			default_price: Number(row.default_price ?? 0),
+			default_purchase_price: Number(row.default_purchase_price ?? 0),
+			tax_free: Boolean(row.tax_free),
+			image_url: row.image_url ?? null
+		}));
+	}
+
 	const sanitized = sanitizeSearchQuery(rawQuery);
 
 	let query = supabase

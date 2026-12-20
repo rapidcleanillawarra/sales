@@ -78,7 +78,14 @@ Query parameters:
 ### `GET /api/v1/products`
 Query parameters:
 - `skus` — comma-separated list (max `200`) -> exact active catalog lookup
-- `q` + `limit` (default `20`, max `50`) — fuzzy search
+- `q` + `limit` (default `20`, max `50`) — **hybrid product search** across `sku`, `model` (product name), and optional `search_keywords`
+
+Hybrid search supports:
+- **Multi-word out-of-order matching** (e.g., `nitrile black gloves` matches `"Black Nitrile Gloves 100PK"`)
+- **English stemming** (`cleaners` ↔ `cleaner`, `gloves` ↔ `glove`)
+- **AU/US spelling & cleaning/unit synonyms** (`microfiber` ↔ `microfibre`, `sanitizer` ↔ `sanitiser`, `garbage bag` ↔ `bin liner`, `vacuum bag` ↔ `vacbag`, `5 litre` ↔ `5l`, `35 cm` ↔ `35cm`, `5 pack` ↔ `5pk`)
+- **Typo-tolerant fuzzy fallback** via Postgres `pg_trgm` (e.g., `disinfecant boronia` matches `"Disinfectant Boronia"`)
+- **Weighted ranking**: exact SKU → SKU prefix → product name prefix → SKU substring → full-text/token match → fuzzy similarity
 
 Returns `{ ok: true, products }`.
 

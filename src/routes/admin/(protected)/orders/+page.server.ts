@@ -1,8 +1,16 @@
 import { fail } from '@sveltejs/kit';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { Database } from '#lib/database.types.ts';
+import {
+	parseBulkOrderIds,
+	partitionBulkCancelOrders,
+	partitionBulkDeleteOrders
+} from '#lib/orders/bulk-actions.ts';
 import { isOrderLockedForRole, normalizeShippingOption } from '#lib/orders/constants.ts';
-import { isOrderMaropostSourceOfTruth } from '#lib/orders/maropost-order.ts';
+import {
+	isMaropostQuoteSyncStatus,
+	isOrderMaropostSourceOfTruth
+} from '#lib/orders/maropost-order.ts';
 import {
 	normalizeOrderCreatorFilter,
 	normalizeOrderListPageSize,
@@ -11,7 +19,14 @@ import {
 } from '#lib/orders/list-filters-storage.ts';
 import { requireAdmin } from '#lib/server/auth.ts';
 import { loadAccountManagers, sanitizeSearchQuery } from '#lib/server/customers.ts';
+import { syncUpdatedQuoteToMaropost } from '#lib/server/maropost-orders.ts';
 import { loadUnreadOrderIdsForUser } from '#lib/server/notifications.ts';
+import {
+	recordOrderHistoryEvent,
+	recordOrderHistoryEvents,
+	resolveHistoryActor,
+	type RecordOrderHistoryInput
+} from '#lib/server/order-history.ts';
 import { loadAllShippingOptionNames } from '#lib/server/shipping.ts';
 import { getSupabaseAdminClient } from '#lib/server/supabase-admin.ts';
 import type { Actions, PageServerLoad } from './$types';
@@ -507,5 +522,196 @@ export const actions: Actions = {
 		}
 
 		return { deleted: true };
+	},
+
+	bulkDelete: async ({ request, locals, url }) => {
+		const { role } = await requireAdmin(locals, url);
+		const supabase = locals.supabase!;
+
+		const formData = await request.formData();
+		const orderIds = parseBulkOrderIds(formData);
+		if (orderIds.length === 0) {
+			return fail(400, { error: 'Select at least one order to delete.' });
+		}
+
+		const { data: rows, error: lookupError } = await supabase
+			.from('orders')
+			.select('id, order_number, status, maropost_order_id')
+			.in('id', orderIds);
+
+		if (lookupError) {
+			return fail(500, { error: lookupError.message });
+		}
+
+		const { eligible, skipped } = partitionBulkDeleteOrders(rows ?? [], role);
+		const missingCount = Math.max(0, orderIds.length - (rows?.length ?? 0));
+		const skippedCount = skipped.length + missingCount;
+
+		if (eligible.length === 0) {
+			if ((rows?.length ?? 0) === 0) {
+				return fail(404, { error: 'None of the selected orders were found.' });
+			}
+			return fail(403, {
+				error: 'None of the selected orders can be deleted (locked or managed in Maropost).'
+			});
+		}
+
+		const eligibleIds = eligible.map((order) => order.id);
+		const { error: deleteError } = await supabase.from('orders').delete().in('id', eligibleIds);
+
+		if (deleteError) {
+			return fail(500, { error: deleteError.message });
+		}
+
+		return {
+			bulkAction: 'delete' as const,
+			deletedCount: eligibleIds.length,
+			skippedCount,
+			processedOrderIds: eligibleIds
+		};
+	},
+
+	bulkCancel: async ({ request, locals, url, fetch }) => {
+		const { user, role } = await requireAdmin(locals, url);
+		const supabase = locals.supabase!;
+
+		const formData = await request.formData();
+		const orderIds = parseBulkOrderIds(formData);
+		if (orderIds.length === 0) {
+			return fail(400, { error: 'Select at least one order to cancel.' });
+		}
+
+		const cancellationReason = String(formData.get('cancellation_reason') ?? '').trim();
+		if (cancellationReason.length > 1000) {
+			return fail(400, {
+				error: 'Cancellation reason must be 1,000 characters or fewer.'
+			});
+		}
+
+		const { data: rows, error: lookupError } = await supabase
+			.from('orders')
+			.select('id, order_number, status, maropost_order_id')
+			.in('id', orderIds);
+
+		if (lookupError) {
+			return fail(500, { error: lookupError.message });
+		}
+
+		const { eligible, skipped } = partitionBulkCancelOrders(rows ?? [], role);
+		const missingCount = Math.max(0, orderIds.length - (rows?.length ?? 0));
+		const skippedCount = skipped.length + missingCount;
+
+		if (eligible.length === 0) {
+			if ((rows?.length ?? 0) === 0) {
+				return fail(404, { error: 'None of the selected orders were found.' });
+			}
+			return fail(409, { error: 'None of the selected orders can be cancelled.' });
+		}
+
+		const actor = await resolveHistoryActor(supabase, user, role);
+		const nowIso = new Date().toISOString();
+
+		const maropostQuoteOrders = eligible.filter(
+			(order) => order.maropost_order_id && isMaropostQuoteSyncStatus(order.status)
+		);
+		const localOnlyOrders = eligible.filter(
+			(order) => !(order.maropost_order_id && isMaropostQuoteSyncStatus(order.status))
+		);
+
+		const cancelledOrders: typeof eligible = [];
+		const failedOrders: Array<{ orderNumber: string; error: string }> = [];
+
+		if (localOnlyOrders.length > 0) {
+			const localIds = localOnlyOrders.map((order) => order.id);
+			const { error: updateError } = await supabase
+				.from('orders')
+				.update({ status: 'Cancelled' })
+				.in('id', localIds);
+
+			if (updateError) {
+				for (const order of localOnlyOrders) {
+					failedOrders.push({ orderNumber: order.order_number, error: updateError.message });
+				}
+			} else {
+				cancelledOrders.push(...localOnlyOrders);
+			}
+		}
+
+		for (const order of maropostQuoteOrders) {
+			const writeClient = getSupabaseAdminClient() ?? supabase;
+			const maropostSync = await syncUpdatedQuoteToMaropost({
+				supabase,
+				writeClient,
+				fetch,
+				orderId: order.id,
+				targetStatus: 'Cancelled'
+			});
+
+			if (!maropostSync.ok) {
+				await recordOrderHistoryEvent(supabase, {
+					orderId: order.id,
+					eventType: 'maropost_sync_failed',
+					category: 'maropost',
+					severity: 'error',
+					title: 'Maropost quote cancellation failed',
+					description: maropostSync.error,
+					actor,
+					metadata: { error: maropostSync.error }
+				});
+				failedOrders.push({ orderNumber: order.order_number, error: maropostSync.error });
+			} else {
+				cancelledOrders.push(order);
+			}
+		}
+
+		const cancelledIds = cancelledOrders.map((order) => order.id);
+
+		if (cancelledOrders.length > 0) {
+			const writer = getSupabaseAdminClient() ?? supabase;
+			await writer
+				.from('order_quote_approvals')
+				.update({ revoked_at: nowIso })
+				.in('order_id', cancelledIds)
+				.is('approved_at', null)
+				.is('responded_at', null)
+				.is('revoked_at', null);
+
+			const historyInputs: RecordOrderHistoryInput[] = cancelledOrders.map((order) => ({
+				orderId: order.id,
+				eventType: 'status_changed',
+				category: 'status',
+				severity: 'warning',
+				title: 'Order cancelled',
+				description: cancellationReason
+					? `${order.status} → Cancelled · Reason: ${cancellationReason}`
+					: `${order.status} → Cancelled`,
+				actor,
+				occurredAt: nowIso,
+				metadata: {
+					previousStatus: order.status,
+					nextStatus: 'Cancelled',
+					note: cancellationReason || null
+				}
+			}));
+			await recordOrderHistoryEvents(supabase, historyInputs);
+		}
+
+		if (cancelledOrders.length === 0) {
+			return fail(502, {
+				error:
+					failedOrders.length === 1
+						? failedOrders[0].error
+						: `Failed to cancel ${failedOrders.length} selected orders.`
+			});
+		}
+
+		return {
+			bulkAction: 'cancel' as const,
+			cancelledCount: cancelledOrders.length,
+			skippedCount,
+			failedCount: failedOrders.length,
+			failedMessages: failedOrders.map((item) => `${item.orderNumber}: ${item.error}`),
+			processedOrderIds: cancelledIds
+		};
 	}
 };

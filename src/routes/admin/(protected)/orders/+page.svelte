@@ -1,7 +1,13 @@
 <script lang="ts">
+	import { untrack } from 'svelte';
 	import { enhance } from '$app/forms';
 	import { afterNavigate, goto } from '$app/navigation';
 	import { navigating, page } from '$app/state';
+	import {
+		flattenOrdersWithBackorders,
+		partitionBulkCancelOrders,
+		partitionBulkDeleteOrders
+	} from '#lib/orders/bulk-actions.ts';
 	import {
 		ORDER_STATUS_OPTIONS,
 		buildOrderCustomerDisplayName,
@@ -48,6 +54,10 @@
 
 	let orderPendingDelete = $state<OrderRow | null>(null);
 	let deleting = $state(false);
+	let selectedOrderIds = $state<number[]>([]);
+	let bulkConfirmMode = $state<'delete' | 'cancel' | null>(null);
+	let bulkSubmitting = $state(false);
+	let bulkCancelReason = $state('');
 	let savedDraft = $state<SavedOrderDraft | null>(null);
 	let confirmDiscardDraft = $state(false);
 	let toastedDeletedRedirect = false;
@@ -61,6 +71,109 @@
 		parentIdsWithBackorders.length > 0 &&
 			parentIdsWithBackorders.every((id) => Boolean(collapsedParents[id]))
 	);
+	const selectedOrderIdSet = $derived(new Set(selectedOrderIds));
+	const allPageOrders = $derived(flattenOrdersWithBackorders(data.orders));
+	const visiblePageOrders = $derived(flattenOrdersWithBackorders(data.orders, collapsedParents));
+	const selectedOrders = $derived(allPageOrders.filter((order) => selectedOrderIdSet.has(order.id)));
+	const selectedCount = $derived(selectedOrders.length);
+	const allVisibleSelected = $derived(
+		visiblePageOrders.length > 0 &&
+			visiblePageOrders.every((order) => selectedOrderIdSet.has(order.id))
+	);
+	const someVisibleSelected = $derived(
+		visiblePageOrders.some((order) => selectedOrderIdSet.has(order.id)) && !allVisibleSelected
+	);
+	const bulkDeletePartition = $derived(partitionBulkDeleteOrders(selectedOrders, data.role));
+	const bulkCancelPartition = $derived(partitionBulkCancelOrders(selectedOrders, data.role));
+	const bulkDeleteSkipSummary = $derived.by(() => {
+		let maropost = 0;
+		let locked = 0;
+		for (const item of bulkDeletePartition.skipped) {
+			if (item.reason === 'maropost') maropost += 1;
+			else locked += 1;
+		}
+		const parts: string[] = [];
+		if (maropost > 0) parts.push(`${maropost} managed in Maropost`);
+		if (locked > 0) parts.push(`${locked} locked Under Review`);
+		return parts.join(', ');
+	});
+	const bulkCancelSkipSummary = $derived.by(() => {
+		let alreadyCancelled = 0;
+		let maropost = 0;
+		let locked = 0;
+		for (const item of bulkCancelPartition.skipped) {
+			if (item.reason === 'already_cancelled') alreadyCancelled += 1;
+			else if (item.reason === 'maropost') maropost += 1;
+			else locked += 1;
+		}
+		const parts: string[] = [];
+		if (alreadyCancelled > 0) parts.push(`${alreadyCancelled} already cancelled`);
+		if (maropost > 0) parts.push(`${maropost} managed in Maropost`);
+		if (locked > 0) parts.push(`${locked} locked Under Review`);
+		return parts.join(', ');
+	});
+
+	$effect(() => {
+		const validIds = new Set(allPageOrders.map((order) => order.id));
+		const current = untrack(() => selectedOrderIds);
+		const next = current.filter((id) => validIds.has(id));
+		if (next.length !== current.length) {
+			selectedOrderIds = next;
+		}
+	});
+
+	function isOrderSelected(orderId: number): boolean {
+		return selectedOrderIdSet.has(orderId);
+	}
+
+	function toggleOrderSelection(orderId: number) {
+		if (selectedOrderIdSet.has(orderId)) {
+			selectedOrderIds = selectedOrderIds.filter((id) => id !== orderId);
+		} else {
+			selectedOrderIds = [...selectedOrderIds, orderId];
+		}
+	}
+
+	function toggleSelectAllVisible() {
+		if (visiblePageOrders.length === 0) return;
+		const visibleIds = visiblePageOrders.map((order) => order.id);
+		if (allVisibleSelected) {
+			const visibleSet = new Set(visibleIds);
+			selectedOrderIds = selectedOrderIds.filter((id) => !visibleSet.has(id));
+		} else {
+			const nextSet = new Set(selectedOrderIds);
+			for (const id of visibleIds) {
+				nextSet.add(id);
+			}
+			selectedOrderIds = Array.from(nextSet);
+		}
+	}
+
+	function clearOrderSelection() {
+		selectedOrderIds = [];
+	}
+
+	function openBulkConfirm(mode: 'delete' | 'cancel') {
+		bulkCancelReason = '';
+		bulkConfirmMode = mode;
+	}
+
+	function closeBulkConfirm() {
+		if (bulkSubmitting) return;
+		bulkConfirmMode = null;
+		bulkCancelReason = '';
+	}
+
+	function formatOrderNumberPreview(
+		orders: readonly { order_number: string }[],
+		limit = 5
+	): { shown: string[]; remaining: number } {
+		const shown = orders.slice(0, limit).map((order) => order.order_number);
+		return {
+			shown,
+			remaining: Math.max(0, orders.length - shown.length)
+		};
+	}
 
 	function isParentCollapsed(orderId: number): boolean {
 		return Boolean(collapsedParents[orderId]);
@@ -329,7 +442,10 @@
 
 <svelte:window
 	onkeydown={(e) => {
-		if (e.key === 'Escape' && orderPendingDelete && !deleting) {
+		if (e.key !== 'Escape') return;
+		if (bulkConfirmMode && !bulkSubmitting) {
+			closeBulkConfirm();
+		} else if (orderPendingDelete && !deleting) {
 			orderPendingDelete = null;
 		}
 	}}
@@ -371,6 +487,19 @@
 	{#if form?.error}
 		<div class="rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-700" role="alert">
 			{form.error}
+		</div>
+	{:else if form?.bulkAction === 'delete'}
+		<div class="rounded-lg border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-800" role="status">
+			{form.deletedCount} order{form.deletedCount === 1 ? '' : 's'} deleted{#if form.skippedCount > 0} ({form.skippedCount} skipped){/if}.
+		</div>
+	{:else if form?.bulkAction === 'cancel'}
+		<div
+			class="rounded-lg border p-4 text-sm {form.failedCount > 0
+				? 'border-amber-200 bg-amber-50 text-amber-900'
+				: 'border-emerald-200 bg-emerald-50 text-emerald-800'}"
+			role="status"
+		>
+			{form.cancelledCount} order{form.cancelledCount === 1 ? '' : 's'} cancelled{#if form.skippedCount > 0} ({form.skippedCount} skipped){/if}{#if form.failedCount > 0}, {form.failedCount} failed{/if}.
 		</div>
 	{:else if form?.deleted || data.deleted}
 		<div class="rounded-lg border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-800" role="status">
@@ -641,8 +770,75 @@
 	</form>
 
 	<div class={isFiltering ? 'pointer-events-none opacity-60 transition-opacity' : ''}>
+		{#if selectedCount > 0}
+			<div
+				role="region"
+				aria-label="Bulk actions"
+				class="mb-3 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-indigo-200 bg-indigo-50/90 px-4 py-3 text-sm text-slate-900 shadow-xs"
+			>
+				<div class="flex flex-wrap items-center gap-2.5">
+					<span class="inline-flex h-6 min-w-6 items-center justify-center rounded-full bg-indigo-600 px-2 text-xs font-bold text-white tabular-nums">
+						{selectedCount}
+					</span>
+					<span class="font-medium text-slate-900">
+						order{selectedCount === 1 ? '' : 's'} selected
+					</span>
+					<button
+						type="button"
+						onclick={clearOrderSelection}
+						class="text-xs font-semibold text-indigo-700 underline-offset-2 hover:text-indigo-900 hover:underline"
+					>
+						Clear selection
+					</button>
+				</div>
+
+				<div class="flex flex-wrap items-center gap-2">
+					<button
+						type="button"
+						disabled={bulkCancelPartition.eligible.length === 0 || bulkSubmitting}
+						onclick={() => openBulkConfirm('cancel')}
+						title={bulkCancelPartition.eligible.length === 0
+							? 'None of the selected orders can be cancelled (already cancelled, locked, or managed in Maropost).'
+							: undefined}
+						class="inline-flex min-h-9 items-center justify-center rounded-lg border border-amber-300 bg-white px-3 py-1.5 text-xs font-semibold text-amber-800 transition-colors hover:bg-amber-50 disabled:cursor-not-allowed disabled:opacity-50"
+					>
+						{bulkCancelPartition.skipped.length > 0
+							? `Cancel (${bulkCancelPartition.eligible.length})`
+							: 'Cancel'}
+					</button>
+					<button
+						type="button"
+						disabled={bulkDeletePartition.eligible.length === 0 || bulkSubmitting}
+						onclick={() => openBulkConfirm('delete')}
+						title={bulkDeletePartition.eligible.length === 0
+							? 'None of the selected orders can be deleted (locked or managed in Maropost).'
+							: undefined}
+						class="inline-flex min-h-9 items-center justify-center rounded-lg border border-red-200 bg-red-50 px-3 py-1.5 text-xs font-semibold text-red-700 transition-colors hover:bg-red-100 disabled:cursor-not-allowed disabled:opacity-50"
+					>
+						{bulkDeletePartition.skipped.length > 0
+							? `Delete (${bulkDeletePartition.eligible.length})`
+							: 'Delete'}
+					</button>
+				</div>
+			</div>
+		{/if}
+
 		<!-- Mobile Cards -->
 		<div class="space-y-3 md:hidden">
+		{#if data.orders.length > 0}
+			<label class="flex items-center gap-2.5 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs font-semibold text-slate-700 shadow-xs">
+				<input
+					type="checkbox"
+					checked={allVisibleSelected}
+					indeterminate={someVisibleSelected}
+					disabled={visiblePageOrders.length === 0}
+					onchange={toggleSelectAllVisible}
+					aria-label={allVisibleSelected ? 'Deselect all visible orders' : 'Select all visible orders'}
+					class="h-4 w-4 cursor-pointer rounded border-slate-300 text-slate-900 accent-slate-900 focus:ring-slate-900 disabled:cursor-not-allowed disabled:opacity-50"
+				/>
+				<span>Select all ({visiblePageOrders.length})</span>
+			</label>
+		{/if}
 		{#if data.orders.length === 0}
 			<div class="rounded-xl border border-slate-200 bg-white px-4 py-10 text-center text-sm text-slate-500 shadow-xs">
 				{hasActiveFilters
@@ -659,12 +855,22 @@
 						maropostOrderId: order.maropost_order_id
 					})}
 				{@const collapsed = isParentCollapsed(order.id)}
+				{@const rowSelected = isOrderSelected(order.id)}
 				{@const rowUnread = computeOrderRowUnreadSummary(order, notifications.orderUnreadCounts)}
 				{@const collapsedBackorderBadge = collapsed ? formatNotificationCount(rowUnread.backorderCount) : ''}
 				<div class="space-y-2">
-					<div class="rounded-xl border border-slate-200 bg-white p-4 shadow-xs">
-						<div class="flex items-start justify-between gap-3">
-							<div class="min-w-0">
+					<div class="rounded-xl border p-4 shadow-xs {rowSelected ? 'border-indigo-300 bg-indigo-50/30' : 'border-slate-200 bg-white'}">
+						<div class="flex items-start gap-3">
+							<input
+								type="checkbox"
+								checked={rowSelected}
+								onchange={() => toggleOrderSelection(order.id)}
+								aria-label={`Select order ${order.order_number}`}
+								class="mt-1 h-4 w-4 shrink-0 cursor-pointer rounded border-slate-300 text-slate-900 accent-slate-900 focus:ring-slate-900"
+							/>
+							<div class="min-w-0 flex-1">
+								<div class="flex items-start justify-between gap-3">
+									<div class="min-w-0">
 								<div class="flex flex-wrap items-center gap-1.5">
 									<a
 										href={`/admin/orders/${order.id}`}
@@ -734,6 +940,8 @@
 							<span class="inline-flex shrink-0 items-center rounded-full px-2.5 py-0.5 text-xs font-medium ring-1 ring-inset {statusBadgeClass(order.status)}">
 								{order.status}
 							</span>
+								</div>
+							</div>
 						</div>
 
 						<div class="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
@@ -772,10 +980,20 @@
 										status: backorder.status,
 										maropostOrderId: backorder.maropost_order_id
 									})}
+								{@const boSelected = isOrderSelected(backorder.id)}
 								{@const boUnreadCount = notifications.getOrderUnreadCount(backorder.id)}
-								<div class="rounded-xl border border-slate-200 bg-slate-50/80 p-3.5 shadow-xs">
-									<div class="flex items-start justify-between gap-3">
-										<div class="min-w-0">
+								<div class="rounded-xl border p-3.5 shadow-xs {boSelected ? 'border-indigo-300 bg-indigo-50/40' : 'border-slate-200 bg-slate-50/80'}">
+									<div class="flex items-start gap-2.5">
+										<input
+											type="checkbox"
+											checked={boSelected}
+											onchange={() => toggleOrderSelection(backorder.id)}
+											aria-label={`Select backorder ${backorder.order_number}`}
+											class="mt-0.5 h-4 w-4 shrink-0 cursor-pointer rounded border-slate-300 text-slate-900 accent-slate-900 focus:ring-slate-900"
+										/>
+										<div class="min-w-0 flex-1">
+											<div class="flex items-start justify-between gap-3">
+												<div class="min-w-0">
 											<div class="flex flex-wrap items-center gap-1.5">
 												<a
 													href={`/admin/orders/${backorder.id}`}
@@ -812,6 +1030,8 @@
 										<span class="inline-flex shrink-0 items-center rounded-full px-2.5 py-0.5 text-xs font-medium ring-1 ring-inset {statusBadgeClass(backorder.status)}">
 											{backorder.status}
 										</span>
+											</div>
+										</div>
 									</div>
 
 									<div class="mt-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
@@ -854,6 +1074,17 @@
 				<caption class="sr-only">Orders and quotes list</caption>
 				<thead class="bg-slate-50 text-xs font-semibold tracking-wide text-slate-500 uppercase">
 					<tr>
+						<th scope="col" class="w-12 py-3.5 pr-2 pl-4 sm:pl-6">
+							<input
+								type="checkbox"
+								checked={allVisibleSelected}
+								indeterminate={someVisibleSelected}
+								disabled={visiblePageOrders.length === 0}
+								onchange={toggleSelectAllVisible}
+								aria-label={allVisibleSelected ? 'Deselect all visible orders' : 'Select all visible orders'}
+								class="h-4 w-4 cursor-pointer rounded border-slate-300 text-slate-900 accent-slate-900 focus:ring-slate-900 disabled:cursor-not-allowed disabled:opacity-50"
+							/>
+						</th>
 						<th scope="col" class="px-6 py-3.5">Order #</th>
 						<th scope="col" class="px-6 py-3.5">Status</th>
 						<th scope="col" class="px-6 py-3.5">Customer</th>
@@ -867,7 +1098,7 @@
 				<tbody class="divide-y divide-slate-200">
 					{#if data.orders.length === 0}
 						<tr>
-							<td colspan="8" class="px-6 py-10 text-center text-slate-500">
+							<td colspan="9" class="px-6 py-10 text-center text-slate-500">
 								{hasActiveFilters
 									? 'No orders match your filters.'
 									: 'No orders or quotes yet. Create your first order to get started.'}
@@ -884,9 +1115,19 @@
 								})}
 							{@const createdTime = formatTime(order.created_at)}
 							{@const collapsed = isParentCollapsed(order.id)}
+							{@const rowSelected = isOrderSelected(order.id)}
 							{@const rowUnread = computeOrderRowUnreadSummary(order, notifications.orderUnreadCounts)}
 							{@const collapsedBackorderBadge = collapsed ? formatNotificationCount(rowUnread.backorderCount) : ''}
-							<tr class="hover:bg-slate-50/60">
+							<tr class={rowSelected ? 'bg-indigo-50/50 hover:bg-indigo-50/80' : 'hover:bg-slate-50/60'}>
+								<td class="w-12 py-4 pr-2 pl-4 whitespace-nowrap sm:pl-6">
+									<input
+										type="checkbox"
+										checked={rowSelected}
+										onchange={() => toggleOrderSelection(order.id)}
+										aria-label={`Select order ${order.order_number}`}
+										class="h-4 w-4 cursor-pointer rounded border-slate-300 text-slate-900 accent-slate-900 focus:ring-slate-900"
+									/>
+								</td>
 								<td class="px-6 py-4 whitespace-nowrap">
 									<div class="flex flex-wrap items-center gap-1.5">
 										<a
@@ -1017,9 +1258,19 @@
 											maropostOrderId: backorder.maropost_order_id
 										})}
 									{@const boCreatedTime = formatTime(backorder.created_at)}
+									{@const boSelected = isOrderSelected(backorder.id)}
 									{@const boUnreadCount = notifications.getOrderUnreadCount(backorder.id)}
-									<tr class="bg-slate-50/70 hover:bg-slate-100/70">
-										<td class="border-l-2 border-l-orange-300 py-3.5 pr-6 pl-10 whitespace-nowrap">
+									<tr class={boSelected ? 'bg-indigo-50/60 hover:bg-indigo-50/90' : 'bg-slate-50/70 hover:bg-slate-100/70'}>
+										<td class="w-12 border-l-2 border-l-orange-300 py-3.5 pr-2 pl-4 whitespace-nowrap sm:pl-6">
+											<input
+												type="checkbox"
+												checked={boSelected}
+												onchange={() => toggleOrderSelection(backorder.id)}
+												aria-label={`Select backorder ${backorder.order_number}`}
+												class="h-4 w-4 cursor-pointer rounded border-slate-300 text-slate-900 accent-slate-900 focus:ring-slate-900"
+											/>
+										</td>
+										<td class="py-3.5 pr-6 pl-10 whitespace-nowrap">
 											<div class="flex flex-wrap items-center gap-1.5">
 												<svg
 													class="h-3.5 w-3.5 shrink-0 text-orange-400"
@@ -1333,6 +1584,268 @@
 				>
 					{deleting ? 'Deleting...' : 'Delete'}
 				</button>
+			</form>
+		</div>
+	</div>
+{/if}
+
+{#if bulkConfirmMode === 'delete'}
+	{@const preview = formatOrderNumberPreview(bulkDeletePartition.eligible)}
+	<div class="fixed inset-0 z-50 flex items-center justify-center p-4">
+		<button
+			type="button"
+			aria-label="Close bulk delete confirmation"
+			onclick={closeBulkConfirm}
+			class="fixed inset-0 bg-slate-900/50 backdrop-blur-[1px]"
+		></button>
+
+		<div
+			role="dialog"
+			aria-modal="true"
+			aria-labelledby="bulk-delete-orders-title"
+			class="relative z-10 w-full max-w-md rounded-xl border border-slate-200 bg-white p-6 shadow-xl"
+		>
+			<h2 id="bulk-delete-orders-title" class="text-lg font-semibold text-slate-900">
+				Delete {bulkDeletePartition.eligible.length} order{bulkDeletePartition.eligible.length === 1 ? '' : 's'}
+			</h2>
+			<p class="mt-2 text-sm text-slate-600">
+				This will permanently remove the selected eligible orders and all of their line items.
+			</p>
+
+			{#if preview.shown.length > 0}
+				<div class="mt-3 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-700">
+					<span class="font-semibold text-slate-900">{preview.shown.join(', ')}</span>{#if preview.remaining > 0}
+						<span class="text-slate-500"> + {preview.remaining} more</span>
+					{/if}
+				</div>
+			{/if}
+
+			{#if bulkDeletePartition.skipped.length > 0}
+				<div class="mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2.5 text-xs text-amber-900">
+					{bulkDeletePartition.skipped.length} selected order{bulkDeletePartition.skipped.length === 1 ? '' : 's'} will be skipped ({bulkDeleteSkipSummary}).
+				</div>
+			{/if}
+
+			<form
+				method="POST"
+				action="?/bulkDelete"
+				class="mt-5 flex items-center justify-end gap-2"
+				use:enhance={() => {
+					bulkSubmitting = true;
+					return async ({ result, update }) => {
+						bulkSubmitting = false;
+						bulkConfirmMode = null;
+						if (
+							result.type === 'success' &&
+							result.data &&
+							typeof result.data === 'object' &&
+							'processedOrderIds' in result.data &&
+							Array.isArray(result.data.processedOrderIds)
+						) {
+							const removedSet = new Set(
+								result.data.processedOrderIds.filter((id): id is number => typeof id === 'number')
+							);
+							selectedOrderIds = selectedOrderIds.filter((id) => !removedSet.has(id));
+						}
+						await update();
+						if (result.type === 'success') {
+							const dataObj =
+								result.data && typeof result.data === 'object' ? result.data : {};
+							const deletedCount =
+								'deletedCount' in dataObj && typeof dataObj.deletedCount === 'number'
+									? dataObj.deletedCount
+									: 0;
+							const skippedCount =
+								'skippedCount' in dataObj && typeof dataObj.skippedCount === 'number'
+									? dataObj.skippedCount
+									: 0;
+							toast.success('Orders deleted', {
+								message: `${deletedCount} order${deletedCount === 1 ? '' : 's'} deleted${skippedCount > 0 ? ` (${skippedCount} skipped)` : ''}.`
+							});
+						} else if (result.type === 'failure') {
+							const errMsg =
+								result.data &&
+								typeof result.data === 'object' &&
+								'error' in result.data &&
+								typeof result.data.error === 'string'
+									? result.data.error
+									: 'Unable to delete the selected orders.';
+							toast.error('Unable to delete orders', { message: errMsg });
+						} else if (result.type === 'error') {
+							toast.error('Unable to delete orders', {
+								message: 'An unexpected error occurred while deleting orders.'
+							});
+						}
+					};
+				}}
+			>
+				{#each selectedOrderIds as id (id)}
+					<input type="hidden" name="orderIds" value={id} />
+				{/each}
+				<button
+					type="button"
+					disabled={bulkSubmitting}
+					onclick={closeBulkConfirm}
+					class="min-h-10 rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-60"
+				>
+					Cancel
+				</button>
+				<button
+					type="submit"
+					disabled={bulkSubmitting || bulkDeletePartition.eligible.length === 0}
+					class="min-h-10 rounded-lg bg-red-600 px-4 py-2 text-sm font-semibold text-white hover:bg-red-700 disabled:opacity-60"
+				>
+					{bulkSubmitting
+						? 'Deleting...'
+						: `Delete ${bulkDeletePartition.eligible.length} order${bulkDeletePartition.eligible.length === 1 ? '' : 's'}`}
+				</button>
+			</form>
+		</div>
+	</div>
+{/if}
+
+{#if bulkConfirmMode === 'cancel'}
+	{@const preview = formatOrderNumberPreview(bulkCancelPartition.eligible)}
+	<div class="fixed inset-0 z-50 flex items-center justify-center p-4">
+		<button
+			type="button"
+			aria-label="Close bulk cancel confirmation"
+			onclick={closeBulkConfirm}
+			class="fixed inset-0 bg-slate-900/50 backdrop-blur-[1px]"
+		></button>
+
+		<div
+			role="dialog"
+			aria-modal="true"
+			aria-labelledby="bulk-cancel-orders-title"
+			class="relative z-10 w-full max-w-md rounded-xl border border-slate-200 bg-white p-6 shadow-xl"
+		>
+			<h2 id="bulk-cancel-orders-title" class="text-lg font-semibold text-slate-900">
+				Cancel {bulkCancelPartition.eligible.length} order{bulkCancelPartition.eligible.length === 1 ? '' : 's'}
+			</h2>
+			<p class="mt-2 text-sm text-slate-600">
+				Selected eligible orders will be marked as Cancelled and any open quote approval links will be revoked.
+			</p>
+
+			{#if preview.shown.length > 0}
+				<div class="mt-3 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-700">
+					<span class="font-semibold text-slate-900">{preview.shown.join(', ')}</span>{#if preview.remaining > 0}
+						<span class="text-slate-500"> + {preview.remaining} more</span>
+					{/if}
+				</div>
+			{/if}
+
+			{#if bulkCancelPartition.skipped.length > 0}
+				<div class="mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2.5 text-xs text-amber-900">
+					{bulkCancelPartition.skipped.length} selected order{bulkCancelPartition.skipped.length === 1 ? '' : 's'} will be skipped ({bulkCancelSkipSummary}).
+				</div>
+			{/if}
+
+			<form
+				method="POST"
+				action="?/bulkCancel"
+				class="mt-4 space-y-4"
+				use:enhance={() => {
+					bulkSubmitting = true;
+					return async ({ result, update }) => {
+						bulkSubmitting = false;
+						bulkConfirmMode = null;
+						bulkCancelReason = '';
+						if (
+							result.type === 'success' &&
+							result.data &&
+							typeof result.data === 'object' &&
+							'processedOrderIds' in result.data &&
+							Array.isArray(result.data.processedOrderIds)
+						) {
+							const removedSet = new Set(
+								result.data.processedOrderIds.filter((id): id is number => typeof id === 'number')
+							);
+							selectedOrderIds = selectedOrderIds.filter((id) => !removedSet.has(id));
+						}
+						await update();
+						if (result.type === 'success') {
+							const dataObj =
+								result.data && typeof result.data === 'object' ? result.data : {};
+							const cancelledCount =
+								'cancelledCount' in dataObj && typeof dataObj.cancelledCount === 'number'
+									? dataObj.cancelledCount
+									: 0;
+							const skippedCount =
+								'skippedCount' in dataObj && typeof dataObj.skippedCount === 'number'
+									? dataObj.skippedCount
+									: 0;
+							const failedCount =
+								'failedCount' in dataObj && typeof dataObj.failedCount === 'number'
+									? dataObj.failedCount
+									: 0;
+							const failedMessages =
+								'failedMessages' in dataObj && Array.isArray(dataObj.failedMessages)
+									? dataObj.failedMessages.filter((msg): msg is string => typeof msg === 'string')
+									: undefined;
+							const summary = `${cancelledCount} order${cancelledCount === 1 ? '' : 's'} cancelled${skippedCount > 0 ? ` (${skippedCount} skipped)` : ''}${failedCount > 0 ? `, ${failedCount} failed` : ''}.`;
+							if (failedCount > 0) {
+								toast.warning('Some orders could not be cancelled', {
+									message: summary,
+									details: failedMessages
+								});
+							} else {
+								toast.success('Orders cancelled', { message: summary });
+							}
+						} else if (result.type === 'failure') {
+							const errMsg =
+								result.data &&
+								typeof result.data === 'object' &&
+								'error' in result.data &&
+								typeof result.data.error === 'string'
+									? result.data.error
+									: 'Unable to cancel the selected orders.';
+							toast.error('Unable to cancel orders', { message: errMsg });
+						} else if (result.type === 'error') {
+							toast.error('Unable to cancel orders', {
+								message: 'An unexpected error occurred while cancelling orders.'
+							});
+						}
+					};
+				}}
+			>
+				{#each selectedOrderIds as id (id)}
+					<input type="hidden" name="orderIds" value={id} />
+				{/each}
+				<div>
+					<label for="bulk-cancel-reason" class="block text-xs font-medium text-slate-700">
+						Cancellation reason (optional)
+					</label>
+					<textarea
+						id="bulk-cancel-reason"
+						name="cancellation_reason"
+						rows="3"
+						maxlength="1000"
+						bind:value={bulkCancelReason}
+						placeholder="Add a reason recorded in each order's history..."
+						class="mt-1.5 block w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-slate-900 focus:ring-2 focus:ring-slate-900/10 focus:outline-none"
+					></textarea>
+				</div>
+
+				<div class="flex items-center justify-end gap-2">
+					<button
+						type="button"
+						disabled={bulkSubmitting}
+						onclick={closeBulkConfirm}
+						class="min-h-10 rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-60"
+					>
+						Keep orders
+					</button>
+					<button
+						type="submit"
+						disabled={bulkSubmitting || bulkCancelPartition.eligible.length === 0}
+						class="min-h-10 rounded-lg bg-amber-600 px-4 py-2 text-sm font-semibold text-white hover:bg-amber-700 disabled:opacity-60"
+					>
+						{bulkSubmitting
+							? 'Cancelling...'
+							: `Cancel ${bulkCancelPartition.eligible.length} order${bulkCancelPartition.eligible.length === 1 ? '' : 's'}`}
+					</button>
+				</div>
 			</form>
 		</div>
 	</div>

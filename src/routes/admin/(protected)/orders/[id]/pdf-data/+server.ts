@@ -71,8 +71,9 @@ export const GET: RequestHandler = async ({ locals, params, url }) => {
 		companyProfile
 	});
 	const filename = buildOrderPdfFilename(document);
+	const skipLogo = url.searchParams.get('skipLogo') === '1';
 	const images = await fetchOrderPdfImages({
-		logoUrl: document.company.logoUrl,
+		logoUrl: skipLogo ? null : document.company.logoUrl,
 		lineImageUrls: document.lines.map((line) => line.imageUrl)
 	});
 

@@ -559,3 +559,39 @@ export function buildOrderPdfFilename(doc: Pick<OrderPdfDocument, 'orderId' | 'd
 
 	return `${prefix}-${safeRef}.pdf`;
 }
+
+export type BulkOrderPdfExportFormat = 'combined' | 'zip' | 'individual';
+
+function formatSydneyDateStamp(date: Date): string {
+	const safeDate = Number.isNaN(date.getTime()) ? new Date() : date;
+	try {
+		return new Intl.DateTimeFormat('en-CA', {
+			timeZone: 'Australia/Sydney',
+			year: 'numeric',
+			month: '2-digit',
+			day: '2-digit'
+		}).format(safeDate);
+	} catch {
+		return safeDate.toISOString().slice(0, 10);
+	}
+}
+
+export function buildBulkOrderPdfFilename(params: {
+	format: 'combined' | 'zip';
+	count: number;
+	singleOrderFilename?: string | null;
+	now?: Date;
+}): string {
+	if (params.format === 'combined' && params.count === 1 && params.singleOrderFilename?.trim()) {
+		return params.singleOrderFilename.trim();
+	}
+
+	const dateStamp = formatSydneyDateStamp(params.now ?? new Date());
+	const safeCount = Math.max(1, Math.trunc(params.count || 1));
+
+	if (params.format === 'zip') {
+		return `Orders-PDFs-${dateStamp}-${safeCount}.zip`;
+	}
+
+	return `Orders-Combined-${dateStamp}-${safeCount}.pdf`;
+}

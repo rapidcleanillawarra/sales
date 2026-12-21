@@ -1002,3 +1002,30 @@ export async function renderOrderPdfBytes(
 
 	return pdfDoc.save();
 }
+
+export async function mergeOrderPdfBytes(
+	pdfByteList: readonly Uint8Array[],
+	options?: { title?: string }
+): Promise<Uint8Array> {
+	if (pdfByteList.length === 0) {
+		throw new Error('At least one PDF document is required to merge.');
+	}
+	if (pdfByteList.length === 1) {
+		return pdfByteList[0];
+	}
+
+	const merged = await PDFDocument.create();
+	merged.setTitle(sanitizePdfText(options?.title ?? 'Orders Export') || 'Orders Export');
+	merged.setCreator('Sales Admin');
+	merged.setProducer('Sales Admin');
+
+	for (const pdfBytes of pdfByteList) {
+		const source = await PDFDocument.load(pdfBytes);
+		const pages = await merged.copyPages(source, source.getPageIndices());
+		for (const page of pages) {
+			merged.addPage(page);
+		}
+	}
+
+	return merged.save();
+}

@@ -39,6 +39,7 @@
 	} from '#lib/orders/list-filters-storage.ts';
 	import { clearLocalLineImagesForScope } from '#lib/orders/local-image-storage.ts';
 	import { isOrderMaropostSourceOfTruth } from '#lib/orders/maropost-order.ts';
+	import type { BulkOrderPdfExportFormat } from '#lib/orders/order-pdf.ts';
 	import {
 		computeOrderRowUnreadSummary,
 		formatNotificationCount
@@ -58,6 +59,16 @@
 	let bulkConfirmMode = $state<'delete' | 'cancel' | null>(null);
 	let bulkSubmitting = $state(false);
 	let bulkCancelReason = $state('');
+	let bulkExportModalOpen = $state(false);
+	let bulkExportFormat = $state<BulkOrderPdfExportFormat>('combined');
+	let bulkExporting = $state(false);
+	let bulkExportProgress = $state<{
+		phase: 'fetching' | 'packaging';
+		completed: number;
+		total: number;
+		currentOrderNumber: string;
+	} | null>(null);
+	let bulkExportAbortController: AbortController | null = null;
 	let savedDraft = $state<SavedOrderDraft | null>(null);
 	let confirmDiscardDraft = $state(false);
 	let toastedDeletedRedirect = false;
@@ -162,6 +173,105 @@
 		if (bulkSubmitting) return;
 		bulkConfirmMode = null;
 		bulkCancelReason = '';
+	}
+
+	function openBulkExportModal() {
+		if (selectedCount === 0 || bulkSubmitting || bulkExporting) return;
+		bulkExportProgress = null;
+		bulkExportModalOpen = true;
+	}
+
+	function closeBulkExportModal() {
+		if (bulkExporting) return;
+		bulkExportModalOpen = false;
+		bulkExportProgress = null;
+	}
+
+	function cancelBulkExport() {
+		bulkExportAbortController?.abort();
+	}
+
+	async function handleBulkExportPdf() {
+		if (bulkExporting) return;
+		const targetOrders = selectedOrders.map((order) => ({
+			id: order.id,
+			order_number: order.order_number
+		}));
+		if (targetOrders.length === 0) return;
+
+		const chosenFormat = bulkExportFormat;
+		const controller = new AbortController();
+		bulkExportAbortController = controller;
+		bulkExporting = true;
+		bulkExportProgress = {
+			phase: 'fetching',
+			completed: 0,
+			total: targetOrders.length,
+			currentOrderNumber: targetOrders[0]?.order_number ?? ''
+		};
+
+		try {
+			const { bulkExportOrderPdfs } = await import('#lib/orders/order-pdf-client.ts');
+			const result = await bulkExportOrderPdfs({
+				orders: targetOrders,
+				format: chosenFormat,
+				signal: controller.signal,
+				onProgress: (progress) => {
+					bulkExportProgress = progress;
+				}
+			});
+
+			if (result.cancelled) {
+				bulkExportModalOpen = false;
+				toast.info('PDF export cancelled');
+				return;
+			}
+
+			const failureDetails = result.failed.map((item) => `${item.orderNumber}: ${item.error}`);
+
+			if (result.exportedCount === 0) {
+				toast.error('PDF export failed', {
+					message: 'None of the selected orders could be exported.',
+					details: failureDetails
+				});
+				return;
+			}
+
+			bulkExportModalOpen = false;
+
+			if (result.failed.length > 0) {
+				toast.warning('PDF export completed with warnings', {
+					message: `Exported ${result.exportedCount} order${result.exportedCount === 1 ? '' : 's'}; ${result.failed.length} failed.`,
+					details: failureDetails
+				});
+				return;
+			}
+
+			if (chosenFormat === 'zip') {
+				toast.success('PDF export ready', {
+					message: `Downloaded ${result.filename ?? 'ZIP archive'} with ${result.exportedCount} order PDF${result.exportedCount === 1 ? '' : 's'}.`
+				});
+			} else if (chosenFormat === 'individual') {
+				toast.success('PDF export ready', {
+					message: `Started download${result.exportedCount === 1 ? '' : 's'} for ${result.exportedCount} order PDF${result.exportedCount === 1 ? '' : 's'}.`
+				});
+			} else {
+				toast.success('PDF export ready', {
+					message:
+						result.exportedCount === 1 && result.filename
+							? `Downloaded ${result.filename}.`
+							: `Downloaded ${result.filename ?? 'combined PDF'} (${result.exportedCount} orders).`
+				});
+			}
+		} catch (err) {
+			toast.error('PDF export failed', {
+				message: err instanceof Error ? err.message : 'Unable to generate PDF export.'
+			});
+		} finally {
+			bulkExporting = false;
+			bulkExportProgress = null;
+			bulkExportAbortController = null;
+		}
 	}
 
 	function formatOrderNumberPreview(
@@ -443,7 +553,9 @@
 <svelte:window
 	onkeydown={(e) => {
 		if (e.key !== 'Escape') return;
-		if (bulkConfirmMode && !bulkSubmitting) {
+		if (bulkExportModalOpen) {
+			if (!bulkExporting) closeBulkExportModal();
+		} else if (bulkConfirmMode && !bulkSubmitting) {
 			closeBulkConfirm();
 		} else if (orderPendingDelete && !deleting) {
 			orderPendingDelete = null;
@@ -785,8 +897,9 @@
 					</span>
 					<button
 						type="button"
+						disabled={bulkSubmitting || bulkExporting}
 						onclick={clearOrderSelection}
-						class="text-xs font-semibold text-indigo-700 underline-offset-2 hover:text-indigo-900 hover:underline"
+						class="text-xs font-semibold text-indigo-700 underline-offset-2 hover:text-indigo-900 hover:underline disabled:cursor-not-allowed disabled:opacity-50"
 					>
 						Clear selection
 					</button>
@@ -795,7 +908,22 @@
 				<div class="flex flex-wrap items-center gap-2">
 					<button
 						type="button"
-						disabled={bulkCancelPartition.eligible.length === 0 || bulkSubmitting}
+						disabled={selectedCount === 0 || bulkSubmitting || bulkExporting}
+						onclick={openBulkExportModal}
+						class="inline-flex min-h-9 items-center justify-center gap-1.5 rounded-lg border border-emerald-300 bg-white px-3 py-1.5 text-xs font-semibold text-emerald-800 transition-colors hover:bg-emerald-50 disabled:cursor-not-allowed disabled:opacity-50"
+					>
+						<svg class="h-3.5 w-3.5 shrink-0 text-emerald-700" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true">
+							<path
+								stroke-linecap="round"
+								stroke-linejoin="round"
+								d="M19.5 14.25v-2.625a3.375 3.375 0 0 0-3.375-3.375h-1.5A1.125 1.125 0 0 1 13.5 7.125v-1.5a3.375 3.375 0 0 0-3.375-3.375H8.25m.75 12 3 3m0 0 3-3m-3 3v-6m-1.5-9H5.625c-.621 0-1.125.504-1.125 1.125v17.25c0 .621.504 1.125 1.125 1.125h12.75c.621 0 1.125-.504 1.125-1.125V11.25a9 9 0 0 0-9-9Z"
+							/>
+						</svg>
+						<span>Export PDF</span>
+					</button>
+					<button
+						type="button"
+						disabled={bulkCancelPartition.eligible.length === 0 || bulkSubmitting || bulkExporting}
 						onclick={() => openBulkConfirm('cancel')}
 						title={bulkCancelPartition.eligible.length === 0
 							? 'None of the selected orders can be cancelled (already cancelled, locked, or managed in Maropost).'
@@ -808,7 +936,7 @@
 					</button>
 					<button
 						type="button"
-						disabled={bulkDeletePartition.eligible.length === 0 || bulkSubmitting}
+						disabled={bulkDeletePartition.eligible.length === 0 || bulkSubmitting || bulkExporting}
 						onclick={() => openBulkConfirm('delete')}
 						title={bulkDeletePartition.eligible.length === 0
 							? 'None of the selected orders can be deleted (locked or managed in Maropost).'
@@ -1847,6 +1975,194 @@
 					</button>
 				</div>
 			</form>
+		</div>
+	</div>
+{/if}
+
+{#if bulkExportModalOpen}
+	{@const preview = formatOrderNumberPreview(selectedOrders)}
+	{@const exportPercent = bulkExportProgress
+		? bulkExportProgress.phase === 'packaging'
+			? 100
+			: bulkExportProgress.total > 0
+				? Math.min(100, Math.round((bulkExportProgress.completed / bulkExportProgress.total) * 100))
+				: 0
+		: 0}
+	<div class="fixed inset-0 z-50 flex items-center justify-center p-4">
+		<button
+			type="button"
+			aria-label="Close export PDF modal"
+			onclick={closeBulkExportModal}
+			class="fixed inset-0 bg-slate-900/50 backdrop-blur-[1px]"
+		></button>
+
+		<div
+			role="dialog"
+			aria-modal="true"
+			aria-labelledby="bulk-export-pdf-title"
+			class="relative z-10 w-full max-w-lg rounded-xl border border-slate-200 bg-white p-6 shadow-xl"
+		>
+			<h2 id="bulk-export-pdf-title" class="text-lg font-semibold text-slate-900">
+				Export {selectedCount} order{selectedCount === 1 ? '' : 's'} to PDF
+			</h2>
+			<p class="mt-1.5 text-sm text-slate-600">
+				Choose how to download the selected order PDFs{#if selectedCount > 1} (in table display order){/if}.
+			</p>
+
+			{#if preview.shown.length > 0}
+				<div class="mt-3 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-700">
+					<span class="font-semibold text-slate-900">{preview.shown.join(', ')}</span>{#if preview.remaining > 0}
+						<span class="text-slate-500"> + {preview.remaining} more</span>
+					{/if}
+				</div>
+			{/if}
+
+			<fieldset class="mt-4 space-y-2.5" disabled={bulkExporting}>
+				<legend class="text-xs font-semibold tracking-wide text-slate-600 uppercase">
+					Export format
+				</legend>
+
+				<label
+					class="flex cursor-pointer items-start gap-3 rounded-lg border p-3 transition-colors {bulkExportFormat === 'combined'
+						? 'border-emerald-500 bg-emerald-50/50 ring-1 ring-emerald-500/30'
+						: 'border-slate-200 bg-white hover:bg-slate-50'} {bulkExporting ? 'cursor-not-allowed opacity-70' : ''}"
+				>
+					<input
+						type="radio"
+						name="bulk_export_format"
+						value="combined"
+						bind:group={bulkExportFormat}
+						class="mt-0.5 h-4 w-4 shrink-0 border-slate-300 text-emerald-700 accent-emerald-700 focus:ring-emerald-600"
+					/>
+					<div class="min-w-0">
+						<div class="text-sm font-semibold text-slate-900">Combined PDF (1 file)</div>
+						<p class="mt-0.5 text-xs text-slate-600">
+							{#if selectedCount === 1}
+								Downloads this order as a single PDF file.
+							{:else}
+								Merges all selected orders into a single multi-page PDF. Each order keeps its own Page 1 of N numbering.
+							{/if}
+						</p>
+					</div>
+				</label>
+
+				<label
+					class="flex cursor-pointer items-start gap-3 rounded-lg border p-3 transition-colors {bulkExportFormat === 'zip'
+						? 'border-emerald-500 bg-emerald-50/50 ring-1 ring-emerald-500/30'
+						: 'border-slate-200 bg-white hover:bg-slate-50'} {bulkExporting ? 'cursor-not-allowed opacity-70' : ''}"
+				>
+					<input
+						type="radio"
+						name="bulk_export_format"
+						value="zip"
+						bind:group={bulkExportFormat}
+						class="mt-0.5 h-4 w-4 shrink-0 border-slate-300 text-emerald-700 accent-emerald-700 focus:ring-emerald-600"
+					/>
+					<div class="min-w-0">
+						<div class="text-sm font-semibold text-slate-900">Separate PDFs (.zip)</div>
+						<p class="mt-0.5 text-xs text-slate-600">
+							Downloads a single ZIP archive containing one individual PDF file per order.
+						</p>
+					</div>
+				</label>
+
+				<label
+					class="flex cursor-pointer items-start gap-3 rounded-lg border p-3 transition-colors {bulkExportFormat === 'individual'
+						? 'border-emerald-500 bg-emerald-50/50 ring-1 ring-emerald-500/30'
+						: 'border-slate-200 bg-white hover:bg-slate-50'} {bulkExporting ? 'cursor-not-allowed opacity-70' : ''}"
+				>
+					<input
+						type="radio"
+						name="bulk_export_format"
+						value="individual"
+						bind:group={bulkExportFormat}
+						class="mt-0.5 h-4 w-4 shrink-0 border-slate-300 text-emerald-700 accent-emerald-700 focus:ring-emerald-600"
+					/>
+					<div class="min-w-0">
+						<div class="text-sm font-semibold text-slate-900">Individual PDF files</div>
+						<p class="mt-0.5 text-xs text-slate-600">
+							Downloads each order as its own separate PDF file directly (no ZIP).
+						</p>
+						{#if bulkExportFormat === 'individual' && selectedCount > 1}
+							<p class="mt-1 text-[11px] font-medium text-amber-800">
+								Your browser may prompt to allow multiple downloads.
+							</p>
+						{/if}
+					</div>
+				</label>
+			</fieldset>
+
+			{#if bulkExporting && bulkExportProgress}
+				<div class="mt-4 space-y-2 rounded-lg border border-emerald-200 bg-emerald-50/60 p-3" role="status" aria-live="polite">
+					<div class="flex items-center justify-between gap-2 text-xs font-medium text-emerald-900">
+						<span class="truncate">
+							{#if bulkExportProgress.phase === 'packaging'}
+								{#if bulkExportFormat === 'zip'}
+									Creating ZIP archive...
+								{:else if bulkExportFormat === 'individual'}
+									Starting downloads...
+								{:else}
+									Merging PDF...
+								{/if}
+							{:else}
+								Exporting {bulkExportProgress.completed} of {bulkExportProgress.total}{#if bulkExportProgress.currentOrderNumber} ({bulkExportProgress.currentOrderNumber}){/if}
+							{/if}
+						</span>
+						<span class="shrink-0 tabular-nums">{exportPercent}%</span>
+					</div>
+					<div class="h-2 w-full overflow-hidden rounded-full bg-emerald-100">
+						<div
+							class="h-full rounded-full bg-emerald-600 transition-all duration-150"
+							style={`width: ${exportPercent}%`}
+						></div>
+					</div>
+				</div>
+			{/if}
+
+			<div class="mt-5 flex items-center justify-end gap-2">
+				{#if bulkExporting}
+					<button
+						type="button"
+						onclick={cancelBulkExport}
+						class="min-h-10 rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
+					>
+						Cancel export
+					</button>
+					<button
+						type="button"
+						disabled
+						class="inline-flex min-h-10 items-center gap-2 rounded-lg bg-emerald-700 px-4 py-2 text-sm font-semibold text-white opacity-70"
+					>
+						<svg class="h-4 w-4 animate-spin text-white" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+							<circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="3"></circle>
+							<path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v3a5 5 0 00-5 5H4z"></path>
+						</svg>
+						<span>Exporting...</span>
+					</button>
+				{:else}
+					<button
+						type="button"
+						onclick={closeBulkExportModal}
+						class="min-h-10 rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
+					>
+						Cancel
+					</button>
+					<button
+						type="button"
+						disabled={selectedCount === 0}
+						onclick={() => void handleBulkExportPdf()}
+						class="min-h-10 rounded-lg bg-emerald-700 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-800 disabled:opacity-60"
+					>
+						{#if bulkExportFormat === 'zip'}
+							Export ZIP ({selectedCount})
+						{:else if bulkExportFormat === 'individual'}
+							Download {selectedCount} PDF{selectedCount === 1 ? '' : 's'}
+						{:else}
+							{selectedCount === 1 ? 'Export PDF' : 'Export Combined PDF'}
+						{/if}
+					</button>
+				{/if}
+			</div>
 		</div>
 	</div>
 {/if}

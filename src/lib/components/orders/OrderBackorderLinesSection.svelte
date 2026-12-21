@@ -16,6 +16,7 @@
 		type LinkedBackorderSummary
 	} from '#lib/orders/maropost-order.ts';
 	import type { ProductStockInfo } from '#lib/orders/product-stock.ts';
+	import { resolveDisplayProductImageUrl } from '#lib/orders/product-image-proxy.ts';
 
 	interface BackorderDisplayRow {
 		key: string;
@@ -241,9 +242,10 @@
 </script>
 
 {#snippet thumbnail(row: BackorderDisplayRow, sizeClass: string)}
-	{#if row.imageUrl && !failedImages[row.key]}
+	{@const imageSrc = resolveDisplayProductImageUrl(row.imageUrl)}
+	{#if imageSrc && !failedImages[row.key]}
 		<img
-			src={row.imageUrl}
+			src={imageSrc}
 			alt={row.name || row.sku || 'Product'}
 			loading="lazy"
 			onerror={() => handleImageError(row.key)}

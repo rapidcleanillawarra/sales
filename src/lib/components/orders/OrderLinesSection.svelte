@@ -24,6 +24,7 @@
 
 <script lang="ts">
 	import { untrack } from 'svelte';
+	import { resolveDisplayProductImageUrl } from '#lib/orders/product-image-proxy.ts';
 	import {
 		calculateLineGrossProfit,
 		calculateLineMetrics,
@@ -1984,7 +1985,9 @@
 						{@const pendingImage = pendingLineImages[line.clientKey]}
 						{@const displayImageUrl =
 							pendingImage?.previewUrl ??
-							(line.image_url && !failedImageUrls[line.image_url] ? line.image_url : null)}
+							(line.image_url && !failedImageUrls[line.image_url]
+								? resolveDisplayProductImageUrl(line.image_url)
+								: null)}
 						<tr
 							data-requested={isRequested ? 'true' : undefined}
 							title={isRequested ? 'Product not from catalog suggestions — will be requested' : undefined}
@@ -2637,7 +2640,9 @@
 				{@const mobilePendingImage = pendingLineImages[line.clientKey]}
 				{@const mobileDisplayImageUrl =
 					mobilePendingImage?.previewUrl ??
-					(line.image_url && !failedImageUrls[line.image_url] ? line.image_url : null)}
+					(line.image_url && !failedImageUrls[line.image_url]
+						? resolveDisplayProductImageUrl(line.image_url)
+						: null)}
 				{#if isRequested}
 					<div
 						data-requested="true"
@@ -3724,6 +3729,10 @@
 							{/if}
 							<div class={searching ? 'pointer-events-none opacity-50 transition-opacity' : ''}>
 								{#each searchResults as product, idx (product.id)}
+									{@const thumbUrl =
+										product.image_url && !failedImageUrls[product.image_url]
+											? resolveDisplayProductImageUrl(product.image_url)
+											: null}
 									<button
 										type="button"
 										role="option"
@@ -3734,9 +3743,9 @@
 											? 'bg-green-50'
 											: 'hover:bg-slate-50'}"
 									>
-										{#if product.image_url && !failedImageUrls[product.image_url]}
+										{#if thumbUrl}
 											<img
-												src={product.image_url}
+												src={thumbUrl}
 												alt={product.model || product.sku}
 												onerror={() => {
 													if (product.image_url) failedImageUrls[product.image_url] = true;
@@ -3970,6 +3979,10 @@
 				{/if}
 				<div class={inlineSearching ? 'pointer-events-none opacity-50 transition-opacity' : ''}>
 					{#each inlineResults as product, idx (product.id)}
+						{@const thumbUrl =
+							product.image_url && !failedImageUrls[product.image_url]
+								? resolveDisplayProductImageUrl(product.image_url)
+								: null}
 						<button
 							type="button"
 							role="option"
@@ -3985,9 +3998,9 @@
 								? 'bg-green-50'
 								: 'hover:bg-slate-50'}"
 						>
-							{#if product.image_url && !failedImageUrls[product.image_url]}
+							{#if thumbUrl}
 								<img
-									src={product.image_url}
+									src={thumbUrl}
 									alt={product.model || product.sku}
 									onerror={() => {
 										if (product.image_url) failedImageUrls[product.image_url] = true;

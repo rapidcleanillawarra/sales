@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { navigating } from '$app/state';
 	import { formatCurrency } from '#lib/orders/constants.ts';
+	import { resolveDisplayProductImageUrl } from '#lib/orders/product-image-proxy.ts';
 	import type { PageProps } from './$types';
 
 	let { data }: PageProps = $props();
@@ -169,11 +170,15 @@
 		<!-- Mobile Card List -->
 		<div class="space-y-3 md:hidden {isSearching ? 'pointer-events-none opacity-60 transition-opacity' : ''}">
 			{#each data.products as product (product.id)}
+				{@const mobileThumbUrl =
+					product.image_url && !failedImages[product.image_url]
+						? resolveDisplayProductImageUrl(product.image_url)
+						: null}
 				<div class="rounded-xl border border-slate-200 bg-white p-4 shadow-xs">
 					<div class="flex items-start gap-3">
-						{#if product.image_url && !failedImages[product.image_url]}
+						{#if mobileThumbUrl}
 							<img
-								src={product.image_url}
+								src={mobileThumbUrl}
 								alt={product.model || product.sku}
 								loading="lazy"
 								onerror={() => {
@@ -246,11 +251,15 @@
 					</thead>
 					<tbody class="divide-y divide-slate-200">
 						{#each data.products as product (product.id)}
+							{@const desktopThumbUrl =
+								product.image_url && !failedImages[product.image_url]
+									? resolveDisplayProductImageUrl(product.image_url)
+									: null}
 							<tr class="hover:bg-slate-50/60">
 								<td class="px-4 py-3 text-center">
-									{#if product.image_url && !failedImages[product.image_url]}
+									{#if desktopThumbUrl}
 										<img
-											src={product.image_url}
+											src={desktopThumbUrl}
 											alt={product.model || product.sku}
 											loading="lazy"
 											onerror={() => {

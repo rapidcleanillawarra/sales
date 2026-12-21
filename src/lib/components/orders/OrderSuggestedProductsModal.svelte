@@ -4,6 +4,7 @@
 		type ProductSuggestionScope,
 		type SuggestedProductOption
 	} from '#lib/orders/constants.ts';
+	import { resolveDisplayProductImageUrl } from '#lib/orders/product-image-proxy.ts';
 
 	type SuggestionTab = 'recent' | 'top';
 
@@ -306,10 +307,14 @@
 							{@const showLastPrice =
 								product.last_unit_price !== null &&
 								Math.abs(product.last_unit_price - product.default_price) >= 0.01}
+							{@const thumbUrl =
+								product.image_url && !failedImageUrls[product.image_url]
+									? resolveDisplayProductImageUrl(product.image_url)
+									: null}
 							<div class="flex items-center gap-3 px-5 py-3 transition-colors hover:bg-slate-50/70">
-								{#if product.image_url && !failedImageUrls[product.image_url]}
+								{#if thumbUrl}
 									<img
-										src={product.image_url}
+										src={thumbUrl}
 										alt={product.model || product.sku}
 										onerror={() => {
 											if (product.image_url) failedImageUrls[product.image_url] = true;

@@ -1,6 +1,8 @@
 <script lang="ts">
 	import { onDestroy, untrack } from 'svelte';
 	import { fade, fly } from 'svelte/transition';
+	import { page } from '$app/state';
+	import { resolveDisplayProductImageUrl } from '#lib/orders/product-image-proxy.ts';
 	import { resolveGrandTotalTaxLabel } from '#lib/orders/constants.ts';
 	import {
 		getBrochureFileTypeBadge,
@@ -231,9 +233,24 @@
 	const previewExpiryIso = $derived(computeQuoteApprovalExpiryIso(expiryDays));
 	const grandTotalTaxLabel = $derived(resolveGrandTotalTaxLabel(previewData.taxAmount));
 
+	const iframePreviewData = $derived<CustomerQuotePreviewData>({
+		...previewData,
+		lines: previewData.lines.map((line) => ({
+			...line,
+			imageUrl: resolveDisplayProductImageUrl(line.imageUrl, { origin: page.url.origin })
+		})),
+		backorders: previewData.backorders.map((group) => ({
+			...group,
+			lines: group.lines.map((line) => ({
+				...line,
+				imageUrl: resolveDisplayProductImageUrl(line.imageUrl, { origin: page.url.origin })
+			}))
+		}))
+	});
+
 	const renderedPreview = $derived(
 		buildCustomerQuoteEmail(
-			toCustomerQuoteEmailContext(previewData, {
+			toCustomerQuoteEmailContext(iframePreviewData, {
 				subject: subjectInput,
 				personalMessage: personalMessageInput,
 				includeBackorders,

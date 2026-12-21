@@ -8,6 +8,7 @@
 		sanitizeEmailWebsiteUrl
 	} from '#lib/orders/email-branding.ts';
 	import { formatAttachmentFileSize } from '#lib/orders/quote-attachments.ts';
+	import { resolveDisplayProductImageUrl } from '#lib/orders/product-image-proxy.ts';
 	import {
 		formatSydneyDateTime,
 		type QuoteResponseAction
@@ -461,7 +462,7 @@
 							</thead>
 							<tbody class="divide-y divide-slate-200 bg-white">
 								{#each quote.lines as line, lineIndex (`line-${lineIndex}-${line.sku}`)}
-									{@const imgUrl = sanitizeImageUrl(line.imageUrl)}
+									{@const imgUrl = resolveDisplayProductImageUrl(sanitizeImageUrl(line.imageUrl))}
 									{@const imgKey = `line-${lineIndex}-${line.sku}-${imgUrl ?? 'none'}`}
 									<tr>
 										<td class="px-4 py-3">
@@ -567,7 +568,7 @@
 										</div>
 										<ul class="divide-y divide-amber-100">
 											{#each group.lines as line, boLineIndex (`bo-${group.orderNumber}-${boLineIndex}-${line.sku}`)}
-												{@const boImgUrl = sanitizeImageUrl(line.imageUrl)}
+												{@const boImgUrl = resolveDisplayProductImageUrl(sanitizeImageUrl(line.imageUrl))}
 												{@const boImgKey = `bo-${group.orderNumber}-${boLineIndex}-${line.sku}-${boImgUrl ?? 'none'}`}
 												<li class="flex items-center justify-between gap-3 px-3 py-2 text-xs">
 													<div class="flex items-center gap-2.5">

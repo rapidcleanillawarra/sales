@@ -86,6 +86,7 @@
 		footerPrimaryAction?: OrderFooterPrimaryAction | null;
 		footerSecondaryActions?: readonly OrderFooterSecondaryAction[];
 		onUnresolvedRequestedCountChange?: ((count: number) => void) | null;
+		onDirtyChange?: ((dirty: boolean) => void) | null;
 	}
 
 	let {
@@ -112,7 +113,8 @@
 		onOpenHistory = null,
 		footerPrimaryAction = null,
 		footerSecondaryActions = [],
-		onUnresolvedRequestedCountChange = null
+		onUnresolvedRequestedCountChange = null,
+		onDirtyChange = null
 	}: Props = $props();
 
 	let selectedCustomer = $state<CustomerSearchOption | null>(null);
@@ -552,6 +554,95 @@
 			lines
 		};
 	}
+
+	function serializeOrderFormValues(values: OrderFormValues): string {
+		const normalizedLines =
+			values.lines.length > 0 ? values.lines : [createEmptyOrderLine('line-1')];
+		return JSON.stringify({
+			customer_id: values.customer_id,
+			shipping_address_id: values.shipping_address_id,
+			create_new_customer: values.create_new_customer,
+			new_customer_username: values.new_customer_username,
+			new_customer_password: values.new_customer_password,
+			new_customer_internal_note: values.new_customer_internal_note,
+			new_customer_user_group: values.new_customer_user_group || USER_GROUP_OPTIONS[0],
+			new_customer_is_active: values.new_customer_is_active,
+			sales_channel: values.sales_channel,
+			order_type: values.order_type,
+			status: values.status,
+			doc_template: values.doc_template,
+			billing_first_name: values.billing_first_name,
+			billing_last_name: values.billing_last_name,
+			billing_company: values.billing_company,
+			billing_street_address: values.billing_street_address,
+			billing_street_address_2: values.billing_street_address_2,
+			billing_country: values.billing_country || 'Australia',
+			billing_postal_code: values.billing_postal_code,
+			billing_suburb_city: values.billing_suburb_city,
+			billing_state: values.billing_state,
+			billing_phone: values.billing_phone,
+			billing_fax: values.billing_fax,
+			billing_email: values.billing_email,
+			save_to_account: values.save_to_account,
+			purchase_order_number: values.purchase_order_number,
+			date_required: values.date_required,
+			shipping_first_name: values.shipping_first_name,
+			shipping_last_name: values.shipping_last_name,
+			shipping_company: values.shipping_company,
+			shipping_street_address: values.shipping_street_address,
+			shipping_street_address_2: values.shipping_street_address_2,
+			shipping_country: values.shipping_country || 'Australia',
+			shipping_postal_code: values.shipping_postal_code,
+			shipping_suburb_city: values.shipping_suburb_city,
+			shipping_state: values.shipping_state,
+			shipping_phone: values.shipping_phone,
+			shipping_fax: values.shipping_fax,
+			save_to_address_book: values.save_to_address_book,
+			tax_reference: values.tax_reference,
+			customer_instructions: values.customer_instructions,
+			internal_notes: values.internal_notes,
+			tax_inclusive: values.tax_inclusive,
+			tax_rate: values.tax_rate,
+			shipping_option: values.shipping_option,
+			shipping_cost: values.shipping_cost,
+			surcharge_percent: values.surcharge_percent,
+			amount_paid: values.amount_paid,
+			lines: normalizedLines.map((line) => ({
+				clientKey: line.clientKey,
+				id: line.id,
+				status: line.status,
+				qty: line.qty,
+				bko: line.bko,
+				sku: line.sku,
+				name: line.name,
+				warehouse: line.warehouse,
+				buy_price: line.buy_price,
+				unit_price: line.unit_price,
+				discount_type: line.discount_type,
+				discount_percent: line.discount_percent,
+				discount_amount: line.discount_amount,
+				coupon_discount: line.coupon_discount,
+				tax_free: line.tax_free,
+				line_note: line.line_note,
+				image_url: line.image_url,
+				from_catalog: line.from_catalog,
+				ignore_backorder: Boolean(line.ignore_backorder)
+			}))
+		});
+	}
+
+	const isFormDirty = $derived(
+		mode === 'edit' &&
+			!readOnly &&
+			draftHydrated &&
+			(serializeOrderFormValues(snapshotCurrentValues()) !==
+				serializeOrderFormValues(initialValues) ||
+				Object.keys(pendingLineImages).length > 0)
+	);
+
+	$effect(() => {
+		onDirtyChange?.(isFormDirty);
+	});
 
 	function handleSelectCustomer(customer: CustomerSearchOption) {
 		creatingNewCustomer = false;

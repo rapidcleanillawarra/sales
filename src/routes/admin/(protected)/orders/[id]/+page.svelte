@@ -43,6 +43,7 @@
 		OrderFooterPrimaryAction,
 		OrderFooterSecondaryAction
 	} from '#lib/orders/footer-actions.ts';
+	import type { OrderPdfDataResponse } from '#lib/orders/order-pdf.ts';
 	import { toast } from '#lib/toast.svelte.ts';
 	import type { PageProps } from './$types';
 
@@ -64,6 +65,8 @@
 	let convertingQuoteToNew = $state(false);
 	let convertQuoteToNewError = $state<string | null>(null);
 	let refreshingFromMaropost = $state(false);
+	let exportingPdf = $state(false);
+	let formDirty = $state(false);
 	let liveUnresolvedRequestedCount = $state(0);
 
 	let submitForReviewModalOpen = $state(false);
@@ -565,6 +568,10 @@
 	);
 
 	const updateSucceeded = $derived(Boolean(form && 'success' in form && form.success));
+	const hasUnsavedChanges = $derived(
+		!isOrderReadOnly &&
+			(formDirty || Boolean(!updateSucceeded && form && 'values' in form && form.values))
+	);
 	const statusAction = $derived(
 		form && 'statusAction' in form && typeof form.statusAction === 'string'
 			? form.statusAction
@@ -806,6 +813,43 @@
 			refreshingFromMaropost = false;
 		}
 	}
+
+	async function handleExportPdf() {
+		if (exportingPdf) return;
+		if (hasUnsavedChanges) {
+			toast.info('Exporting last saved order', {
+				message: 'Save your changes first to include recent edits in the PDF.'
+			});
+		}
+
+		exportingPdf = true;
+		try {
+			const res = await fetch(`/admin/orders/${data.orderId}/pdf-data`, {
+				headers: { Accept: 'application/json' }
+			});
+			const payload = (await res.json().catch(() => ({}))) as
+				| OrderPdfDataResponse
+				| { ok?: false; error?: string };
+
+			if (!res.ok || !payload.ok) {
+				const errMsg =
+					'error' in payload && typeof payload.error === 'string' && payload.error.trim()
+						? payload.error
+						: `Unable to load order PDF data (HTTP ${res.status}).`;
+				toast.error('PDF export failed', { message: errMsg });
+				return;
+			}
+
+			const { downloadOrderPdf } = await import('#lib/orders/order-pdf-client.ts');
+			await downloadOrderPdf(payload);
+		} catch (err) {
+			toast.error('PDF export failed', {
+				message: err instanceof Error ? err.message : 'Unable to generate PDF file.'
+			});
+		} finally {
+			exportingPdf = false;
+		}
+	}
 </script>
 
 <svelte:head>
@@ -881,6 +925,32 @@
 				{/if}
 			</div>
 			<p class="mt-1 text-sm text-slate-600">{data.displayName}</p>
+		</div>
+
+		<div class="flex shrink-0 items-center gap-2">
+			<button
+				type="button"
+				disabled={exportingPdf}
+				onclick={() => void handleExportPdf()}
+				class="inline-flex min-h-9.5 items-center justify-center gap-2 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm font-medium text-slate-700 shadow-xs transition-colors hover:border-emerald-300 hover:bg-emerald-50/60 hover:text-emerald-800 focus:ring-2 focus:ring-emerald-600/20 focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
+			>
+				{#if exportingPdf}
+					<svg class="h-4 w-4 shrink-0 animate-spin text-emerald-700" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+						<circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="3"></circle>
+						<path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v3a5 5 0 00-5 5H4z"></path>
+					</svg>
+					<span>Exporting PDF...</span>
+				{:else}
+					<svg class="h-4 w-4 shrink-0 text-emerald-700" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true">
+						<path
+							stroke-linecap="round"
+							stroke-linejoin="round"
+							d="M19.5 14.25v-2.625a3.375 3.375 0 0 0-3.375-3.375h-1.5A1.125 1.125 0 0 1 13.5 7.125v-1.5a3.375 3.375 0 0 0-3.375-3.375H8.25m.75 12 3 3m0 0 3-3m-3 3v-6m-1.5-9H5.625c-.621 0-1.125.504-1.125 1.125v17.25c0 .621.504 1.125 1.125 1.125h12.75c.621 0 1.125-.504 1.125-1.125V11.25a9 9 0 0 0-9-9Z"
+						/>
+					</svg>
+					<span>Export PDF</span>
+				{/if}
+			</button>
 		</div>
 	</div>
 
@@ -1391,6 +1461,7 @@
 		{footerPrimaryAction}
 		{footerSecondaryActions}
 		onUnresolvedRequestedCountChange={(count) => (liveUnresolvedRequestedCount = count)}
+		onDirtyChange={(dirty) => (formDirty = dirty)}
 	/>
 </div>
 

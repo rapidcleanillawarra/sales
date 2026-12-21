@@ -29,6 +29,38 @@ describe('QO-0XXXXX order/quote number pattern compatibility', () => {
 		assert.doesNotMatch(migrationSql, /'SO-'|'QT-'/);
 	});
 
+	it('follow-up migration allows service_role alongside superadmin/sales while preserving QO-0XXXXX formatting', () => {
+		const migrationSql = readFileSync(
+			new URL(
+				'../supabase/migrations/20261221000001_allow_service_role_next_order_number.sql',
+				import.meta.url
+			),
+			'utf8'
+		);
+
+		assert.match(
+			migrationSql,
+			/create or replace function public\.next_order_number\(p_order_type text default 'Sales Order'\)/i
+		);
+		assert.match(migrationSql, /nextval\('public\.orders_number_seq'\)/i);
+		assert.match(migrationSql, /'QO-'\s*\|\|\s*lpad\(/i);
+		assert.match(migrationSql, /greatest\(6,\s*char_length\(/i);
+		assert.doesNotMatch(migrationSql, /'SO-'|'QT-'/);
+		assert.match(migrationSql, /service_role/i);
+		assert.match(
+			migrationSql,
+			/private\.has_any_role\(array\['superadmin',\s*'sales'\]::public\.app_role\[\]\)/i
+		);
+		assert.match(
+			migrationSql,
+			/revoke all on function public\.next_order_number\(text\) from public,\s*anon;/i
+		);
+		assert.match(
+			migrationSql,
+			/grant execute on function public\.next_order_number\(text\) to authenticated,\s*service_role;/i
+		);
+	});
+
 	it('matches QO-0XXXXX and QO-0XXXXX-B1 tokens cleanly in email subjects and bodies', () => {
 		assert.equal(matchesOrderNumberToken('For Review: QO-000086 — Rapid Clean', 'QO-000086'), true);
 		assert.equal(matchesOrderNumberToken('Re: Quote QO-000086', 'QO-000086'), true);
